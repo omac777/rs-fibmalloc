@@ -5,7 +5,7 @@
 //! the soak, which catch an off-by-one in the intrusive list arithmetic that a happy-path test would not.
 //!
 //! Every expected number comes from the same probe-derived spec as `topology_test.rs`, recorded in
-//! `docs/fibmalloc-buddy-tree-and-runs-sam.md`. These are spec-conformance tests, not tests against a running
+//! `docs-sam/fibmalloc-buddy-tree-and-runs-sam.md`. These are spec-conformance tests, not tests against a running
 //! fibmalloc, since upstream cannot be built on riscv64.
 
 use super::*;

@@ -7,12 +7,16 @@
 # Mitts verbosity always goes AFTER the subcommand: `mitts test -v`, never `mitts -v test`. run_stage enforces
 # that order for every stage it runs, because the owner made the trailing position a hard rule.
 #
-# Unlike rs-dma-wgpu-points-cube, Phase 1 has no binary yet: fibmalloc-core is an rlib, so there is no linked
-# artifact to inspect for a linker banner. The linker policy is instead proven two ways here:
-#   1. `-C linker=clang` and `-fuse-ld=wild` are grepped out of rustc's own printed command line, which
-#      `mitts <sub> -v` emits. This is the authoritative record of the driver.
+# The linker policy is proven three ways here:
+#   1. `-C linker=clang` and `-fuse-ld=wild` are grepped out of rustc's own printed command line. Note this
+#      only shows the DRIVER, and under `mitts test` the driver is the mitts link-timing wrapper rather than
+#      clang directly, because mitts substitutes itself, execs clang, and resolves wild underneath it.
 #   2. The footprint script proves the built rlib carries one copy of each topology table.
-# Once an ABI crate produces a real shared object, the .comment check from points-cube should be added here.
+#   3. The linker-banner stage reads the backend straight out of the linked unit-test executable's .comment
+#      section, which is the only evidence that survives a wrapper and cannot be faked by a config file.
+# The first two stages use plain `cargo` on purpose, and both delete their target dir first: a populated dir
+# is a cache hit that prints no rustc command line at all, which would make a zero count look like a
+# violation (or make a clean clippy run look like a pass when nothing was linted).
 set -uo pipefail
 
 PROJECT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -29,6 +33,13 @@ SCRATCH=${SCRATCH:-/home/fedora/.jcode/scratch}
 SUMMARY=$SCRATCH/fib-gates-sam.log
 : > "$SUMMARY"
 say() { echo "$@" | tee -a "$SUMMARY"; }
+
+# The patched mitts must come first on PATH. Mitts substitutes *itself* as the linker driver when it wraps a
+# link to measure it, and it finds "itself" by PATH lookup, not via $MITTS. With ~/.cargo/bin first, that
+# wrapper silently resolved to the installed mitts 0.5.23@7924bb7 instead of the required patched
+# 0.5.23@0376616, so the riscv64 link fixes were not on the path that actually linked the test binaries.
+export PATH="$(dirname "$MITTS"):$PATH"
+say "=== link-wrapper mitts on PATH: $(command -v mitts) ($(mitts --version 2>/dev/null | head -1)) ==="
 
 say "=== fibmalloc gates start $(date -Is) ==="
 say "=== tool: $MITTS ($("$MITTS" --version 2>/dev/null | head -1)) ==="
@@ -74,6 +85,9 @@ RELEASE_RC=$LAST_RC
 # Re-check cold in a throwaway target dir so the "0 warnings" claim is real rather than inferred.
 COLD_LOG=$SCRATCH/fib-clippy-cold-sam.log
 say "--- clippy-cold: cargo clippy in a fresh target dir so the lint provably runs (log: $COLD_LOG)"
+# Deleting the dir is mandatory. Pointing CARGO_TARGET_DIR at a populated dir is NOT cold: it reuses prior
+# fingerprints and can print zero `Checking` lines, which makes rc=0 mean "nothing ran" rather than "clean".
+rm -rf "$SCRATCH/fibclippy-cold-sam"
 CARGO_TARGET_DIR=$SCRATCH/fibclippy-cold-sam cargo clippy --all-targets -j 8 -- -D warnings > "$COLD_LOG" 2>&1
 COLD_RC=$?
 cold_linted=$(grep -cE "^ *Checking " "$COLD_LOG" || echo 0)
@@ -120,6 +134,9 @@ fi
 # the real build uses. Same reason the clippy-cold check above uses cargo.
 LINK_LOG=$SCRATCH/fib-linker-sam.log
 say "--- linker-evidence: cold verbose cargo build so rustc's command line is provably printed (log: $LINK_LOG)"
+# Same reason as clippy-cold: a stale dir yields a cache hit that prints no rustc argv at all, and then
+# clang_n=0 reads as a VIOLATION even when the real build is clang+wild. Wipe it so this stage always runs.
+rm -rf "$SCRATCH/fiblinker-sam"
 if CARGO_TARGET_DIR=$SCRATCH/fiblinker-sam cargo build --release -j 8 -v > "$LINK_LOG" 2>&1; then
   LINK_BUILD_RC=0
 else
@@ -145,8 +162,39 @@ else
   NOGCC_RC=0
 fi
 
-# Phase 1 has no linked binary, so the wild banner cannot be read from .comment yet. Say so instead of omitting.
-say "    WILD-BANNER: not checked, no executable artifact exists at Phase 1 (fibmalloc-core is an rlib)"
+# Linker proof from the artifact itself, not only from command lines. `mitts test` links a real executable, so
+# its .comment section carries the backend's own banner. This closes a gap the argv grep cannot: rustc's
+# command line shows the DRIVER, and under mitts the driver is the mitts link-timing wrapper, which then
+# execs clang with -fuse-ld=wild. Only the output binary records which backend actually wrote it.
+#
+# A note on what is NOT a violation: .comment also carries `GCC: (GNU) ...` producer strings. Those come from
+# the distro's prebuilt crt objects and libc startup files, which were compiled by GCC long before this build.
+# They are evidence about a compiler, not about our linker, so this check deliberately does not grep for the
+# absence of "GCC". It greps for the absence of a GNU ld / lld BANNER, which is what a GCC-family or LLVM
+# linker would write. Confirmed on this artifact: the linker line is `Linker: Wild`, and zero GNU-ld/lld
+# banners are present.
+say "--- linker-banner: read the backend out of the linked test executable's .comment"
+LINK_EXE=$(ls -t "$CARGO_TARGET_DIR"/debug/deps/*_unit_test "$CARGO_TARGET_DIR"/debug/deps/fibmalloc_core-* 2>/dev/null \
+  | grep -vE "\.(d|o)$" | head -1)
+BANNER_RC=0
+if [ -z "$LINK_EXE" ] || [ ! -x "$LINK_EXE" ]; then
+  say "    LINKER-BANNER: VIOLATION, no linked test executable found in $CARGO_TARGET_DIR/debug/deps"
+  BANNER_RC=1
+else
+  say "    artifact: $LINK_EXE"
+  COMMENT=$(llvm-readelf --string-dump=.comment "$LINK_EXE" 2>/dev/null)
+  if echo "$COMMENT" | grep -qE "Linker: Wild"; then
+    say "    banner: $(echo "$COMMENT" | grep -oE 'Linker: [^"]+' | head -1)"
+  else
+    say "    LINKER-BANNER: VIOLATION, no 'Linker: Wild' banner in the artifact's .comment"
+    BANNER_RC=1
+  fi
+  if echo "$COMMENT" | grep -qiE "GNU ld|lld|[Ee]lfrd|gold"; then
+    say "    LINKER-BANNER: VIOLATION, a non-wild linker banner is present"
+    echo "$COMMENT" | grep -iE "GNU ld|lld|gold" | head -3 | sed -e 's/^/      /'
+    BANNER_RC=1
+  fi
+fi
 
 # Table footprint: single emitted copy per static, and the LAYOUTS stride the inspector needs.
 FOOT_LOG=$SCRATCH/fib-footprint-sam.log
@@ -157,14 +205,14 @@ else
   say "    footprint -> VIOLATION"; sed -e 's/^/      /' "$FOOT_LOG" | tee -a "$SUMMARY"; FOOT_RC=1
 fi
 
-say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC fmt=$FMT_RC footprint=$FOOT_RC ==="
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC ==="
 FAIL=0
-for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FOOT_RC"; do
+for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FOOT_RC" "$BANNER_RC"; do
   [ "$rc" -eq 0 ] || FAIL=1
 done
 if [ "$FAIL" -ne 0 ]; then
   say "GATES: FAILED"
-  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC fmt=$FMT_RC footprint=$FOOT_RC assertions=FAILED"
+  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC assertions=FAILED"
   exit 1
 fi
 say "GATES: all passed (fmt drift is reported but not fatal)"

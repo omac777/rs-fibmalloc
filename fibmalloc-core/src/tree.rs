@@ -19,7 +19,7 @@
 //! records which mode the tree is in, purely so the operations can assert the caller kept its side of the
 //! bargain rather than silently dropping counts.
 //!
-//! This is de-unsafe item 1 from docs/fibmalloc-rust-port-design-sam.md.
+//! This is de-unsafe item 1 from docs-sam/fibmalloc-rust-port-design-sam.md.
 
 use crate::config::{FIB_NIL, NODE_COUNT};
 use crate::topology::{LAYOUTS, RANK_COUNT, TOPOLOGY, fib_right};
@@ -67,7 +67,7 @@ pub mod state {
 /// `__fib_tree` (`fib_tree.hpp:147-280`).
 ///
 /// Field order and types reproduce the model-derived layout in
-/// docs/fibmalloc-buddy-tree-and-runs-sam.md:411-417: `links@0` (4092 B), `heads@4092`, `mask@4124`,
+/// docs-sam/fibmalloc-buddy-tree-and-runs-sam.md:411-417: `links@0` (4092 B), `heads@4092`, `mask@4124`,
 /// `state@4126`. Those four are what `inspect.hpp:72-74` publishes offsets for, and the test pins them.
 /// The total size differs from upstream's 5160 because the `usize *inventory` at offset 5152 is absent here;
 /// see the module docs.

@@ -6,7 +6,7 @@
 //! producing a valid-but-different allocator.
 //!
 //! Every expected value is transcribed from the probe output in
-//! `docs/fibmalloc-buddy-tree-and-runs-sam.md`. That document derived offsets from a System-V alignment model
+//! `docs-sam/fibmalloc-buddy-tree-and-runs-sam.md`. That document derived offsets from a System-V alignment model
 //! rather than a compiled binary, because upstream cannot be built on riscv64 (`micron` has no riscv64 arch
 //! branch). So these are spec-conformance tests against that derivation, not against a running fibmalloc, and
 //! they inherit its uncertainty.
@@ -62,6 +62,15 @@ fn sizes_is_the_shifted_fibonacci_sequence() {
     // 1, 2, 3, 5, 8, ... and not the usual 0, 1, 1, 2 start. The shift is why yields[1][0] == 2.
     const EXPECTED: [u16; 16] = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987, 1597];
     assert_eq!(TOPOLOGY.sizes, EXPECTED);
+    // Cross-check against the one config constant that cannot name these tables, because `config` sits below
+    // `topology` in the dependency order: FIB_MAX_RUN is written as the literal 377 * FIB_UNIT. Checking it
+    // here closes the loop in the direction that is actually expressible, so a Fibonacci table that stops
+    // agreeing with that literal fails a test instead of silently disagreeing.
+    assert_eq!(
+        crate::config::FIB_MAX_RUN,
+        usize::from(TOPOLOGY.sizes[TOPOLOGY.max_rank as usize]) * FIB_UNIT,
+        "FIB_MAX_RUN must equal sizes[max_rank] * FIB_UNIT"
+    );
     // sizes[r] == sizes[r-1] + sizes[r-2] is the identity every span computation rests on. The last two
     // entries exceed FIB_UNITS and are unreachable as ranks, which is why they are only checked here.
     for r in 2..16 {
@@ -416,7 +425,7 @@ fn shape_size_is_dominated_by_the_node_table() {
     // @32, __fib_node nodes[1023] @64, u16 count @10294, u16 root_count @10296, u8 max_rank @10298, total
     // 10300 with alignof 2. root_count is deliberately u16 rather than u8 to preserve this, so the inspect
     // phase can publish offsets straight from offset_of! and they match the values recorded in
-    // docs/fibmalloc-buddy-tree-and-runs-sam.md:80-81.
+    // docs-sam/fibmalloc-buddy-tree-and-runs-sam.md:80-81.
     assert_eq!(align_of::<FibShape>(), 2);
     assert_eq!(offset_of!(FibShape, sizes), 0);
     assert_eq!(offset_of!(FibShape, roots), 32);

@@ -8,7 +8,7 @@
 //!
 //! The one place the architecture does show up is memory ordering, and that is a correctness
 //! difference rather than a tuning one. See the module comment in [`crate::topology`] and the RVWMA
-//! note in `docs/fibmalloc-rust-port-design-sam.md` in the parent workspace.
+//! note in `docs-sam/fibmalloc-rust-port-design-sam.md`.
 
 /// OS page size on the Milk-V Titan (UltraRISC UR-DP1000), measured on the board.
 ///
@@ -62,6 +62,86 @@ pub const MAX_RANK_LIMIT: u8 = 12;
 /// Request byte sizes for the four window shapes, `fib_tree.hpp:116`.
 pub const LAYOUT_REQUEST_BYTES: [usize; 4] = [65536, 262144, 1048576, SHEET_ALIGN];
 
+/// Virtual-address reservation handed to the window directory, `__va_reservation_size`
+/// (`config_fib.hpp:29` <- `MICRON_ABC_VA_RESERVE_SIZE`, `:23` for 64-bit).
+///
+/// 256 GiB of *reserved* address space, not committed memory: the whole point of the reservation is that it is
+/// `PROT_NONE` until a window carves a piece of it. Sized so `VA_FREE_GRANULES` comes out to a round 131072
+/// sheet slots (`config_fib.hpp:34`), which is the length of the direct-mapped region directory.
+pub const VA_RESERVATION_SIZE: usize = 256 << 30;
+
+/// `__sheet_align_mask` (`config_fib.hpp:18`), the rounding mask for sheet-granule arithmetic.
+pub const SHEET_ALIGN_MASK: usize = SHEET_ALIGN - 1;
+
+/// `__va_free_granules` (`config_fib.hpp:34`): one directory slot per reservable sheet.
+pub const VA_FREE_GRANULES: usize = VA_RESERVATION_SIZE / SHEET_ALIGN;
+
+/// Largest allocation the class system recognises, `__class_huge` (`config_amd64.hpp:54`, shift `:47`).
+/// Shared by all three config profiles (amd64, embed, enterprise all use shift 18).
+pub const CLASS_HUGE: usize = 1 << 18;
+
+/// Header offset ahead of the user pointer, `__hdr_offset` (`metadata.hpp:53`).
+///
+/// Upstream derives this as `sizeof(micron::simd::i256)`, which is a type that cannot exist on riscv64 (the
+/// build dies at `simd/types.hpp:14`, "no SIMD type backend matched"). The value 32 is nevertheless settled
+/// rather than guessed: the upstream `static_assert` passes for x86_64 (`__m256i`) and aarch64
+/// (`int32x4x2_t`), both 32 bytes. See docs-sam/fibmalloc-micron-dependency-sam.md section 6.
+pub const HDR_OFFSET: usize = 32;
+
+/// Redzone width when redzones are enabled, `__default_redzone_size` (`config_amd64.hpp:236`).
+/// Off by default, so `HEAD` collapses to `DIAGNOSTIC` in the shipped profile.
+pub const REDZONE_SIZE: usize = 16;
+
+/// `__fib_max_run` (`fib_runs.hpp:14`): the largest block a single window can serve, in bytes.
+///
+/// Written as a literal rather than `TOPOLOGY.sizes[TOPOLOGY.max_rank] * FIB_UNIT`, because `config` sits below
+/// `topology` in the dependency order and cannot name its tables. The equality is checked in the other direction
+/// instead: `sizes_is_the_shifted_fibonacci_sequence` in `topology_test` asserts
+/// `FIB_MAX_RUN == sizes[max_rank] * FIB_UNIT`, so if the Fibonacci table ever stops agreeing with this literal,
+/// that test fails rather than the two silently disagreeing.
+pub const FIB_MAX_RUN: usize = 377 * FIB_UNIT;
+
+/// `__fib_direct_limit` (`fib_runs.hpp:15`): allocations at or above this bypass the buddy tree and get their
+/// own window. `min(FIB_MAX_RUN, CLASS_HUGE)`, which on this profile resolves to `CLASS_HUGE`: the tree could
+/// in principle serve up to 1.5 MiB, but nothing that large reaches it through the class system.
+pub const FIB_DIRECT_LIMIT: usize = if FIB_MAX_RUN < CLASS_HUGE { FIB_MAX_RUN } else { CLASS_HUGE };
+
+/// `__fib_diagnostic` (`fib_runs.hpp:16`): header space reserved for the doctor. Doctor is off by default
+/// (`config_fib.hpp:108-112`), so this is 0 in the shipped profile.
+pub const FIB_DIAGNOSTIC: usize = if DOCTOR { HDR_OFFSET } else { 0 };
+
+/// `__fib_rz` (`fib_runs.hpp:17`): redzone, off by default (`config_amd64.hpp:228-232`).
+pub const FIB_RZ: usize = if REDZONE { REDZONE_SIZE } else { 0 };
+
+/// `__fib_head` (`fib_runs.hpp:18`): bytes of header preceding the user pointer on every run.
+pub const FIB_HEAD: usize = FIB_DIAGNOSTIC + FIB_RZ;
+
+/// Doctor build switch, `__fib_doctor` (`config_fib.hpp:108-112`): on only with `ABCMALLOC_DOCTOR_HELP`.
+pub const DOCTOR: bool = false;
+
+/// Redzone build switch, `__default_redzone` (`config_amd64.hpp:228-232`): on only with `MICRON_ABC_REDZONE`.
+pub const REDZONE: bool = false;
+
+// Upstream's static_asserts on the reservation, config_fib.hpp:30-32, as compile-time checks. These are facts
+// about constants, so a const block is both cheaper and stronger than a test: a profile that breaks them does
+// not build.
+const _: () =
+    assert!(VA_RESERVATION_SIZE >= SHEET_ALIGN, "reservation must be at least one sheet granule");
+const _: () = assert!(
+    VA_RESERVATION_SIZE & SHEET_ALIGN_MASK == 0,
+    "reservation must be a whole multiple of the granule"
+);
+// The head layout collapses only because both diagnostic switches are off; flipping either must change FIB_HEAD
+// rather than be quietly ignored, and these asserts document which profile is actually shipped.
+const _: () = assert!(!DOCTOR, "doctor is off in the shipped riscv64 profile");
+const _: () = assert!(!REDZONE, "redzones are off in the shipped riscv64 profile");
+// Why FIB_DIRECT_LIMIT is a min() at all: the tree's own maximum run is larger than the class cap, so the
+// class system is what decides, and the limit must still leave room for a whole window above it.
+const _: () =
+    assert!(FIB_MAX_RUN > CLASS_HUGE, "max run exceeds the class cap, so min() picks the cap");
+const _: () =
+    assert!(FIB_DIRECT_LIMIT < SHEET_ALIGN, "a direct run is smaller than a whole window");
+
 const _: () =
     assert!(FIB_UNITS <= 512, "fib_tree.hpp:19: 512 bounds node ids and per-run slot arrays");
 const _: () =
@@ -81,6 +161,51 @@ mod tests {
         assert_eq!(FIB_UNITS, 511, "measured against upstream default 64-bit profile");
         assert_eq!(NODE_COUNT, 1023);
         assert_eq!(SHEET_ALIGN, 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn va_reservation_granules_are_the_directory_length() {
+        // __va_free_granules is the length of the direct-mapped region directory, so it is a size that later
+        // code will index arrays with. 131072 x 8 bytes = 1 MiB of directory, which is the reason the
+        // reservation is 256 GiB rather than some larger round number.
+        assert_eq!(VA_RESERVATION_SIZE, 256 << 30);
+        assert_eq!(VA_FREE_GRANULES, 131_072);
+        // config_fib.hpp:31-32 static_asserts both of these; the const forms below reproduce them.
+        // The two upstream static_asserts (config_fib.hpp:30/31) are const blocks below, not runtime asserts,
+        // because they are facts about constants and belong where a build cannot violate them.
+        assert_eq!(
+            VA_RESERVATION_SIZE & SHEET_ALIGN_MASK,
+            0,
+            "reservation must be a whole number of granules"
+        );
+        assert_eq!(VA_RESERVATION_SIZE / SHEET_ALIGN * SHEET_ALIGN, VA_RESERVATION_SIZE);
+    }
+
+    #[test]
+    fn head_is_zero_in_the_shipped_profile() {
+        // Doctor and redzones are both off by default, so the header offset upstream reserves ahead of the user
+        // pointer collapses to nothing here. The switches are pinned rather than trusted: if either is flipped,
+        // every run's user address moves and the ABI layer has to know about it.
+        // DOCTOR/REDZONE are false by profile choice, asserted in const blocks below so a build that flips a
+        // switch fails to compile rather than failing a test.
+        assert_eq!(FIB_DIAGNOSTIC, 0);
+        assert_eq!(FIB_RZ, 0);
+        assert_eq!(FIB_HEAD, 0);
+        // But the gated values must still be the widths upstream uses, so turning a switch on does nothing
+        // except change that one constant.
+        assert_eq!(HDR_OFFSET, 32);
+        assert_eq!(REDZONE_SIZE, 16);
+    }
+
+    #[test]
+    fn direct_limit_is_the_smaller_of_max_run_and_class_huge() {
+        // __fib_direct_limit = min(__fib_max_run, __class_huge) (fib_runs.hpp:15). The class cap wins here:
+        // the largest buddy block (377 pages, 1.5 MiB) is six times bigger than __class_huge, so the ceiling
+        // that actually routes an allocation to a dedicated window is 256 KiB, not the tree's own maximum.
+        assert_eq!(CLASS_HUGE, 262_144);
+        assert_eq!(FIB_MAX_RUN, 377 * 4096, "largest buddy block, 377 pages");
+        assert_eq!(FIB_DIRECT_LIMIT, 262_144, "min(377 pages, 256 KiB) picks the class cap");
+        assert_eq!(FIB_DIRECT_LIMIT, FIB_MAX_RUN.min(CLASS_HUGE));
     }
 
     #[test]
