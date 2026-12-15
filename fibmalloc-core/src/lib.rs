@@ -1,7 +1,7 @@
 //! Rust port of the fibmalloc Fibonacci-buddy allocator, core crate.
 //!
-//! Status: phase 2 of 7. The compile-time topology and the runtime buddy tree exist; there is no
-//! allocator yet, and this crate defines no `malloc` symbols. See
+//! Status: phase 3 of 7. The compile-time topology, the runtime buddy tree, and the address-translation
+//! layer exist; there is no allocator yet, and this crate defines no `malloc` symbols. See
 //! `docs-sam/fibmalloc-rust-port-design-sam.md` for the plan and the decisions this code implements,
 //! and `docs-sam/fibmalloc-buddy-tree-and-runs-sam.md` for the upstream source transcription.
 //!
@@ -10,7 +10,9 @@
 //! arch branch, so the C++ serves only as a read-only specification of layout and invariants.
 
 // An allocator cannot depend on the allocator, so this crate is `no_std` unconditionally. Phase 1 having
-// no std or libc dependency is the point: it proves the topology is pure arithmetic.
+// no std or libc dependency is the point: it proves the topology is pure arithmetic. Phase 3 adds `libc`
+// for mmap/munmap/mprotect and the first `unsafe`, but nothing here links an allocator: `libc`'s system
+// routines are reached through raw syscalls, and the crate still has no `GlobalAlloc`.
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(non_local_definitions)]
 #![warn(missing_docs, missing_debug_implementations, unreachable_pub, unused_qualifications)]
@@ -24,5 +26,12 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod config;
+pub mod region;
+pub mod sync;
 pub mod topology;
 pub mod tree;
+pub mod va;
+
+// Test-only: it names `std`, which the shipped crate does not link.
+#[cfg(test)]
+mod test_lock;

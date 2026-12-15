@@ -11,20 +11,24 @@ build of upstream is removed rather than ported.
 ## Status
 
 Ported in phases, each gated before it is committed. The phase list is defined
-in `docs-sam/fibmalloc-rust-port-design-sam.md` §10.
+in `docs-sam/fibmalloc-rust-port-design-sam.md` §12.
 
 | Phase | Scope | State |
 |---|---|---|
 | 1 | `config.rs`, `topology.rs`: compile-time Fibonacci topology, riscv64 config profile | done, byte-parity with upstream confirmed, rlib footprint proven |
 | 2 | `tree.rs`: runtime Fibonacci buddy tree (`track`/`insert`/`erase_buddy`/`init`/`take`/`release`) | done, `no_std`, zero `unsafe` |
-| 3 | `region.rs`, `run.rs`, `window.rs`, `magazine.rs`: address translation, radix index, slots, batch magazine | in progress |
-| 4 | `arena.rs`, `mpsc.rs`: VA reservation, guard pages, per-worker arenas, owner inbox, remote free path, reclaim | not started |
+| 3 | `va.rs`, `region.rs`, `sync.rs`, `run.rs`, `window.rs`, `magazine.rs`: VA reservation, address translation, radix index, slots, batch magazine | in progress: reservation, regions, lookup, spin lock |
+| 4 | `arena.rs`, `mpsc.rs`: guard pages, per-worker arenas, owner inbox, remote free path, reclaim | not started |
 | 5 | `GlobalAlloc` and the `fibmalloc-abi` C symbols | not started |
 | 6 | Invariant test suite, then soak / concurrency / RSS-reclaim | not started |
 | 7 | `inspect.rs` with generated offsets | not started |
 
 There is **no working allocator yet**: nothing implements `GlobalAlloc`, and no
-`malloc` symbol is defined. Phases 1 and 2 are the data structures underneath it.
+`malloc` symbol is defined. Phases 1 to 3 are the data structures underneath it.
+
+`va.rs` sits in Phase 3 rather than 4 because region lookup cannot be separated from it: `__fib_lookup`
+(`fib_region.hpp:112`) reads the reservation base on every pointer, so the address map needs the reservation
+to exist before any region can be published.
 
 ## The idea
 
@@ -75,9 +79,13 @@ Deliberate constraints, enforced by the gate script rather than by convention:
   absence of the word GCC.
 * Toolchain choices live in the project-local `.cargo/config.toml`, never in
   global config.
-* `fibmalloc-core` ships `#![cfg_attr(not(test), no_std)]` and defines no
-  `unsafe` code in phases 1 and 2. Phase 3 introduces it for OS calls, with one
-  invariant comment per block.
+* `fibmalloc-core` ships `#![cfg_attr(not(test), no_std)]`. Phases 1 and 2 are pure computation and contain no
+  `unsafe` at all. That is enforced rather than asserted: `unsafe_code` is `warn` at the crate root and the gate
+  runs clippy with `-D warnings`, so a new `unsafe` anywhere turns into a build failure. `region.rs` and
+  `va.rs` carry a module-level `allow` with a reason, which keeps the signal for every other module; if anyone
+  later adds `unsafe` to `config.rs`, `topology.rs`, `tree.rs`, or `sync.rs`, the gate fails there. Phase 3
+  adds the first `unsafe`, for OS calls. Every block has a `// SAFETY:` comment, and the five `unsafe fn`s
+  document their preconditions on the function, which is where a caller reads them.
 
 ## Gates
 

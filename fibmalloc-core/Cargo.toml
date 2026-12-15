@@ -9,9 +9,10 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-# Deliberately empty at phase 1. The allocator will need `libc` for mmap/mprotect/sysconf, and that is
-# the whole external surface: no micron, no atomics crates, no spin crates. Keeping this empty while the
-# topology is pure is what proves phase 1 needs nothing impure.
+# Phase 3 is where the OS shows up: mmap/munmap/mprotect for the VA reservation and regions. `libc` is the
+# whole external surface by design. Phases 1 and 2 kept this empty on purpose, which is what proves the
+# topology and tree needed nothing impure.
+libc = { version = "0.2", default-features = false }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fibmalloc_inspect)'] }

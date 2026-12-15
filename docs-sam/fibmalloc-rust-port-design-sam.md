@@ -330,11 +330,13 @@ Single-copy is a linker property and no unit test can observe it, so it is check
 per table at its expected size. Measured: TOPOLOGY 10300, LAYOUTS 280, RANKS 512, YIELDS 338, one copy each.
 The 280 is the important one - it is `4 * sizeof(FibLayout)`, the fixed stride the deferred ELF inspector needs.
 
-Item 2 is validated as a direction but not yet applied, because it belongs to the fields that do not exist
-until phase 3. What phase 1 did establish is the byte-parity precondition it depends on: `FibNode` at 10 bytes,
+Item 2 is validated as a direction but not yet applied, because it belongs to the arena fields that phase 4
+writes. What phase 1 did establish is the byte-parity precondition it depends on: `FibNode` at 10 bytes,
 `FibLayout` at 70, `FibShape` at 10300, all asserted field-offset by field-offset.
 
-Item 1 is untouched - there is no tree yet.
+Item 1 is implemented in phase 2 (`ff68088`). Phase 3's `region.rs` / `va.rs` continue in the same shape: both
+are written against `AtomicPtr` / `AtomicBool` / `AtomicUsize` storage rather than plain fields, so the atomics
+are real and not a transliteration of upstream's `atom::*` calls on non-atomic memory.
 
 ## 10. Non-negotiable build constraints
 
@@ -372,8 +374,8 @@ From the owner, enforced per-project and never globally:
    offset assertions and from the linker's section map. One deviation from the wording above - `static` rather
    than `const` tables, see 9.1.
 2. `tree.rs`: Fibonacci buddy tree, `track`/`insert`/`erase_buddy`/`init`/`take`/`release`. Still no OS.
-   Test with the split/coalesce invariants and the `state[0]` sentinel behaviour. **Done (uncommitted as of
-   2026-12-15): all five upstream primitives ported, 32 tests, full gate suite green, still `no_std` and zero
+   Test with the split/coalesce invariants and the `state[0]` sentinel behaviour. **Done (`ff68088`): all five
+   upstream primitives ported, 32 tests, full gate suite green, still `no_std` and zero
    shipped `unsafe`.** De-unsafe item 1 is implemented: `FibTree` holds no inventory pointer, the array is
    threaded as `Option<&mut Inventory>` and `tracked: bool` replaces `inventory != nullptr`. Two things the plan
    did not predict:
@@ -386,9 +388,33 @@ From the owner, enforced per-project and never globally:
      false by construction, and a three-entry rank-0 list is not stable either. Tests were rewritten against
      the measured topology (rank 5 has 28 nodes and is unseeded in shape 3, so `erase_buddy` can be driven
      directly without `release`'s upward walk interfering).
-3. `region.rs`, `run.rs`, `window.rs`, `magazine.rs`: address translation, the radix index, slots,
-   batch magazine. Introduce `unsafe` here, one invariant comment per block.
-4. `arena.rs`, `mpsc.rs`: mmap, VA reservation, guard pages, per-worker arenas, owner inbox, the remote
+3. `va.rs`, `region.rs`, `sync.rs`, `run.rs`, `window.rs`, `magazine.rs`: the VA reservation, address
+   translation, the radix index, slots, batch magazine. Introduce `unsafe` here, one invariant comment per
+   block.
+   **In progress (2026-12-15), `va.rs` + `region.rs` + `sync.rs` landed, 62 tests, gate green.**
+   `va.rs` moved up from phase 4: `__fib_lookup` (`fib_region.hpp:112`) reads `__va_base` on every pointer, so
+   the address map cannot exist without the reservation. Listing them in separate phases was a plan-ordering
+   error, not a discovered dependency - the file was already in the inventory at line 39 of this doc.
+   Things that phase did not predict:
+   - `region.rs` needs the flat table to be 1 MiB of `AtomicPtr` in `.bss` (`VA_FREE_GRANULES` slots). Measured
+     from the linked test binary: `REGIONS` is `0x100000` bytes at symbol type `b`, `.bss` is `NOBITS`, and the
+     last `LOAD` segment carries `filesz=0xa40` against `memsz=0x301b32`, so the table costs address space and
+     no bytes in the file. `OUTSIDE_ROOT` shows `0x1000`, which is the page-size assertion for `Radix` visible
+     in a real artifact rather than only in a compile-time check. The ordering constraint with the base runs
+     from the base to the table: a lookup is only meaningful once `va::base()` exists, because the index is an
+     offset from it.
+   - A `Radix` level is exactly one page (`const _: () = assert!(size_of::<Radix>() == PAGE_SIZE)`). That is
+     not incidental: `index_range` mmaps `sizeof(Radix)` with no rounding and relies on mmap's page alignment,
+     so the type is only usable if it is page-sized. It is deliberately *not* sheet-aligned - a sheet is 2 MiB
+     and a directory is 4 KiB, so rounding to sheets would cost 511 pages per level.
+   - `publish`'s range check needed a bound upstream does not have. Upstream computes
+     `first = (base - __va_base) / __fib_sheet_align` and writes `count` slots without testing `first + count`
+     against the table length; a region whose reservation reaches the end of the 256 GiB space writes past
+     `REGIONS`. Checked here, with `checked_add` so a huge `count` cannot wrap the comparison into passing.
+   - The test suite needs a serialiser. The port is deliberately process-global (one reservation, one table,
+     one radix root) and cargo runs tests on many threads, so `test_lock.rs` gates the tests that mutate it.
+     Pure tests do not take it and still run in parallel.
+4. `arena.rs`, `mpsc.rs`: guard pages, per-worker arenas, owner inbox, the remote
    free path, and reclaim. This is where weak-memory ordering is decided. The hazard list it was waiting on
    has landed (`docs-sam/fibmalloc-micron-dependency-sam.md`, 2026-12-15), and it changes the plan for this phase:
    44 live `atom::*` uses sit on **plain, non-atomic** fields across 11 distinct storage locations, so the

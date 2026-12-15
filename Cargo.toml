@@ -13,11 +13,10 @@ repository = "https://github.com/omac777/rs-fibmalloc"
 authors = ["David Marceau"]
 
 [workspace.dependencies]
-# Declared but not yet referenced, so cargo reports it as unused until the second member lands. Kept because
-# it is the intended dependency form for the `fibmalloc-abi` crate that Phase 3 adds (the link-interposition
-# shim over the core), and it pins both members to one source of truth for the core's version. The warning is
-# expected and disappears the moment that crate declares `fibmalloc-core.workspace = true`.
-fibmalloc-core = { path = "fibmalloc-core", version = "0.1.0" }
+# No entries yet on purpose. When `fibmalloc-abi` lands (Phase 5) it will want
+# `fibmalloc-core = { workspace = true }`, and this table is where that shared version pin goes. Declaring the
+# member here before any crate consumes it makes cargo emit `unused workspace dependency`, and a gate that
+# tolerates a warning is a gate that will tolerate the next one, so the entry is added with its consumer.
 
 [profile.release]
 debug = "line-tables-only"

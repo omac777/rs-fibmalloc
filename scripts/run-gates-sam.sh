@@ -70,15 +70,18 @@ run_stage() {
 }
 
 # --test-threads=1 matches the board convention and keeps output deterministic for the evidence log.
-run_stage test test --all-targets -j 8 -- --test-threads=1
+# `--workspace` is explicit on every stage rather than left to the default. Today the workspace has one member
+# and no `default-members`, so a bare invocation happens to cover it; once `fibmalloc-abi` lands it would not,
+# and a gate that silently narrows its own scope is worse than one that fails.
+run_stage test test --workspace --all-targets -j 8 -- --test-threads=1
 TEST_RC=$LAST_RC
 TESTS=$(sed -e 's/\x1b\[[0-9;]*m//g' "$SCRATCH/fib-test-sam.log" | grep -oE "[0-9]+ passed; [0-9]+ failed; [0-9]+ ignored" | head -1)
 say "    test counts: ${TESTS:-none parsed}"
 
-run_stage clippy clippy --all-targets -j 8
+run_stage clippy clippy --workspace --all-targets -j 8
 CLIPPY_RC=$LAST_RC
 
-run_stage release build --release -j 8
+run_stage release build --workspace --release -j 8
 RELEASE_RC=$LAST_RC
 
 # Clippy can report "nothing linted" when every unit is a cache hit, which is not evidence that the lint ran.
@@ -88,7 +91,9 @@ say "--- clippy-cold: cargo clippy in a fresh target dir so the lint provably ru
 # Deleting the dir is mandatory. Pointing CARGO_TARGET_DIR at a populated dir is NOT cold: it reuses prior
 # fingerprints and can print zero `Checking` lines, which makes rc=0 mean "nothing ran" rather than "clean".
 rm -rf "$SCRATCH/fibclippy-cold-sam"
-CARGO_TARGET_DIR=$SCRATCH/fibclippy-cold-sam cargo clippy --all-targets -j 8 -- -D warnings > "$COLD_LOG" 2>&1
+# `--workspace` is load-bearing, not decoration: run without it and cargo lints only the current package, so a
+# lint failure in a member crate would leave this stage green while proving nothing about that member.
+CARGO_TARGET_DIR=$SCRATCH/fibclippy-cold-sam cargo clippy --workspace --all-targets -j 8 -- -D warnings > "$COLD_LOG" 2>&1
 COLD_RC=$?
 cold_linted=$(grep -cE "^ *Checking " "$COLD_LOG" || echo 0)
 say "    clippy-cold -> rc=$COLD_RC units_checked=$cold_linted"
@@ -99,16 +104,21 @@ fi
 
 # Documentation must build clean too: intra-doc links to private items are the common failure here.
 DOC_LOG=$SCRATCH/fib-doc-sam.log
-say "--- doc: cargo doc --no-deps (log: $DOC_LOG)"
-CARGO_TARGET_DIR=$SCRATCH/fibdoc-sam cargo doc --no-deps > "$DOC_LOG" 2>&1
+say "--- doc: cargo doc --workspace --no-deps (log: $DOC_LOG)"
+CARGO_TARGET_DIR=$SCRATCH/fibdoc-sam cargo doc --workspace --no-deps > "$DOC_LOG" 2>&1
 DOC_RC=$?
-# Ignore the one known manifest-level notice; only crate-source doc warnings are actionable. `cargo doc` exits
-# 0 even when it emits warnings, so the exit code proves nothing here and the warning count is the real check.
-doc_warns=$(grep -vE "unused workspace dependency|workspace \(manifest\)" "$DOC_LOG" | grep -cE "^warning" || true)
+# No exclusions. `cargo doc` exits 0 even when it emits warnings, so the exit code proves nothing and the
+# warning count is the real check. A manifest warning counts as a failure too: it is a defect in a tracked
+# file, and a gate that filters out the warnings it currently expects has no way to notice the next one.
+#
+# Unlike clippy, this stage does not need a cold target dir, and that was tested rather than assumed: with a
+# populated dir, `cargo doc` prints no `Documenting` line yet still replays a source warning, so the count is
+# not lost to the cache. It gets its own throwaway dir only to keep build products out of the shared one.
+doc_warns=$(grep -cE "^warning" "$DOC_LOG" || true)
 say "    doc -> rc=$DOC_RC source_warnings=$doc_warns"
 if [ "${doc_warns:-0}" -gt 0 ]; then
   say "    DOC: VIOLATION, crate source produced doc warnings"
-  grep -E "^warning" -A 4 "$DOC_LOG" | grep -vE "unused workspace dependency|workspace \(manifest\)" | head -20 | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  grep -E "^warning" -A 4 "$DOC_LOG" | head -20 | sed -e 's/^/      /' | tee -a "$SUMMARY"
   DOC_RC=1
 fi
 
@@ -137,7 +147,7 @@ say "--- linker-evidence: cold verbose cargo build so rustc's command line is pr
 # Same reason as clippy-cold: a stale dir yields a cache hit that prints no rustc argv at all, and then
 # clang_n=0 reads as a VIOLATION even when the real build is clang+wild. Wipe it so this stage always runs.
 rm -rf "$SCRATCH/fiblinker-sam"
-if CARGO_TARGET_DIR=$SCRATCH/fiblinker-sam cargo build --release -j 8 -v > "$LINK_LOG" 2>&1; then
+if CARGO_TARGET_DIR=$SCRATCH/fiblinker-sam cargo build --workspace --release -j 8 -v > "$LINK_LOG" 2>&1; then
   LINK_BUILD_RC=0
 else
   LINK_BUILD_RC=1

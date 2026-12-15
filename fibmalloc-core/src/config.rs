@@ -76,6 +76,14 @@ pub const SHEET_ALIGN_MASK: usize = SHEET_ALIGN - 1;
 /// `__va_free_granules` (`config_fib.hpp:34`): one directory slot per reservable sheet.
 pub const VA_FREE_GRANULES: usize = VA_RESERVATION_SIZE / SHEET_ALIGN;
 
+/// `__va_free_cap` (`config_fib.hpp:35`): the ceiling on simultaneously tracked free runs.
+///
+/// Upstream clamps this to 1024 only on 32-bit, where 1024 slots of run bookkeeping is a meaningful fraction
+/// of the address space a process can hold; on 64-bit the cap is simply one run per granule. Releases beyond
+/// the cap are dropped, which leaks address space back to the bump pointer rather than reusing it.
+pub const VA_FREE_CAP: usize =
+    if size_of::<usize>() == 4 && VA_FREE_GRANULES > 1024 { 1024 } else { VA_FREE_GRANULES };
+
 /// Largest allocation the class system recognises, `__class_huge` (`config_amd64.hpp:54`, shift `:47`).
 /// Shared by all three config profiles (amd64, embed, enterprise all use shift 18).
 pub const CLASS_HUGE: usize = 1 << 18;
