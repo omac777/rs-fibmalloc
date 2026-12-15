@@ -25,12 +25,13 @@
 //! A `const` item is inlined at every use site, so a `const TOPOLOGY: FibShape` would emit another
 //! 10 KiB of read-only data for each reference, which is worse for a real allocator's cache footprint
 //! than a single `static` copy. Only `static` is usable at use sites. But `const` evaluation cannot read a
-//! `static`, so the builders and the assertions below recompute the shape through [`build_shape()`] rather
+//! `static`, so the builders and the assertions below recompute the shape through `build_shape()` rather
 //! than reading [`TOPOLOGY`]. That is a compile-time cost paid once per table, and it keeps a single
 //! runtime copy.
 
 use crate::config::{
-    FIB_GUARD, FIB_NIL, FIB_UNIT, FIB_UNITS, LAYOUT_REQUEST_BYTES, MAX_RANK_LIMIT, NODE_COUNT, PAGE_SIZE, SHEET_ALIGN,
+    FIB_GUARD, FIB_NIL, FIB_UNIT, FIB_UNITS, LAYOUT_REQUEST_BYTES, MAX_RANK_LIMIT, NODE_COUNT,
+    PAGE_SIZE, SHEET_ALIGN,
 };
 
 /// A node of the Fibonacci forest: one pre-order id, and the span it represents.
@@ -56,7 +57,8 @@ pub struct FibNode {
 
 impl FibNode {
     /// The all-zero node. Index 0 of the node array holds this permanently and acts as the nil sentinel.
-    pub const ZERO: Self = Self { start: 0, parent: FIB_NIL, child: FIB_NIL, sibling: FIB_NIL, rank: 0 };
+    pub const ZERO: Self =
+        Self { start: 0, parent: FIB_NIL, child: FIB_NIL, sibling: FIB_NIL, rank: 0 };
 }
 
 /// How many Fibonacci sizes are tracked. The C++ uses 16 (`:27`); only 13 become reachable ranks here.
@@ -94,6 +96,7 @@ const fn subtree_nodes(sizes: &[u16; SIZES_LEN], rank: u8) -> usize {
 /// Mirrors `__fib_shape` (`:26-58`). A rank-`r` node splits into ranks `(r-1, r-2)`, not into halves, and
 /// `sizes[r-1] + sizes[r-2] == sizes[r]` keeps the address span exact. Rank 1 is the one exception that
 /// yields two equal rank-0 children, because `sizes[-1]` does not exist (`rank == 1 ? 0 : rank - 2`, `:40`).
+#[repr(C)]
 #[derive(Debug)]
 pub struct FibShape {
     /// Unit span of a rank-`i` block, the shifted Fibonacci sequence.
@@ -105,8 +108,10 @@ pub struct FibShape {
     pub nodes: [FibNode; NODE_COUNT],
     /// Last id assigned, i.e. the number of live nodes. 1017 on this profile, of a capacity of 1022.
     pub count: u16,
-    /// How many forest roots the greedy partition produced.
-    pub root_count: u8,
+    /// How many forest roots the greedy partition produced. `u16`, matching `fib_tree.hpp:30`
+    /// (`u16 count{}, root_count{};`) rather than the narrower type a Rust port might pick, so this struct
+    /// stays byte-identical to `__fib_shape` and the inspect phase can publish offsets from `offset_of!`.
+    pub root_count: u16,
     /// Rank of the first accepted root, which the descending scan makes the largest.
     pub max_rank: u8,
 }
@@ -117,7 +122,14 @@ pub struct FibShape {
 /// writes. Pre-order guarantees the subtree occupies `base..base + subtree_nodes(rank)` contiguously and
 /// that every parent sorts before its children, so a single ascending sweep fills all fields with each
 /// node's rank already known.
-const fn build_subtree(sizes: &[u16; SIZES_LEN], nodes: &mut [FibNode; NODE_COUNT], base: u16, rank: u8, start: u16, parent: u16) {
+const fn build_subtree(
+    sizes: &[u16; SIZES_LEN],
+    nodes: &mut [FibNode; NODE_COUNT],
+    base: u16,
+    rank: u8,
+    start: u16,
+    parent: u16,
+) {
     nodes[base as usize] = FibNode { start, parent, child: FIB_NIL, sibling: FIB_NIL, rank };
     let end = base as usize + subtree_nodes(sizes, rank);
     let mut id = base as usize;
@@ -134,7 +146,13 @@ const fn build_subtree(sizes: &[u16; SIZES_LEN], nodes: &mut [FibNode; NODE_COUN
         let node_start = nodes[id].start;
         let left_span = sizes[(r - 1) as usize];
 
-        nodes[left] = FibNode { start: node_start, parent: id as u16, child: FIB_NIL, sibling: FIB_NIL, rank: r - 1 };
+        nodes[left] = FibNode {
+            start: node_start,
+            parent: id as u16,
+            child: FIB_NIL,
+            sibling: FIB_NIL,
+            rank: r - 1,
+        };
         nodes[right] = FibNode {
             start: node_start + left_span,
             parent: id as u16,
@@ -276,34 +294,39 @@ pub fn rank_for_units(n: usize) -> Option<u8> {
 ///
 /// `:85-116`.
 ///
-/// **Intentional divergence from the C++ layout.** Upstream declares
+/// **`mask` is `u16`, keeping this byte-identical to the C++.** Upstream declares
 /// `u16 roots[15]{}, mask{}, heads[16]{}, count{}, pages{}; u8 max_rank{};`. One type specifier covers
-/// `mask`, so `mask` is a `u16`, and it is packed into the unused tail of `roots[15]` at offset 30 to give
-/// `sizeof == 70` with `alignof == 2`. That packing exists only so the external inspector can walk
-/// `__fib_layouts` at a fixed stride. Here `mask` is a `u32` and the struct is deliberately not
-/// byte-compatible: the inspector is deferred to the last phase and will generate its offsets from this type
-/// with `offset_of!` instead of hardcoding C++ numbers. Widening `mask` also removes a truncation class of
-/// bug, because every *expression* using it is already `unsigned` (`mask |= 1u << rank` at `:189`,
-/// `mask = layout.mask` at `:231`) while the *field* is 16 bits, and ranks are bounded by 12 (`:63`).
+/// `mask`, so it is a `u16`, and it lands in what would otherwise be the unused tail of `roots[15]`: offset
+/// 30, giving `sizeof == 70` with `alignof == 2`. That packing exists so the external inspector can walk
+/// `__fib_layouts` at a fixed stride, and it is safe to keep because `mask` needs one bit per rank while
+/// `fib_tree.hpp:63` bounds ranks to 12, so 13 of the 16 bits are reachable and no shift can truncate. The
+/// bound is re-asserted beside `popcount()` rather than inherited from a comment.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct FibLayout {
     /// Initial free-list root ids. 15 slots as upstream declares, though only `count` are filled.
     pub roots: [u16; 15],
     /// Bitset of ranks present. One bit per rank and one head per rank is what the tiling assertion checks.
-    pub mask: u32,
+    pub mask: u16,
     /// `heads[rank]`: the unique root id at that rank, or [`FIB_NIL`] when the shape has no such rank.
     pub heads: [u16; 16],
     /// Number of filled entries in [`Self::roots`].
     pub count: u16,
     /// Usable units in the window for this shape.
     pub pages: u16,
-    /// Highest rank present in this shape, computed by [`cover`] as roots are recorded.
+    /// Highest rank present in this shape, computed by `cover()` as roots are recorded.
     pub max_rank: u8,
 }
 
 impl FibLayout {
-    const EMPTY: Self = Self { roots: [FIB_NIL; 15], mask: 0, heads: [FIB_NIL; 16], count: 0, pages: 0, max_rank: 0 };
+    const EMPTY: Self = Self {
+        roots: [FIB_NIL; 15],
+        mask: 0,
+        heads: [FIB_NIL; 16],
+        count: 0,
+        pages: 0,
+        max_rank: 0,
+    };
 }
 
 /// How deep [`cover`] can nest. It is a DFS that pushes at most two children per pop and stops descending as
@@ -320,7 +343,12 @@ const COVER_STACK: usize = 256;
 /// Children are pushed right-then-left so the left subtree is visited first, matching `:104-105`. That order
 /// is load-bearing: it is what makes `roots[0..count]` come out in ascending `start` order, which the
 /// gap-free tiling assertion depends on.
-const fn cover(layout: &mut FibLayout, id: u16, nodes: &[FibNode; NODE_COUNT], sizes: &[u16; SIZES_LEN]) {
+const fn cover(
+    layout: &mut FibLayout,
+    id: u16,
+    nodes: &[FibNode; NODE_COUNT],
+    sizes: &[u16; SIZES_LEN],
+) {
     let mut stack = [0u16; COVER_STACK];
     let mut sp = 0usize;
     stack[sp] = id;
@@ -344,7 +372,10 @@ const fn cover(layout: &mut FibLayout, id: u16, nodes: &[FibNode; NODE_COUNT], s
             }
             continue;
         }
-        assert!(node.rank != 0, "cover reached an uncovered rank-0 leaf, so pages is smaller than the tiling");
+        assert!(
+            node.rank != 0,
+            "cover reached an uncovered rank-0 leaf, so pages is smaller than the tiling"
+        );
         let child = node.child as usize;
         let sibling = nodes[child].sibling as usize;
         assert!(sp + 2 <= COVER_STACK, "cover stack too small for this topology");
@@ -384,7 +415,7 @@ pub static LAYOUTS: [FibLayout; 4] = [
     build_layout(LAYOUT_REQUEST_BYTES[3]),
 ];
 
-const fn popcount(mut v: u32) -> u32 {
+const fn popcount(mut v: u16) -> u16 {
     let mut n = 0;
     while v != 0 {
         n += v & 1;
@@ -392,6 +423,11 @@ const fn popcount(mut v: u32) -> u32 {
     }
     n
 }
+
+/// Why `FibLayout::mask` can stay a `u16`: one bit per rank, and `fib_tree.hpp:63` bounds ranks to 12, so
+/// bit 12 is the highest ever set and no shift can truncate. Without that bound the narrower field would be
+/// a bug rather than a faithful reproduction of upstream's packing.
+const _: () = assert!(MAX_RANK_LIMIT < 16, "mask is u16 and must hold one bit per reachable rank");
 
 // ---------------------------------------------------------------------------
 // The C++ static_asserts, as compile-time assertions. If one fails this file does
@@ -411,7 +447,10 @@ const _: () = {
 
     // A rank-`r` subtree holds 2*sizes[r] - 1 nodes, so summing over roots gives 2*sum(sizes) -
     // root_count, and the greedy partition makes sum(sizes) == FIB_UNITS exactly.
-    assert!(t.count as usize == 2 * FIB_UNITS - t.root_count as usize, "node count identity (fib_tree.hpp:62)");
+    assert!(
+        t.count as usize == 2 * FIB_UNITS - t.root_count as usize,
+        "node count identity (fib_tree.hpp:62)"
+    );
     assert!(t.max_rank <= MAX_RANK_LIMIT, "max rank bound (fib_tree.hpp:63)");
     assert!(t.root_count as usize <= SIZES_LEN, "root array too small");
     assert!((t.count as usize) < NODE_COUNT, "node ids must fit, leaving index 0 for nil");
@@ -429,7 +468,10 @@ const _: () = {
             assert!(left == (id as u16) + 1, "pre-order identity child == id + 1 broken");
             let left_nodes = subtree_nodes(&sizes, n.rank - 1) as u16;
             // The left subtree occupies left..=left+left_nodes-1, so its last id must be within count.
-            assert!(left + left_nodes <= t.count + 1, "the left subtree must fit inside the ids assigned so far");
+            assert!(
+                left + left_nodes <= t.count + 1,
+                "the left subtree must fit inside the ids assigned so far"
+            );
 
             let right = t.nodes[left as usize].sibling;
             assert!(
@@ -451,26 +493,42 @@ const _: () = {
             // Spans must abut and sum exactly to the parent. This is the invariant that makes a unit
             // address translatable to a node without a stored right-child field.
             let left_span = sizes[(n.rank - 1) as usize];
-            assert!(t.nodes[left as usize].start == n.start, "left child must inherit the parent start");
-            assert!(t.nodes[right as usize].start == n.start + left_span, "right child must start after the left span");
             assert!(
-                sizes[n.rank as usize] as usize == left_span as usize + sizes[right_rank as usize] as usize,
+                t.nodes[left as usize].start == n.start,
+                "left child must inherit the parent start"
+            );
+            assert!(
+                t.nodes[right as usize].start == n.start + left_span,
+                "right child must start after the left span"
+            );
+            assert!(
+                sizes[n.rank as usize] as usize
+                    == left_span as usize + sizes[right_rank as usize] as usize,
                 "child spans must sum to the parent span"
             );
         }
 
         if n.parent != FIB_NIL {
             let p = t.nodes[n.parent as usize];
-            assert!(p.child != FIB_NIL, "a node with a parent must be reachable through a child pointer");
+            assert!(
+                p.child != FIB_NIL,
+                "a node with a parent must be reachable through a child pointer"
+            );
             // A child is always either the rank-1 sibling pair or a strictly smaller rank.
             assert!(p.rank > n.rank || n.rank == p.rank, "a child rank must not exceed its parent");
-            assert!(n.start >= t.nodes[p.child as usize].start, "pre-order means the left child starts first");
+            assert!(
+                n.start >= t.nodes[p.child as usize].start,
+                "pre-order means the left child starts first"
+            );
         }
         id += 1;
     }
 
     // The nil slot must stay zero, because `release` reads `state[nil]` to stop coalescing at the top.
-    assert!(t.nodes[0].rank == 0 && t.nodes[0].start == 0 && t.nodes[0].sibling == FIB_NIL, "nil sentinel must stay zeroed");
+    assert!(
+        t.nodes[0].rank == 0 && t.nodes[0].start == 0 && t.nodes[0].sibling == FIB_NIL,
+        "nil sentinel must stay zeroed"
+    );
 
     // Roots have no parent and no sibling: the nil sibling is what bounds the coalescing loop.
     let mut r = 0;
@@ -504,7 +562,7 @@ const _: () = {
     let mut i = 0;
     while i < layouts.len() {
         let l = &layouts[i];
-        assert!(popcount(l.mask) as u16 == l.count, "each rank must have exactly one head");
+        assert!(popcount(l.mask) == l.count, "each rank must have exactly one head");
         assert!((l.count as usize) <= l.roots.len(), "layout roots array too small");
         let mut covered = 0usize;
         let mut j = 0usize;
@@ -513,7 +571,10 @@ const _: () = {
             assert!(node.start as usize == covered, "layout roots must tile with no gap");
             covered += sizes[node.rank as usize] as usize;
             assert!(l.heads[node.rank as usize] == l.roots[j], "heads must agree with roots");
-            assert!((node.rank as usize) < MAX_RANK_LIMIT as usize + 1, "layout rank must be reachable");
+            assert!(
+                (node.rank as usize) < MAX_RANK_LIMIT as usize + 1,
+                "layout rank must be reachable"
+            );
             j += 1;
         }
         assert!(covered == l.pages as usize, "the tiling must end exactly at pages");

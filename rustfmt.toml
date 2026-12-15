@@ -1,0 +1,8 @@
+# Match rs-dma-wgpu-points-cube/rustfmt.toml (and the local Slint tree it came from) so both crates in this
+# workspace format identically. use_small_heuristics = "Max" is what keeps dense single-line constructs from
+# being exploded across many lines. That matters more here than in UI code: the const assertions in topology.rs
+# read as a direct transcription of the C++ static_asserts, and one assertion per line keeps that correspondence
+# checkable side by side against fib_tree.hpp. Without this file the default max_width formatting wraps them
+# into multi-line blocks where the condition is no longer obvious at a glance.
+edition = "2024"
+use_small_heuristics = "Max"

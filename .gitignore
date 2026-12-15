@@ -1,0 +1,18 @@
+# Build artifacts. On this board builds run with CARGO_TARGET_DIR pointing at the ramdisk for speed, and
+# the result is then rsynced into ./target so it survives the tmpfs being wiped. Either way this stays out
+# of the repo.
+/target/
+
+**/*.rs.bk
+
+# mitts / wild scratch
+.wild/
+
+# Emacs and editor backups, plus editor/tooling state.
+*~
+*.bak
+.#*
+.idea/
+.vscode/
+*.swo
+*.swp

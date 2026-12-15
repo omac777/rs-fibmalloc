@@ -62,9 +62,12 @@ pub const MAX_RANK_LIMIT: u8 = 12;
 /// Request byte sizes for the four window shapes, `fib_tree.hpp:116`.
 pub const LAYOUT_REQUEST_BYTES: [usize; 4] = [65536, 262144, 1048576, SHEET_ALIGN];
 
-const _: () = assert!(FIB_UNITS <= 512, "fib_tree.hpp:19: 512 bounds node ids and per-run slot arrays");
-const _: () = assert!(SHEET_ALIGN > FIB_GUARD, "fib_tree.hpp:19: the guard must not consume the window");
-const _: () = assert!(PAGE_SIZE == 4096, "the topology was derived for 4 KiB pages; re-derive if not");
+const _: () =
+    assert!(FIB_UNITS <= 512, "fib_tree.hpp:19: 512 bounds node ids and per-run slot arrays");
+const _: () =
+    assert!(SHEET_ALIGN > FIB_GUARD, "fib_tree.hpp:19: the guard must not consume the window");
+const _: () =
+    assert!(PAGE_SIZE == 4096, "the topology was derived for 4 KiB pages; re-derive if not");
 
 #[cfg(test)]
 mod tests {

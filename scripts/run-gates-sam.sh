@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Run every fibmalloc gate in sequence and record pass/fail from real output, never from assumption.
+#
+# Stages: test -> clippy -> doc -> release build -> topology footprint. Each stage logs separately so a
+# failure names itself.
+#
+# Mitts verbosity always goes AFTER the subcommand: `mitts test -v`, never `mitts -v test`. run_stage enforces
+# that order for every stage it runs, because the owner made the trailing position a hard rule.
+#
+# Unlike rs-dma-wgpu-points-cube, Phase 1 has no binary yet: fibmalloc-core is an rlib, so there is no linked
+# artifact to inspect for a linker banner. The linker policy is instead proven two ways here:
+#   1. `-C linker=clang` and `-fuse-ld=wild` are grepped out of rustc's own printed command line, which
+#      `mitts <sub> -v` emits. This is the authoritative record of the driver.
+#   2. The footprint script proves the built rlib carries one copy of each topology table.
+# Once an ABI crate produces a real shared object, the .comment check from points-cube should be added here.
+set -uo pipefail
+
+PROJECT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$PROJECT_DIR" || exit 1
+export PATH="$HOME/.cargo/bin:$PATH"
+# MITTS names the tool binary. It must point at the patched build, not the installed one: the installed mitts
+# predates the riscv64 fixes this workspace needs. Same reasoning as points-cube's script.
+MITTS=${MITTS:-/home/fedora/mitts/target/release/mitts}
+command -v "$MITTS" >/dev/null 2>&1 || { echo "error: MITTS='$MITTS' not found or not executable" >&2; exit 2; }
+export MITTS_CACHE_DIR=${MITTS_CACHE_DIR:-/home/fedora/.cache/mitts-sam}
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/mnt/rust-ramdisk/target-fibmalloc-sam}
+
+SCRATCH=${SCRATCH:-/home/fedora/.jcode/scratch}
+SUMMARY=$SCRATCH/fib-gates-sam.log
+: > "$SUMMARY"
+say() { echo "$@" | tee -a "$SUMMARY"; }
+
+say "=== fibmalloc gates start $(date -Is) ==="
+say "=== tool: $MITTS ($("$MITTS" --version 2>/dev/null | head -1)) ==="
+say "=== target: $CARGO_TARGET_DIR ==="
+
+LAST_RC=0
+run_stage() {
+  name=$1; shift
+  log=$SCRATCH/fib-$name-sam.log
+  local sub=$1; shift
+  say "--- $name: $MITTS $sub -v $* (log: $log)"
+  local start=$SECONDS
+  "$MITTS" "$sub" -v "$@" > "$log" 2>&1
+  local rc=$?
+  local dur=$((SECONDS - start))
+  local errs warns
+  # `grep -c` prints 0 AND exits non-zero when it finds nothing, so `|| echo 0` would append a second zero.
+  # `|| true` keeps the count that grep already printed while not tripping the surrounding assignment.
+  errs=$(grep -cE '^error' "$log" 2>/dev/null || true)
+  warns=$(sed -e 's/\x1b\[[0-9;]*m//g' "$log" | grep -cE '^warning' 2>/dev/null || true)
+  errs=${errs:-0}; warns=${warns:-0}
+  local verdict
+  verdict=$(sed -e 's/\x1b\[[0-9;]*m//g' "$log" | grep -E "profile completed|failed" | tail -1 | tr -s ' ')
+  say "    $name -> rc=$rc ${dur}s errors=$errs warnings=$warns |$verdict"
+  printf 'JCODE_PROGRESS {"message":"%s rc=%s %ss errs=%s","percent":null}\n' "$name" "$rc" "$dur" "$errs"
+  LAST_RC=$rc
+  return $rc
+}
+
+# --test-threads=1 matches the board convention and keeps output deterministic for the evidence log.
+run_stage test test --all-targets -j 8 -- --test-threads=1
+TEST_RC=$LAST_RC
+TESTS=$(sed -e 's/\x1b\[[0-9;]*m//g' "$SCRATCH/fib-test-sam.log" | grep -oE "[0-9]+ passed; [0-9]+ failed; [0-9]+ ignored" | head -1)
+say "    test counts: ${TESTS:-none parsed}"
+
+run_stage clippy clippy --all-targets -j 8
+CLIPPY_RC=$LAST_RC
+
+run_stage release build --release -j 8
+RELEASE_RC=$LAST_RC
+
+# Clippy can report "nothing linted" when every unit is a cache hit, which is not evidence that the lint ran.
+# Re-check cold in a throwaway target dir so the "0 warnings" claim is real rather than inferred.
+COLD_LOG=$SCRATCH/fib-clippy-cold-sam.log
+say "--- clippy-cold: cargo clippy in a fresh target dir so the lint provably runs (log: $COLD_LOG)"
+CARGO_TARGET_DIR=$SCRATCH/fibclippy-cold-sam cargo clippy --all-targets -j 8 -- -D warnings > "$COLD_LOG" 2>&1
+COLD_RC=$?
+cold_linted=$(grep -cE "^ *Checking " "$COLD_LOG" || echo 0)
+say "    clippy-cold -> rc=$COLD_RC units_checked=$cold_linted"
+if [ "$cold_linted" -eq 0 ]; then
+  say "    CLIPPY-COLD: VIOLATION, nothing was checked, so a clean result proves nothing"
+  COLD_RC=1
+fi
+
+# Documentation must build clean too: intra-doc links to private items are the common failure here.
+DOC_LOG=$SCRATCH/fib-doc-sam.log
+say "--- doc: cargo doc --no-deps (log: $DOC_LOG)"
+CARGO_TARGET_DIR=$SCRATCH/fibdoc-sam cargo doc --no-deps > "$DOC_LOG" 2>&1
+DOC_RC=$?
+# Ignore the one known manifest-level notice; only crate-source doc warnings are actionable. `cargo doc` exits
+# 0 even when it emits warnings, so the exit code proves nothing here and the warning count is the real check.
+doc_warns=$(grep -vE "unused workspace dependency|workspace \(manifest\)" "$DOC_LOG" | grep -cE "^warning" || true)
+say "    doc -> rc=$DOC_RC source_warnings=$doc_warns"
+if [ "${doc_warns:-0}" -gt 0 ]; then
+  say "    DOC: VIOLATION, crate source produced doc warnings"
+  grep -E "^warning" -A 4 "$DOC_LOG" | grep -vE "unused workspace dependency|workspace \(manifest\)" | head -20 | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  DOC_RC=1
+fi
+
+# rustfmt: not a gate in this family of projects, but a drift check, so a reformat is a separate deliberate
+# commit rather than noise inside a functional one.
+FMT_RC=0
+if ! cargo fmt -p fibmalloc-core -- --check > "$SCRATCH/fib-fmt-sam.log" 2>&1; then
+  say "    fmt: DRIFT, cargo fmt --check is not clean (not fatal)"
+  FMT_RC=1
+else
+  say "    fmt: clean"
+fi
+
+# Prove no gcc driver reached rustc, and that wild was selected via clang's -fuse-ld. Fail closed: an empty
+# grep must never read as a pass.
+#
+# The driver record only exists if rustc actually RAN. When every stage above is a cache hit, mitts restores
+# artifacts and prints no rustc command line at all, so a zero count is an absence of evidence rather than
+# evidence of a gcc fallback. Forcing a cold target dir is not enough either, because mitts also consults the
+# shared CAS in MITTS_CACHE_DIR and can restore from it without compiling. This stage therefore uses plain
+# cargo with a fresh target dir, which has no such cache and must invoke rustc. `cargo build -v` prints the full
+# compiler command line, and it still honours .cargo/config.toml, so the linker flags it shows are the ones
+# the real build uses. Same reason the clippy-cold check above uses cargo.
+LINK_LOG=$SCRATCH/fib-linker-sam.log
+say "--- linker-evidence: cold verbose cargo build so rustc's command line is provably printed (log: $LINK_LOG)"
+if CARGO_TARGET_DIR=$SCRATCH/fiblinker-sam cargo build --release -j 8 -v > "$LINK_LOG" 2>&1; then
+  LINK_BUILD_RC=0
+else
+  LINK_BUILD_RC=1
+fi
+grep -ohE -- '-C linker=[^ `"]+|-fuse-ld=[^ `"]+' "$LINK_LOG" 2>/dev/null | sort | uniq -c | sed -e 's/^/      /' | tee -a "$SUMMARY"
+
+clang_n=$(grep -ohE -- '-C linker=clang' "$LINK_LOG" $SCRATCH/fib-test-sam.log 2>/dev/null | wc -l)
+gcc_n=$(grep -ohE -- '-C linker=(cc|gcc|g\+\+)' "$LINK_LOG" $SCRATCH/fib-test-sam.log 2>/dev/null | wc -l)
+wild_n=$(grep -ohE -- '-fuse-ld=wild' "$LINK_LOG" $SCRATCH/fib-test-sam.log 2>/dev/null | wc -l)
+say "    -C linker=clang=$clang_n  -fuse-ld=wild=$wild_n  gcc-family=$gcc_n  cold_build_rc=$LINK_BUILD_RC"
+if [ "$LINK_BUILD_RC" -ne 0 ]; then
+  say "    LINKER: VIOLATION, the cold evidence build failed"
+  NOGCC_RC=1
+elif [ "$gcc_n" -gt 0 ]; then
+  say "    NO-GCC: VIOLATION, $gcc_n gcc-driver invocation(s) present"
+  NOGCC_RC=1
+elif [ "$clang_n" -eq 0 ] || [ "$wild_n" -eq 0 ]; then
+  say "    LINKER: VIOLATION, rustc ran but neither clang driver nor wild backend appears in its arguments"
+  NOGCC_RC=1
+else
+  say "    LINKER: clang driver + wild backend confirmed in $clang_n rustc invocation(s)"
+  NOGCC_RC=0
+fi
+
+# Phase 1 has no linked binary, so the wild banner cannot be read from .comment yet. Say so instead of omitting.
+say "    WILD-BANNER: not checked, no executable artifact exists at Phase 1 (fibmalloc-core is an rlib)"
+
+# Table footprint: single emitted copy per static, and the LAYOUTS stride the inspector needs.
+FOOT_LOG=$SCRATCH/fib-footprint-sam.log
+say "--- footprint: scripts/check-topology-footprint-sam.sh (log: $FOOT_LOG)"
+if "$PROJECT_DIR/scripts/check-topology-footprint-sam.sh" > "$FOOT_LOG" 2>&1; then
+  say "    footprint -> ok"; FOOT_RC=0
+else
+  say "    footprint -> VIOLATION"; sed -e 's/^/      /' "$FOOT_LOG" | tee -a "$SUMMARY"; FOOT_RC=1
+fi
+
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC fmt=$FMT_RC footprint=$FOOT_RC ==="
+FAIL=0
+for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FOOT_RC"; do
+  [ "$rc" -eq 0 ] || FAIL=1
+done
+if [ "$FAIL" -ne 0 ]; then
+  say "GATES: FAILED"
+  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC fmt=$FMT_RC footprint=$FOOT_RC assertions=FAILED"
+  exit 1
+fi
+say "GATES: all passed (fmt drift is reported but not fatal)"
+echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC fmt=$FMT_RC footprint=$FOOT_RC"

@@ -13,6 +13,10 @@ repository = "https://github.com/omac777/rs-fibmalloc"
 authors = ["David Marceau"]
 
 [workspace.dependencies]
+# Declared but not yet referenced, so cargo reports it as unused until the second member lands. Kept because
+# it is the intended dependency form for the `fibmalloc-abi` crate that Phase 3 adds (the link-interposition
+# shim over the core), and it pins both members to one source of truth for the core's version. The warning is
+# expected and disappears the moment that crate declares `fibmalloc-core.workspace = true`.
 fibmalloc-core = { path = "fibmalloc-core", version = "0.1.0" }
 
 [profile.release]

@@ -35,7 +35,13 @@ fn topology_has_1017_nodes_and_5_roots() {
 #[test]
 fn forest_roots_are_the_measured_ids_ranks_and_starts() {
     // probe 1 table: (node id, start unit, rank, units).
-    const EXPECTED: [(u16, u16, u8, u16); 5] = [(1, 0, 12, 377), (754, 377, 9, 89), (931, 466, 7, 34), (998, 500, 4, 8), (1013, 508, 2, 3)];
+    const EXPECTED: [(u16, u16, u8, u16); 5] = [
+        (1, 0, 12, 377),
+        (754, 377, 9, 89),
+        (931, 466, 7, 34),
+        (998, 500, 4, 8),
+        (1013, 508, 2, 3),
+    ];
 
     let mut covered = 0u16;
     for (i, (id, start, rank, units)) in EXPECTED.iter().enumerate() {
@@ -59,7 +65,11 @@ fn sizes_is_the_shifted_fibonacci_sequence() {
     // sizes[r] == sizes[r-1] + sizes[r-2] is the identity every span computation rests on. The last two
     // entries exceed FIB_UNITS and are unreachable as ranks, which is why they are only checked here.
     for r in 2..16 {
-        assert_eq!(TOPOLOGY.sizes[r], TOPOLOGY.sizes[r - 1] + TOPOLOGY.sizes[r - 2], "fibonacci identity at {r}");
+        assert_eq!(
+            TOPOLOGY.sizes[r],
+            TOPOLOGY.sizes[r - 1] + TOPOLOGY.sizes[r - 2],
+            "fibonacci identity at {r}"
+        );
     }
 }
 
@@ -76,7 +86,11 @@ fn subtree_node_identity_matches_the_real_id_spacing() {
             let right = subtree_nodes(&TOPOLOGY.sizes, rank - 2);
             assert_eq!(total, left + right + 1, "rank {rank}: subtree must be left + right + self");
             // And the right child id, which is where the flattening gets its arithmetic.
-            assert_eq!(total - right, 1 + left, "the right subtree must start right after the left one");
+            assert_eq!(
+                total - right,
+                1 + left,
+                "the right subtree must start right after the left one"
+            );
         }
     }
     // Rank 1 is the special case: two equal rank-0 children, the only place a node has same-rank children.
@@ -85,8 +99,11 @@ fn subtree_node_identity_matches_the_real_id_spacing() {
 
     // Sum over roots must equal the assigned node count exactly. If the flattening wrote one node too many
     // or too few, this is what catches it.
-    let summed: usize =
-        TOPOLOGY.roots[..TOPOLOGY.root_count as usize].iter().map(|id| TOPOLOGY.nodes[*id as usize].rank).map(|r| subtree_nodes(&TOPOLOGY.sizes, r)).sum();
+    let summed: usize = TOPOLOGY.roots[..TOPOLOGY.root_count as usize]
+        .iter()
+        .map(|id| TOPOLOGY.nodes[*id as usize].rank)
+        .map(|r| subtree_nodes(&TOPOLOGY.sizes, r))
+        .sum();
     assert_eq!(summed, TOPOLOGY.count as usize, "subtree sizes must sum to the node count");
 }
 
@@ -124,7 +141,7 @@ fn every_assigned_id_is_reachable_from_a_root() {
 }
 
 #[test]
-fn yields_column_zero_is_the_fibonacci_sequence() {
+fn yields_rows_match_subtree_node_counts() {
     // Every rank can be split all the way down to unit blocks, so yields[r][0] == sizes[r].
     for (r, row) in YIELDS[..RANK_COUNT].iter().enumerate() {
         assert_eq!(row[0], TOPOLOGY.sizes[r], "yields[{r}][0] must equal sizes[{r}]");
@@ -144,7 +161,11 @@ fn yields_column_zero_is_the_fibonacci_sequence() {
     // the span (it double-counts every nested level).
     for (r, row) in YIELDS[..RANK_COUNT].iter().enumerate() {
         let nodes: usize = row.iter().map(|&v| v as usize).sum();
-        assert_eq!(nodes, subtree_nodes(&TOPOLOGY.sizes, r as u8), "yields[{r}] must sum to the subtree node count");
+        assert_eq!(
+            nodes,
+            subtree_nodes(&TOPOLOGY.sizes, r as u8),
+            "yields[{r}] must sum to the subtree node count"
+        );
     }
 }
 
@@ -260,7 +281,8 @@ fn layouts_match_the_measured_shape_table() {
     //          1     | 63    | 2     | 2              | 8        | 0x110
     //          2     | 255   | 3     | 3              | 11       | 0x841
     //          3     | 511   | 5     | 5              | 12       | 0x1294
-    const EXPECTED: [(u16, u16, u8, u32); 4] = [(15, 2, 5, 0x22), (63, 2, 8, 0x110), (255, 3, 11, 0x841), (511, 5, 12, 0x1294)];
+    const EXPECTED: [(u16, u16, u8, u16); 4] =
+        [(15, 2, 5, 0x22), (63, 2, 8, 0x110), (255, 3, 11, 0x841), (511, 5, 12, 0x1294)];
 
     for (i, (pages, count, max_rank, mask)) in EXPECTED.iter().enumerate() {
         let l = &LAYOUTS[i];
@@ -296,7 +318,11 @@ fn layout_heads_match_the_measured_ids() {
         for rank in 0..16 {
             if !expected.iter().any(|&(r, _)| r == rank) {
                 assert_eq!(shape.heads[rank], FIB_NIL, "shape {i} rank {rank} must have no head");
-                assert_eq!((shape.mask >> rank) & 1, 0, "shape {i} rank {rank} must not be in the mask");
+                assert_eq!(
+                    (shape.mask >> rank) & 1,
+                    0,
+                    "shape {i} rank {rank} must not be in the mask"
+                );
             }
         }
     }
@@ -327,7 +353,10 @@ fn tiny_and_oversized_requests_clamp_into_the_window() {
     // floor is 2 pages = 8192; subtracting the 4096-byte guard leaves exactly ONE usable unit, so a
     // 1-byte request is the minimum-size shape, not the 64 KiB shape (which has 15 units).
     let small = build_layout(1);
-    assert_eq!(small.pages, 1, "1 byte clamps to the 2-page floor, leaving one unit after the guard");
+    assert_eq!(
+        small.pages, 1,
+        "1 byte clamps to the 2-page floor, leaving one unit after the guard"
+    );
     assert_eq!(small.count, 1, "one unit must be covered by exactly one rank-0 head");
     assert_eq!(small.max_rank, 0);
     assert_eq!(small.mask, 1, "only rank 0 present");
@@ -359,16 +388,21 @@ fn node_and_layout_sizes_are_pinned() {
     assert_eq!(offset_of!(FibNode, sibling), 6);
     assert_eq!(offset_of!(FibNode, rank), 8);
 
-    // FibLayout is deliberately NOT the C++ 70 bytes, because `mask` is widened to u32 (see the struct doc).
-    // Pinning the Rust layout means the divergence is recorded, not accidental.
-    assert_eq!(align_of::<FibLayout>(), 4);
+    // __fib_layout IS byte-compatible here, including upstream's odd packing where `mask` shares the tail of
+    // the roots declaration (`fib_tree.hpp:89`): roots@0..29, mask@30..31, heads@32..63, count@64, pages@66,
+    // max_rank@68, sizeof 70, alignof 2. Keeping the u16 mask reproduces the fixed stride the inspector needs:
+    // sizeof(__fib_layouts) == 4 * 70 == 280, which scripts/check-topology-footprint-sam.sh confirms is the
+    // byte size of the single emitted LAYOUTS section. A reordered or widened field would break that stride
+    // silently, so both the record size and the array size are pinned.
+    assert_eq!(align_of::<FibLayout>(), 2);
     assert_eq!(offset_of!(FibLayout, roots), 0);
-    assert_eq!(offset_of!(FibLayout, mask), 32, "padded out of upstream's roots[15] tail");
-    assert_eq!(offset_of!(FibLayout, heads), 36);
-    assert_eq!(offset_of!(FibLayout, count), 68);
-    assert_eq!(offset_of!(FibLayout, pages), 70);
-    assert_eq!(offset_of!(FibLayout, max_rank), 72);
-    assert_eq!(size_of::<FibLayout>(), 76);
+    assert_eq!(offset_of!(FibLayout, mask), 30, "inside upstream's unused roots[15] tail");
+    assert_eq!(offset_of!(FibLayout, heads), 32);
+    assert_eq!(offset_of!(FibLayout, count), 64);
+    assert_eq!(offset_of!(FibLayout, pages), 66);
+    assert_eq!(offset_of!(FibLayout, max_rank), 68);
+    assert_eq!(size_of::<FibLayout>(), 70, "must equal sizeof(__fib_layout)");
+    assert_eq!(4 * size_of::<FibLayout>(), 280, "the inspector's fixed stride for __fib_layouts");
 }
 
 #[test]
@@ -376,11 +410,20 @@ fn shape_size_is_dominated_by_the_node_table() {
     // The node table is the bulk of the read-only footprint: 1023 nodes x 10 bytes = 10,230 bytes. Pinned
     // because `TOPOLOGY` is deliberately a `static` rather than a `const`, and a `const` of this size would
     // be copied into every use site. Whether one copy or many is a linker property that a unit test cannot
-    // observe, so the size is pinned here and the single-copy claim is checked by reading the section map in
-    // the gate evidence instead.
-    // 1023 nodes x 10 bytes, plus two 32-byte u16 arrays, plus count(2) and two u8s. Alignment is 2, so
-    // there is no trailing padding and the three small fields pack into 4 bytes.
-    assert_eq!(size_of::<FibShape>(), NODE_COUNT * 10 + 2 * 16 * 2 + 2 + 2);
-    assert_eq!(size_of::<FibShape>(), 10298);
+    // observe, so scripts/check-topology-footprint-sam.sh reads the rlib section map and asserts exactly one
+    // .rodata section per table, at these sizes.
+    // __fib_shape is byte-compatible with the C++ (`fib_tree.hpp:26-31`): u16 sizes[16] @0, u16 roots[16]
+    // @32, __fib_node nodes[1023] @64, u16 count @10294, u16 root_count @10296, u8 max_rank @10298, total
+    // 10300 with alignof 2. root_count is deliberately u16 rather than u8 to preserve this, so the inspect
+    // phase can publish offsets straight from offset_of! and they match the values recorded in
+    // docs/fibmalloc-buddy-tree-and-runs-sam.md:80-81.
+    assert_eq!(align_of::<FibShape>(), 2);
+    assert_eq!(offset_of!(FibShape, sizes), 0);
+    assert_eq!(offset_of!(FibShape, roots), 32);
+    assert_eq!(offset_of!(FibShape, nodes), 64);
+    assert_eq!(offset_of!(FibShape, count), 10_294);
+    assert_eq!(offset_of!(FibShape, root_count), 10_296);
+    assert_eq!(offset_of!(FibShape, max_rank), 10_298);
+    assert_eq!(size_of::<FibShape>(), 10_300, "must equal sizeof(__fib_shape)");
     assert!(size_of::<FibShape>() > 10_000, "the node table must dominate the shape size");
 }
