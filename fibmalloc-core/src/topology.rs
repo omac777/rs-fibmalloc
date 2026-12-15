@@ -217,6 +217,20 @@ const MAX_RANK_COMPUTED: u8 = build_shape().max_rank;
 /// Rank count, `:64`: `max_rank + 1` = 13 reachable ranks `0..=12`.
 pub const RANK_COUNT: usize = MAX_RANK as usize + 1;
 
+/// Right-child id, `__fib_right` (`fib_tree.hpp:69-73`): `id + 2 * sizes[rank - 1]`.
+///
+/// Pre-order makes this pure arithmetic: the left subtree of a rank-`r` node is a rank-`r-1` subtree holding
+/// `2 * sizes[r-1] - 1` nodes, so it occupies `id+1 ..= id + 2*sizes[r-1] - 1` and the right child lands on the
+/// next id. Kept as arithmetic rather than a precomputed `[id][rank]` table on purpose: the table would be
+/// 1023 x 13 x 2 = 26,598 bytes of read-only data to save one shift and one add, which is a bad trade against
+/// the cache pressure it adds, and building it would re-run the shape constructor thousands of times in const
+/// evaluation. Requires `rank >= 1`, the same precondition the C++ has, since `sizes[rank - 1]` would underflow
+/// at rank 0.
+#[must_use]
+pub const fn fib_right(id: u16, rank: usize, sizes: &[u16; SIZES_LEN]) -> u16 {
+    id + 2 * sizes[rank - 1]
+}
+
 /// `entries[r][t]`: how many rank-`t` blocks come out of one untouched rank-`r` block.
 ///
 /// `:134-145`. Row-major. Diagonal is 1 (`:140`); the recurrence mirrors the `(r-1, r-2)` split (`:142`),
