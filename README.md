@@ -104,3 +104,10 @@ Two properties of the harness are worth knowing if you reuse it:
 ## License
 
 MIT, dual-copyright with upstream fibmalloc. See `LICENSE.md`.
+
+This repository is a Rust port of the fibmalloc allocation algorithm. No C++
+source from upstream fibmalloc is compiled here and no upstream file is
+reproduced verbatim; the Rust code is a reimplementation from the analysis in
+`docs-sam/`. The upstream copyright is retained in `LICENSE.md` because the
+design, the derived topology tables, and the published struct offsets are based
+on it.
