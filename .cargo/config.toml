@@ -1,0 +1,25 @@
+# Project-local toolchain policy. Deliberately NOT in ~/.cargo/config.toml: a global linker entry would
+# break `mitts build --linker=...` for every other project on this board.
+
+# No gcc anywhere (owner directive). `cc` on this box is /usr/lib64/ccache/cc forwarding to GCC, so
+# leaving CC unset makes C build scripts silently use gcc. `force = true` is required: without it cargo
+# only applies [env] values when the variable is unset, so a stray CC=gcc in the environment would win.
+[env]
+CC = { value = "clang", force = true }
+CXX = { value = "clang++", force = true }
+CLANGCC = "clang"
+CLANGCXX = "clang++"
+
+[target.riscv64gc-unknown-linux-gnu]
+# clang is the linker *driver*. wild is a linker, not a driver, so it cannot be named here directly:
+# rustc passes -Wl,--as-needed and -nodefaultlibs, which wild does not understand. `-B` points clang at
+# the directory holding ld.wild and `-fuse-ld=wild` selects it by suffix.
+#
+# Linker selection lives in this `linker` key and NOT in RUSTFLAGS, because RUSTFLAGS *replaces* the
+# `rustflags` array here rather than merging with it, and a link-time change carried in RUSTFLAGS would
+# invalidate the fingerprint of every dependency unit.
+linker = "clang"
+rustflags = [
+    "-C", "link-arg=-B/home/fedora/.cargo/bin",
+    "-C", "link-arg=-fuse-ld=wild",
+]

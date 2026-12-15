@@ -1,0 +1,17 @@
+[package]
+name = "fibmalloc-core"
+description = "Fibonacci-buddy allocator core: topology, tree, regions, arenas. No C ABI symbols."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+# Deliberately empty at phase 1. The allocator will need `libc` for mmap/mprotect/sysconf, and that is
+# the whole external surface: no micron, no atomics crates, no spin crates. Keeping this empty while the
+# topology is pure is what proves phase 1 needs nothing impure.
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fibmalloc_inspect)'] }
