@@ -17,7 +17,7 @@ in `docs-sam/fibmalloc-rust-port-design-sam.md` §12.
 |---|---|---|
 | 1 | `config.rs`, `topology.rs`: compile-time Fibonacci topology, riscv64 config profile | done, byte-parity with upstream confirmed, rlib footprint proven |
 | 2 | `tree.rs`: runtime Fibonacci buddy tree (`track`/`insert`/`erase_buddy`/`init`/`take`/`release`) | done, `no_std`, zero `unsafe` |
-| 3 | `va.rs`, `region.rs`, `sync.rs`, `run.rs`, `window.rs`, `magazine.rs`: VA reservation, address translation, radix index, slots, batch magazine | in progress: reservation, regions, lookup, spin lock |
+| 3 | `va.rs`, `region.rs`, `sync.rs`, `runs.rs`: VA reservation, address translation, radix index, runs, windows, direct allocations, cached-slot magazines, size-class table | in progress: reservation, regions, lookup, spin lock, runs/windows/magazines |
 | 4 | `arena.rs`, `mpsc.rs`: guard pages, per-worker arenas, owner inbox, remote free path, reclaim | not started |
 | 5 | `GlobalAlloc` and the `fibmalloc-abi` C symbols | not started |
 | 6 | Invariant test suite, then soak / concurrency / RSS-reclaim | not started |
@@ -29,6 +29,10 @@ There is **no working allocator yet**: nothing implements `GlobalAlloc`, and no
 `va.rs` sits in Phase 3 rather than 4 because region lookup cannot be separated from it: `__fib_lookup`
 (`fib_region.hpp:112`) reads the reservation base on every pointer, so the address map needs the reservation
 to exist before any region can be published.
+
+`runs.rs` is one file, not the three the plan named. Upstream's `fib_runs.hpp` is one header because the types
+mutually reference each other's storage - a run points at its window, a window contains an array of runs, a
+magazine points at a run - so splitting them would force `pub(crate)` onto fields that should stay private.
 
 ## The idea
 
@@ -81,11 +85,12 @@ Deliberate constraints, enforced by the gate script rather than by convention:
   global config.
 * `fibmalloc-core` ships `#![cfg_attr(not(test), no_std)]`. Phases 1 and 2 are pure computation and contain no
   `unsafe` at all. That is enforced rather than asserted: `unsafe_code` is `warn` at the crate root and the gate
-  runs clippy with `-D warnings`, so a new `unsafe` anywhere turns into a build failure. `region.rs` and
-  `va.rs` carry a module-level `allow` with a reason, which keeps the signal for every other module; if anyone
-  later adds `unsafe` to `config.rs`, `topology.rs`, `tree.rs`, or `sync.rs`, the gate fails there. Phase 3
-  adds the first `unsafe`, for OS calls. Every block has a `// SAFETY:` comment, and the five `unsafe fn`s
-  document their preconditions on the function, which is where a caller reads them.
+  runs clippy with `-D warnings`, so a new `unsafe` anywhere turns into a build failure. `region.rs`, `va.rs`,
+  and `runs.rs` each carry a module-level `allow` with a reason, which keeps the signal for every other module;
+  if anyone later adds `unsafe` to `config.rs`, `topology.rs`, `tree.rs`, or `sync.rs`, the gate fails there.
+  Phase 3 adds the first `unsafe`, for OS calls in phase 3 and raw-pointer field access in `runs.rs`. Every
+  block has a `// SAFETY:` comment, and the five `unsafe fn`s in `region.rs` and `va.rs` document their
+  preconditions on the function, which is where a caller reads them.
 
 ## Gates
 
@@ -98,12 +103,22 @@ release build, the rlib footprint check, the linker-driver evidence check, and
 a linker-banner check that reads `Linker: Wild <version>` straight out of the
 `.comment` section of the linked test binary.
 
-Two properties of the harness are worth knowing if you reuse it:
+It also builds and tests every non-default feature profile. That matters more
+than it sounds here, because `run-batch` selects a different *type* for the run
+magazine, not just a different code path, so a profile can be broken while every
+default-feature stage above stays green.
 
-* The two `cargo` stages delete their target directory first. A populated
-  directory is a cache hit that prints no `rustc` command line, which would let
-  a zero count read as either a violation or a clean pass when in fact nothing
-  ran.
+Three properties of the harness are worth knowing if you reuse it:
+
+* The stages that have to prove something about a compiler invocation delete
+  their target directory first. A populated directory is a cache hit that prints
+  no `rustc` command line, which would let a zero count read as either a
+  violation or a clean pass when in fact nothing ran.
+* The feature-profile stage runs under plain `cargo` with its own throwaway
+  target directory, not through mitts in the shared one. Mitts can restore a
+  cached build, and a restored build says nothing about whether the alternate
+  profile compiles. Plain cargo is the stricter check; the stages that need
+  mitts' link timing are the ones that use it.
 * The patched mitts has to be first on `PATH`, not just named by `$MITTS`. When
   mitts wraps a link to time it, it substitutes itself as the linker driver and
   resolves itself by `PATH` lookup, so a stale `mitts` on `PATH` silently takes

@@ -14,5 +14,13 @@ authors.workspace = true
 # topology and tree needed nothing impure.
 libc = { version = "0.2", default-features = false }
 
+[features]
+# `FIBMALLOC_RUN_BATCH` (`config_fib.hpp:56-58`), which upstream resolves at preprocessing time and then uses
+# as a template argument selecting `__fib_magazine`'s specialisation (`arena.hpp:78`). Off is the default and
+# the shipped configuration; it selects the 48-deep LIFO stack. On selects the single-word batch form, which is
+# 24 bytes instead of ~1160. A cargo feature is used rather than a const bool because the choice changes a
+# type's size, so it has to happen at compile time.
+run-batch = []
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fibmalloc_inspect)'] }

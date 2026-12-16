@@ -78,7 +78,10 @@ TEST_RC=$LAST_RC
 TESTS=$(sed -e 's/\x1b\[[0-9;]*m//g' "$SCRATCH/fib-test-sam.log" | grep -oE "[0-9]+ passed; [0-9]+ failed; [0-9]+ ignored" | head -1)
 say "    test counts: ${TESTS:-none parsed}"
 
-run_stage clippy clippy --workspace --all-targets -j 8
+# `-D warnings` here too, not just in the cold pass below. Without it the stage happily prints `warnings=10` and
+# returns 0, so the count in the log reads like a metric rather than a verdict and a regression can go unnoticed
+# until an unrelated cold run happens. The cold pass is still needed: it is the one that proves the lint ran.
+run_stage clippy clippy --workspace --all-targets -j 8 -- -D warnings
 CLIPPY_RC=$LAST_RC
 
 run_stage release build --workspace --release -j 8
@@ -215,15 +218,33 @@ else
   say "    footprint -> VIOLATION"; sed -e 's/^/      /' "$FOOT_LOG" | tee -a "$SUMMARY"; FOOT_RC=1
 fi
 
-say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC ==="
+# Non-default feature profiles. `run-batch` selects a different magazine TYPE (`__fib_magazine<true>`'s batch
+# specialisation), so it changes struct sizes and could break a build without affecting the default one at all.
+# Every stage above runs with default features only, so nothing else would notice. Uses plain cargo with its own
+# throwaway dir because mitts can restore a cached build, and a restored build proves nothing about compilation.
+FEAT_LOG=$SCRATCH/fib-features-sam.log
+say "--- feature-run-batch: cargo test --all-features, which selects the batch magazine type (log: $FEAT_LOG)"
+rm -rf "$SCRATCH/fibfeatures-sam"
+FEAT_RC=0
+if CARGO_TARGET_DIR=$SCRATCH/fibfeatures-sam cargo test --workspace --offline --all-features -j 8 \
+    -- --test-threads=1 > "$FEAT_LOG" 2>&1; then
+  feat_pass=$(grep -oE "[0-9]+ passed" "$FEAT_LOG" | head -1)
+  say "    feature run-batch -> ok ${feat_pass:-}"
+else
+  say "    FEATURE: VIOLATION, --all-features failed"
+  grep -E "^error" -A 6 "$FEAT_LOG" | head -20 | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  FEAT_RC=1
+fi
+
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC ==="
 FAIL=0
-for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FOOT_RC" "$BANNER_RC"; do
+for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC"; do
   [ "$rc" -eq 0 ] || FAIL=1
 done
 if [ "$FAIL" -ne 0 ]; then
   say "GATES: FAILED"
-  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC assertions=FAILED"
+  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC assertions=FAILED"
   exit 1
 fi
 say "GATES: all passed (fmt drift is reported but not fatal)"
-echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC fmt=$FMT_RC footprint=$FOOT_RC"
+echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC"

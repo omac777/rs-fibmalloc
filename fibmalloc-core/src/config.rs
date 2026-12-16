@@ -130,6 +130,37 @@ pub const DOCTOR: bool = false;
 /// Redzone build switch, `__default_redzone` (`config_amd64.hpp:228-232`): on only with `MICRON_ABC_REDZONE`.
 pub const REDZONE: bool = false;
 
+/// Batched run magazines, `__fib_run_batch` (`config_fib.hpp:84` from `FIBMALLOC_RUN_BATCH`, defaulting to 0 at
+/// `:56-58`). Off selects `__fib_magazine<false>`, a 48-deep LIFO stack of cached slots; on selects the
+/// single-word batch form. Upstream's switch is a preprocessor define, so the Rust equivalent is a cargo feature
+/// rather than a runtime option, and this constant simply reads it. See `runs::Magazine`.
+pub const RUN_BATCH: bool = cfg!(feature = "run-batch");
+
+/// Small/medium/large/huge class boundaries, `__class_small` .. `__class_huge` (`config_amd64.hpp:44-54`).
+/// All three upstream profiles use the same shifts (9/12/15/18), so these carry over to riscv64 unchanged.
+/// `__fib_tier` (`fib_runs.hpp:317`) is the only consumer that reads all four.
+pub const CLASS_SMALL: usize = 1 << 9;
+/// Second boundary; see [`CLASS_SMALL`].
+pub const CLASS_MEDIUM: usize = 1 << 12;
+/// Third boundary; see [`CLASS_SMALL`].
+pub const CLASS_LARGE: usize = 1 << 15;
+
+/// `__fib_classes` (`config_fib.hpp:86`): the number of size classes, one per 32-byte step up to a page.
+pub const FIB_CLASSES: usize = 129;
+
+/// Slot count in a run's liveness array. Upstream writes the literal `128` at four places in
+/// `fib_runs.hpp` (`:77`, `:116`, `:134`, and `slots` clamping in `arena.hpp:447`) rather than naming
+/// `__fib_classes`; the two agree at 128 and this port names the constant once so the coupling is visible.
+pub const RUN_SLOTS: usize = 128;
+
+/// Entries in the size-to-class table, `fib_runs.hpp:24`. The table is indexed by `(n - 1) / 32` for requests
+/// below one page, so 128 buckets cover 1..=4096 bytes exactly; `FIB_CLASSES` is 129 because class 0 is the
+/// unused sentinel, which is why the two numbers differ by one rather than being equal.
+pub const CLASS_TABLE_ENTRIES: usize = 128;
+
+/// Cached-slot depth for the non-batching magazine, `__fib_magazine<false>::depth` (`fib_runs.hpp:188`).
+pub const MAGAZINE_DEPTH: usize = 48;
+
 // Upstream's static_asserts on the reservation, config_fib.hpp:30-32, as compile-time checks. These are facts
 // about constants, so a const block is both cheaper and stronger than a test: a profile that breaks them does
 // not build.

@@ -301,6 +301,10 @@ pub unsafe fn release(slot: *mut u8, bytes: usize) {
     let bytes_rounded = rounded(bytes);
     // PROT_NONE + NORESERVE + MAP_FIXED: unmaps the pages but keeps the address range reserved, so a later
     // commit at the same offset can restore it without the range being reused by the kernel for something else.
+    // SAFETY: the bounds check above proves `slot..slot+bytes_rounded` lies inside the reservation, and the
+    // caller's precondition (no live region owns it) is what makes `MAP_FIXED` acceptable here - it would
+    // otherwise silently unmap whatever was there. The length cannot overflow: `bytes_rounded` comes from
+    // `rounded(bytes)` on a range already shown to end inside `b + VA_RESERVATION_SIZE`.
     let ok = unsafe {
         libc::mmap(
             slot.cast(),

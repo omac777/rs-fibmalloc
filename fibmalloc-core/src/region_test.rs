@@ -13,26 +13,19 @@ use crate::test_lock::serialise;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 
-/// A stand-in owner. `arena.rs` is phase 4, so nothing dereferences this; an arbitrary non-null address is
-/// all the field needs to be constructible. `NonNull::new` is const, so no runtime dance is required.
-const fn owner() -> Owner {
-    match NonNull::new(0x1000 as *mut u8) {
-        Some(p) => p,
+/// A stand-in owner for tests. The real type arrives with `arena.rs` in phase 4; nothing here dereferences it,
+/// so the address only has to be non-null. `NonNull::new` is const, so no runtime dance is required.
+const fn owner() -> Option<Owner> {
+    match NonNull::new(0x1000 as *mut core::ffi::c_void) {
+        Some(p) => Some(p),
         None => unreachable!(),
     }
 }
 
-/// A blank region, the shape `back()` is expected to overwrite only on success.
+/// A region in its value-initialised state, which is the shape `back()` is expected to overwrite only on
+/// success, and the shape [`Region::new`] promises.
 fn blank() -> Region {
-    Region {
-        owner: owner(),
-        base: core::ptr::null_mut(),
-        bytes: 0,
-        reservation: 0,
-        direct: false,
-        outside: false,
-        frozen: AtomicBool::new(false),
-    }
+    Region::new()
 }
 
 #[test]
@@ -63,18 +56,23 @@ fn a_region_is_aligned_enough_to_carry_a_tag_bit() {
     // tag() sets bit 0 and lookup_outside() clears it by subtraction, which is only invertible for even
     // addresses.
     assert!(align_of::<Region>() >= 2);
-    let r = Region {
-        owner: owner(),
-        base: core::ptr::null_mut(),
-        bytes: 0,
-        reservation: 0,
-        direct: false,
-        outside: false,
-        frozen: AtomicBool::new(false),
-    };
+    let r = blank();
     let p = core::ptr::from_ref(&r);
     assert_eq!(tag(p) & 1, 1);
     assert_eq!(tag(p) - 1, p as usize);
+}
+
+/// The value-initialised state, which is what a `__fib_window`'s inherited region looks like before `back()`.
+#[test]
+fn a_new_region_is_empty_and_has_no_owner() {
+    let r = Region::new();
+    assert!(r.owner.is_none(), "upstream value-initialises owner to null");
+    assert!(r.base.is_null());
+    assert_eq!(r.bytes, 0);
+    assert_eq!(r.reservation, 0);
+    assert!(!r.direct);
+    assert!(!r.outside);
+    assert!(!r.frozen.load(Ordering::Relaxed));
 }
 
 /// A fresh directory answers nothing.

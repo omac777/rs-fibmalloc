@@ -388,13 +388,19 @@ From the owner, enforced per-project and never globally:
      false by construction, and a three-entry rank-0 list is not stable either. Tests were rewritten against
      the measured topology (rank 5 has 28 nodes and is unseeded in shape 3, so `erase_buddy` can be driven
      directly without `release`'s upward walk interfering).
-3. `va.rs`, `region.rs`, `sync.rs`, `run.rs`, `window.rs`, `magazine.rs`: the VA reservation, address
-   translation, the radix index, slots, batch magazine. Introduce `unsafe` here, one invariant comment per
-   block.
-   **In progress (2026-12-15), `va.rs` + `region.rs` + `sync.rs` landed, 62 tests, gate green.**
+3. `va.rs`, `region.rs`, `sync.rs`, `runs.rs`: the VA reservation, address translation, the radix index, runs,
+   windows, direct allocations, cached-slot magazines and the size-class table. Introduce `unsafe` here, one
+   invariant comment per block.
+   **In progress (2026-12-15): `va.rs` + `region.rs` + `sync.rs` landed at `37aca96` (62 tests); `runs.rs` brings
+   the total to 93 default-feature tests, plus 92 under `--all-features`.**
    `va.rs` moved up from phase 4: `__fib_lookup` (`fib_region.hpp:112`) reads `__va_base` on every pointer, so
    the address map cannot exist without the reservation. Listing them in separate phases was a plan-ordering
    error, not a discovered dependency - the file was already in the inventory at line 39 of this doc.
+   The plan also named `run.rs`, `window.rs` and `magazine.rs` as three files. Upstream has one header,
+   `fib_runs.hpp`, and the reason is structural rather than stylistic: `__fib_run` holds a `__fib_window *`,
+   `__fib_window` contains a `__fib_run[]`, and `__fib_magazine` holds a `__fib_run *`. Splitting them across
+   Rust modules would need `pub(crate)` on fields that should stay private, or a cyclic `use`. So it is one
+   `runs.rs`, and the phase list above is corrected rather than the code split.
    Things that phase did not predict:
    - `region.rs` needs the flat table to be 1 MiB of `AtomicPtr` in `.bss` (`VA_FREE_GRANULES` slots). Measured
      from the linked test binary: `REGIONS` is `0x100000` bytes at symbol type `b`, `.bss` is `NOBITS`, and the
@@ -414,6 +420,34 @@ From the owner, enforced per-project and never globally:
    - The test suite needs a serialiser. The port is deliberately process-global (one reservation, one table,
      one radix root) and cargo runs tests on many threads, so `test_lock.rs` gates the tests that mutate it.
      Pure tests do not take it and still run in parallel.
+   - `fib_runs.hpp` decides which fields are atomic, and the answer is not the one an earlier draft of this
+     section assumed. Three fields get real atomic storage: `__fib_run::live` (`fib_runs.hpp:161` acquire load,
+     `:299` release store), `__fib_window::start` (`arena.hpp:670` acquire load, `:347`/`:419` release store),
+     and `__fib_direct::live` (`arena.hpp:627`/`:756` release store, `:1053`/`:1347` acquire load). The first two
+     are atomic in `runs.rs`; `direct.live` stays plain and is deliberately left to phase 4, because all four of
+     its accesses are arena's and splitting the decision across phases would make it twice as easy to get wrong.
+     `__fib_lengths::requested` also has `atom::*` sites (`:121`, `:127`), but the template is instantiated with
+     `__default_redzone = false`, so the member is erased by the empty-base optimisation and those accesses are
+     never emitted - modelling it as an array would add 256 bytes per run to describe dead code.
+   - An earlier draft listed `__fib_deferred::live` as one of the atomic fields. It does not exist. `live` is a
+     `__fib_direct` member (`:312`); `__fib_deferred` (`:92-98`) has no such field. At the access sites the two
+     are indistinguishable (`d.live` at `arena.hpp:756` against `d->live` at `:627`), so the error came from
+     reading call sites instead of struct definitions. It is recorded here because it is the kind of mistake
+     that survives review: the claim was plausible, sourced to real line numbers, and wrong.
+   - The magazine is a template on `__fib_run_batch` with two full specialisations, and the shapes are not
+     variations of one algorithm: `__fib_magazine<false>` is a 48-entry array of `{ptr, run, slot}` triples
+     (~1160 bytes) and `<true>` is a single `(run, bits, word)` triple (24 bytes). The first port modelled that
+     as one Rust enum, which clippy's `large_enum_variant` rejected - and rejecting it was correct, because a
+     discriminant forces every magazine to the larger size, so a batch-enabled build would cost 48x more memory
+     for the structure whose entire purpose is being cheap. It is now two types with a `cfg`-selected alias and
+     a `run-batch` cargo feature, which is also the faithful translation of a preprocessor define. Both forms
+     are tested and both build configurations pass. Because the feature changes a *type* rather than a branch,
+     the gate now has a stage that builds and tests the alternate profile: without it, a broken `run-batch`
+     build would be invisible, since every other stage runs with default features.
+   - The size-class table is computed by a `const fn` reproducing the `constexpr` lambda, not transcribed, and
+     upstream's two `static_assert`s became compile-time checks. The second one compares against
+     `__fib_class_demand`, which defaults empty (`config_fib.hpp:70-73`), so it is trivially satisfied here and
+     kept only to document that the profile option exists.
 4. `arena.rs`, `mpsc.rs`: guard pages, per-worker arenas, owner inbox, the remote
    free path, and reclaim. This is where weak-memory ordering is decided. The hazard list it was waiting on
    has landed (`docs-sam/fibmalloc-micron-dependency-sam.md`, 2026-12-15), and it changes the plan for this phase:
@@ -425,4 +459,7 @@ From the owner, enforced per-project and never globally:
 
 Each phase ends with `mitts test -v`, `mitts clippy -v`, `mitts build -v --release`, and a commit.
 Since phase 1 that is automated: `scripts/run-gates-sam.sh` runs the whole set plus doc, rustfmt drift,
-footprint, and linker-driver checks, and writes the evidence log to `$SCRATCH/fib-gates-sam.log`.
+footprint, linker-driver, linker-banner, cold-clippy, and feature-profile checks, and writes the evidence log
+to `$SCRATCH/fib-gates-sam.log`. Both clippy stages deny warnings; the cold one exists because a warm run can
+be a cache hit that lints nothing, and the feature one because a cargo feature here can change a type rather
+than a branch, which no default-feature stage would notice.

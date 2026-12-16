@@ -51,20 +51,24 @@ use crate::sync::{Guard, SpinLock};
 use crate::va;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
-/// Opaque handle for the owning arena.
+/// Opaque handle for the owning arena: `__arena *` upstream, where `__arena` is only forward-declared
+/// (`fib_region.hpp:14`). `arena.rs` is phase 4, so the pointee's layout is deliberately unknown here, which is
+/// what `c_void` expresses. Phase 4 repoints the alias at the real type and nothing else changes.
 ///
-/// `__arena *owner` upstream. `arena.rs` is phase 4, so the type does not exist yet; an opaque pointer lets
-/// the region record be finished now without inventing the arena's shape first. Phase 4 replaces this alias
-/// with the real type and keeps the field's role identical.
-pub type Owner = core::ptr::NonNull<u8>;
+/// Nullability belongs to the field, not the alias: upstream value-initialises `owner{}` to null, and
+/// [`Region::owner`] says so with `Option`.
+pub type Owner = core::ptr::NonNull<core::ffi::c_void>;
 
 /// An address range backing windows or direct allocations. `struct __fib_region` (`fib_region.hpp:16-21`).
 ///
 /// `Debug` is manual rather than derived because a raw `base` address is the single most useful field to see
 /// and a derived impl prints it as an opaque pointer with no context.
 pub struct Region {
-    /// The arena that owns this range. `owner`.
-    pub owner: Owner,
+    /// The arena that owns this range. `owner`. Nullable, because upstream value-initialises it
+    /// (`__arena *owner{}`, `fib_region.hpp:17`) and a window that has been declared but not yet backed
+    /// genuinely has no owner. A `NonNull` here would need a fake address to express that state, which is
+    /// worse than naming it.
+    pub owner: Option<Owner>,
     /// First accessible byte. `base`. Sheet-aligned for ranges outside the reservation.
     pub base: *mut u8,
     /// Accessible bytes, i.e. what `mprotect` actually made writable. `bytes`.
@@ -82,6 +86,7 @@ pub struct Region {
 impl core::fmt::Debug for Region {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Region")
+            .field("owner", &self.owner)
             .field("base", &self.base)
             .field("bytes", &self.bytes)
             .field("reservation", &self.reservation)
@@ -396,7 +401,7 @@ pub fn lookup(p: *const u8) -> *const Region {
     clippy::result_unit_err,
     reason = "upstream returns bool and the only failure cause is the OS"
 )]
-pub fn back(out: &mut Region, owner: Owner, bytes: usize, direct: bool) -> bool {
+pub fn back(out: &mut Region, owner: Option<Owner>, bytes: usize, direct: bool) -> bool {
     // Checked arithmetic first: a bytes value near usize::MAX must fail here rather than wrap into a small
     // length that then gets mapped and written.
     let Some(padded) = bytes.checked_add(FIB_GUARD + SHEET_ALIGN_MASK) else {
@@ -420,14 +425,26 @@ pub fn back(out: &mut Region, owner: Owner, bytes: usize, direct: bool) -> bool 
             return false;
         }
         let skip = (raw as usize).wrapping_neg() & SHEET_ALIGN_MASK;
+        // SAFETY: `skip` is `(-raw) mod SHEET_ALIGN`, so it is at most SHEET_ALIGN-1 and `raw + skip` rounds
+        // *up* to the next granule boundary. The mapping is `len + SHEET_ALIGN` long, so rounding an offset
+        // inside it forward by less than one granule cannot pass its end, and the result is the alignment the
+        // caller needs.
         base = unsafe { raw.add(skip) };
         if skip != 0 {
             unmap(raw, skip);
         }
+        // SAFETY: `base` is granule-aligned and the original mapping ran to `raw + len + SHEET_ALIGN`. The
+        // tail being released, `base + len` to that end, is `SHEET_ALIGN - skip` bytes: exactly what is left
+        // after `skip` was cut from the front and `len` from the aligned start, so it is in bounds and can
+        // never wrap. Unmapping it leaves `base..base+len` mapped, which is what `bytes` rounds up to fit.
         unmap(unsafe { base.add(len) }, SHEET_ALIGN - skip);
     }
     // Note the protection covers `bytes`, not `len`: whatever sits in the tail, including the guard page,
     // stays inaccessible, which is the point of the guard.
+    // SAFETY: `base` is either a carving from the reservation or the granule-aligned interior of the mapping
+    // above, and in both cases `base..base+len` is a live private anonymous mapping owned by this process
+    // with len >= bytes. mprotect on a subrange of a mapping we hold is well-defined; the call only changes
+    // permissions, and `bytes` is bounded by the region size the caller asked for.
     let ok = unsafe { libc::mprotect(base.cast(), bytes, libc::PROT_READ | libc::PROT_WRITE) == 0 };
     if !ok {
         if outside {
@@ -448,6 +465,31 @@ pub fn back(out: &mut Region, owner: Owner, bytes: usize, direct: bool) -> bool 
         frozen: AtomicBool::new(false),
     };
     true
+}
+
+impl Region {
+    /// A region in the state upstream's value-initialiser produces: no owner, no base, no bytes, all three
+    /// flags clear. `__fib_window` and `__fib_direct` both inherit `__fib_region` and both are
+    /// `{}`-initialised, so this is the starting state of every window and direct allocation before
+    /// [`back`] runs.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            owner: None,
+            base: core::ptr::null_mut(),
+            bytes: 0,
+            reservation: 0,
+            direct: false,
+            outside: false,
+            frozen: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Default for Region {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Release a region's backing. `__fib_unback` (`:149-156`).
