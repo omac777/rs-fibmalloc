@@ -10,14 +10,28 @@ counts checked first with `wc -l` (`config_fib.hpp` 127 lines, `config_amd64.hpp
 `arena.hpp` 1565). No value here is chosen by this port: each is either a `#ifndef` default read off
 the header or the `#else` arm of an `#if defined` whose macro this build does not pass.
 
-An earlier revision of this document carried the `fib_runs.hpp` coordinates one line high, and the
-same offset applied to every citation in that file. They are corrected above and re-checked here line by
-line with `sed -n 'Np'` against the upstream tree, whose own HEAD (`git -C ../fibmalloc-upstream-sam
-rev-parse HEAD`) is still `a7d1b67`, the commit the tables were written against, so no upstream shift
-can explain the earlier numbers. The check that made it visible: the first `fib_runs.hpp` citation was
-printed verbatim and is the definition of `__fib_max_run`, not of `__fib_diagnostic`. Every other
-citation in this document (`config_amd64.hpp`, `config_fib.hpp`, `arena.hpp`, `harden.hpp`,
-`fib_tree.hpp`, `mpsc_free.hpp`, `config.hpp`) was re-printed the same way and agreed with its prose.
+An earlier revision of this document carried a one-line-high error in its `fib_runs.hpp` coordinates, but
+only in part of them, and the boundary turned out to be meaningful rather than arbitrary. Three citation
+instances were wrong, all of them pointing into the block of `inline constexpr` lines at the head of the
+header: `__fib_diagnostic` was given as `:16` in two places (the `DOCTOR` row above and the prose list in
+§1), and it is defined at `:15`; `__fib_rz` was given as `:17` in the `REDZONE` row, and it is defined at
+`:16`. Every citation at `:19` or later was already correct and was left alone: `:19-43`
+(`__fib_classes_by_size`, which does begin at `:19`), `:52-59` and the standalone `:59` (the
+`static_assert` and its message string), `:63-74` and `:76-77` (the general and specialised
+`__fib_claims`), `:97` (the `claimed` member), `:115-116` (`__fib_lengths<true>` and its `requested`), and
+`:143`. All of them were re-checked by printing the cited line with `sed -n 'Np'` against the upstream
+tree, whose own HEAD (`git -C ../fibmalloc-upstream-sam rev-parse HEAD`) is still `a7d1b67`, the commit the
+tables were written against, so no upstream shift explains the earlier numbers. The remaining files cited
+here (`config_amd64.hpp`, `config_fib.hpp`, `arena.hpp`, `harden.hpp`, `fib_tree.hpp`, `mpsc_free.hpp`,
+`config.hpp`) were re-printed the same way and agreed with their prose.
+
+An intermediate revision of this paragraph asserted that the offset "applied to every citation in that
+file". That generalisation was false, and saying so out loud matters more than the single line it started
+from: shifting the nine citations that were already accurate along with the three that were genuinely wrong
+would have introduced nine new defects while fixing three, and those new defects would have been harder to
+spot than the original, because a document whose citations are uniformly one high *looks* self-consistent. The
+real shape of the mistake is a copy or edit offset confined to one region of the source file. When an error
+looks systematic, the systematic part is the claim to test, not the rule to apply.
 
 ## 1. Where the values come from
 

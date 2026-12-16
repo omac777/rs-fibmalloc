@@ -546,10 +546,13 @@ exception machinery is required; a Rust port picks one behaviour explicitly (§4
      is about the ISA: it is `options(nomem)`, which is what permits the hoist above (the control loop
      without the hint reads once too, so the hoist is attributable to `nomem` rather than to an unrelated
      pass); and on the hardware side, `0x0100000f` is a `FENCE`-opcode **hint** encoding, `fm=0,
-     pred=0001, succ=0000`, where `pred=0001` is the reserved hint bit an implementation without
-     `Zihintpause` must treat as a no-op. Do not describe it as a `FENCE.TSO`: `fence.tso` is `0x8340000f`
-     (`fm=8, pred=3, succ=4`), a different instruction that *would* actually order. `llvm-mc` will not even
-     assemble a bare `pause` without the `.option arch` line.
+     pred=0001, succ=0000`, i.e. `pred=W`, `succ=0` — the encoding the Zihintpause chapter specifies,
+     and a no-op for ordering because the successor set is empty (an earlier revision called `pred=0001`
+     "the reserved hint bit", which is wrong: `0001` is `W`). Do not describe it as a `FENCE.TSO`:
+     `fence.tso` is `0x8330000f` (`fm=8, pred=0011, succ=0011`), a different instruction that *would*
+     actually order, and one this board does not advertise `ztso` for. `llvm-mc` will not even
+     assemble a bare `pause` without the `.option arch` line. Field layout, evidence, and the
+     re-verification commands are in `docs-sam/riscv-fence-encodings-sam.md`.
 
    So the honest statement is **no ordering effect and no delay guarantee, but real per-call cost**. That
    cost is not free: measured on this Titan, a 200M-iteration loop body of `black_box(())` runs at 0.504 ns

@@ -190,11 +190,14 @@ preconditions, but `book.hpp` is dead code.
 
   - **It is not a no-op instruction-wise, and it does not trap.** `rustc -O --emit=asm` on this board emits
     `pause` under `.option arch, +zihintpause`, encoded `0x0100000f`. Executed on the Titan it retires silently
-    (`SPIN_LOOP_EXECUTED`, rc 0). Decoding `0x0100000f` gives `fm=0, pred=0001, succ=0000`: only the reserved
-    bit of `pred` is set, which is the Zihintpause hint form of `FENCE`, and a CPU without `Zihintpause` must
-    treat that as a no-op. So the hint costs retirement time and grants no ordering. Do not call it
-    `FENCE.TSO`: `fence.tso` is a different instruction, `0x8340000f`, with `fm=8, pred=0011, succ=0100`, and
-    describing `pause` that way would wrongly imply real TSO ordering is available and cheap here.
+    (`SPIN_LOOP_EXECUTED`, rc 0). Decoding `0x0100000f` gives `fm=0, pred=0001, succ=0000`: that is
+    `pred=W`, `succ=0`, the encoding the Zihintpause chapter specifies for `pause`, and a fence with an empty
+    successor set is a no-op by the memory-model rule, so the hint costs retirement time and grants no
+    ordering. (An earlier revision of this paragraph called `pred=0001` "the reserved bit of `pred`"; that
+    was wrong — `0001` is `W`. See `docs-sam/riscv-fence-encodings-sam.md` for the field layout and how it
+    was measured.) Do not call it `FENCE.TSO`: `fence.tso` is a different instruction, `0x8330000f`, with
+    `fm=8, pred=0011, succ=0011`, and describing `pause` that way would wrongly imply real TSO ordering is
+    available and cheap here.
   - **A second wrinkle, found while decoding:** this toolchain's assembler *refuses* `pause` by default
     (`llvm-mc -triple=riscv64` errors "instruction requires the following: 'Zihintpause'"), and the instruction
     only assembles because std wraps it in `.option push / .option arch, +zihintpause / .option pop`. The

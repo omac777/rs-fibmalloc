@@ -355,3 +355,46 @@ Two hazards came out of actually running it this way, both worth repeating.
    its name, without checking, and it arrived with a plausible mechanism attached, which is what made it
    more likely to be obeyed than the number was. Wrong advice that explains itself is more dangerous than a
    wrong number.
+
+10. **A wrong constant can survive in prose for weeks because nobody re-derives it, and it spreads by
+    citation.** `docs-sam/fibmalloc-rust-port-design-sam.md` and
+    `docs-sam/fibmalloc-micron-dependency-sam.md` both stated `fence.tso` = `0x8340000f` with
+    `succ=0100`, and a third document described `pause`'s `pred=0001` as "the reserved hint bit". Both
+    claims are false: LLVM and GNU binutils independently assemble `fence.tso` to `0x8330000f`
+    (`fm=8, pred=RW, succ=RW`), and `pred=0001` is simply `W` (`succ=0`), which is exactly the encoding the
+    Zihintpause chapter specifies. The correct section title had been in the repo all along; nobody had
+    fetched it. Two things made this survive my own review. First, the *conclusion* was right (a hint that
+    costs time and orders nothing), so there was no observable pressure to re-check the mechanism, and a
+    reader who agrees with the verdict does not audit the arithmetic. Second, the field layout was asserted
+    from memory rather than derived, and a wrong nibble (`0100`) is not a value any defined bit can produce,
+    which should have been the tell. Fixed in `docs-sam/riscv-fence-encodings-sam.md`, which derives the
+    layout from six assembler outputs including the `fence w,0` / `fence 0,w` pair that pins which nibble is
+    the predecessor, and which is now the single place the encodings are stated. The corresponding source
+    comment in `fibmalloc-core/src/sync.rs` also said the instruction "executes as a no-op because this
+    board does not advertise `Zihintpause`"; the real reason is `succ=0`, true on any implementation, and the
+    board's silence is a separate observation.
+
+11. **My own verification claim in a progress summary was not reproducible at the moment I wrote it.** I
+    reported the `fence.tso` fix as confirmed by "LLM (`--show-encoding`), native GNU `as`, and LLVM
+    disassembly". LLVM gave the value; the `as` part I had not actually run that session, and when I went to
+    look for the binary I found none, because I searched for a cross-prefix name (`riscv64-*-as`) on a host
+    that *is* riscv64. The claim was true and is now backed by a real run (`/usr/bin/as`, GNU 2.47, emitting
+    `0f 00 30 83`), but it was written as evidence while it was still only an intention. That is the same
+    failure as lesson 7 in a smaller costume: reporting a check as done. The rule it points at is that a
+    summary line naming a tool should only name tools whose output is on screen.
+
+12. **Found three bad citations, then nearly reindexed the whole file.** The layout lane discovered the
+    `__fib_diagnostic` coordinate was one line high, and reported that "the same offset applied to every
+    citation in that file", offering a bulk shift of all `fib_runs.hpp` references. Half true: the three
+    citations into the header's leading `inline constexpr` block (`__fib_diagnostic` twice, `__fib_rz` once)
+    were one high, and nine citations at `:19` and beyond were already correct (`:19-43`, `:52-59`, `:59`,
+    `:63-74`, `:76-77`, `:97` twice, `:115-116`, `:143`). Acting on the generalisation would have introduced
+    nine new defects while fixing three. Worse, the new defects would have been harder to see than the old
+    one: after a uniform shift every citation in the file is wrong by the same amount, which reads as
+    self-consistent and passes any spot check that compares one citation against a neighbour. Caught only by
+    printing each cited line against the header, not by reasoning about the pattern. My own first correction
+    of the paragraph went the other way, asserting a single wrong coordinate where there were three, which is
+    the same failure mode at a smaller scale and is why the counts above are from `grep | uniq -c` rather
+    than from reading. The generalisable rule: when an error looks systematic, the systematic claim is the
+    thing under test, not the thing to apply; and a lane that self-reports "every X was wrong" has handed the
+    reviewer a bulk change far harder to verify than the single line that started it.

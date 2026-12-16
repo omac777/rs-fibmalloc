@@ -14,8 +14,10 @@
 //! The correctness comes from the `compare_exchange`, which re-reads the flag on every iteration and carries
 //! Acquire on success. `core::hint::spin_loop()` is a courtesy hint to the CPU's pipeline and nothing more:
 //! measured on the Milk-V Titan (UltraRISC UR-DP1000) it costs about 3 ns of retirement time, emits a `pause`
-//! (`0x0100000f`, the Zihintpause hint form of `FENCE`, not a `FENCE.TSO`), and that instruction executes as a
-//! no-op because this board does not advertise `Zihintpause`. It is not a compiler barrier either: a plain
+//! (`0x0100000f`: `fm=0, pred=W, succ=0`, the Zihintpause hint encoding, not a `FENCE.TSO`), and that instruction
+//! orders nothing because its successor set is empty — which is true of `pause` on any implementation, advertised
+//! or not. This board does not advertise `Zihintpause` yet the instruction still executes without
+//! trapping. It is not a compiler barrier either: a plain
 //! non-atomic load in the same loop is hoisted out of it by `rustc -O` regardless of whether the hint is
 //! present.
 //!

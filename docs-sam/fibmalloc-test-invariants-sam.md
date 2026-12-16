@@ -1222,11 +1222,17 @@ set of x86-flavoured config constants. Each is listed with its guard and its ris
   `tests/rigor/abcmalloc_soak_mt_realloc.cpp:88`, `benches/fib_workloads.cpp`.
 - Guarded *only* by `__pause.hpp`; no call site has its own `#if`.
 - **Port:** `std::hint::spin_loop()`. I measured what that actually emits here: with the baseline `riscv64gc-unknown-linux-gnu`
-  target it emits the real **`pause` instruction (`.word 0x0100000f`)**, because `Zicsr` is in the target's arch string
-  and `pause` needs only `Zihintpause`-compatible encoding, which binutils accepts as a raw 32-bit word. So unlike C++,
-  the Rust port *does* get a hint. If a build targets a profile without it, the fallback is `fence r,rw` or a nop.
+  target `rustc -O --emit=asm` emits the real **`pause` instruction**, wrapped as `.option arch, +zihintpause` followed
+  by `pause` (word `0x0100000f`), because `core::hint::spin_loop` dispatches to `crate::arch::riscv64::pause()` on
+  `target_arch = "riscv64"` with **no feature gate at all** — the extension is asserted to the assembler by that
+  `.option` line rather than by the target's arch string. So unlike C++, the Rust port *does* get a hint, on every
+  riscv64 build. There is no per-profile `fence r,rw` fallback inside `spin_loop` (an earlier revision of this bullet
+  attributed the emission to `Zicsr` plus binutils accepting a raw `.word`, and named such a fallback; both were
+  wrong — the `_ => { /* do nothing */ }` arm applies only to architectures absent from that dispatch list, not to a
+  riscv64 profile lacking `zihintpause`).
   The portability rule for the Rust suite is: **never write a spin loop without `spin_loop()`, and never rely on
-  `spin_loop()` for correctness** — it must be legal for it to compile to nothing.
+  `spin_loop()` for correctness** — the hint orders nothing (`succ=0`, see `docs-sam/riscv-fence-encodings-sam.md`),
+  and a future std could compile it to nothing on this target, so it must be legal for it to do so.
 
 ### 4.2 `ABC_FIB_SIMD` — the SIMD tree-initialisation memcpy
 
