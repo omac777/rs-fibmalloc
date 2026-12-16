@@ -276,6 +276,22 @@ impl HintTable {
     pub fn peek(&self, index: usize) -> RunHint {
         self.hints[index]
     }
+
+    /// Empty every slot, `for ( auto &hint : hints ) hint = {};` (`:1236`).
+    ///
+    /// Upstream reaches for this only under `if constexpr ( hot_enabled && Whole )`, i.e. when a whole
+    /// window is being evicted, and it is a whole-table purge rather than a per-window one: hints that
+    /// name runs in *other* windows are dropped too. That is not a bug to preserve accidentally - it is
+    /// the cheap conservative choice, because a stale hint that survives a window eviction is a pointer
+    /// into unmapped memory and the table cannot say which window each hint belonged to. Losing a hint
+    /// costs one re-lookup; keeping a wrong one costs a fault.
+    ///
+    /// The array is private to this type, so the bulk clear has to live here rather than at the caller.
+    pub fn clear_all(&mut self) {
+        for h in self.hints.iter_mut() {
+            *h = RunHint::EMPTY;
+        }
+    }
 }
 
 impl Default for HintTable {
@@ -2016,7 +2032,7 @@ impl ArenaState {
     ///    see an index whose node has already rejoined the free lists. Release ordering kept.
     /// 3. **mask read before, mask read after** (`:421`-`:424`). `sync_ranks` diffing the two is
     ///    precisely how a rank appears or vanishes from `ranks[]`. Same before/after pair as
-    ///    `prepare_window` at `:195` (landed at `arena.rs:1462`).
+    ///    `prepare_window` at `:195` (landed at `arena.rs:1478`).
     ///
     /// # Deviations, 1-3 forced by Rust, 4 forced by a stronger invariant
     ///
@@ -2144,7 +2160,7 @@ impl ArenaState {
         // run while a whole grant is only ever looked up by its first page - `:407`-`:408` says so.
         if HOT_ENABLED {
             // `:409`: `reinterpret_cast<uintptr_t>(w.base) / __fib_unit + node.start`. `Window` has no
-            // `base`; the region carries it, read the same way at `arena.rs:1364` and `:1398`. Divided
+            // `base`; the region carries it, read the same way at `arena.rs:1380` and `:1414`. Divided
             // by `FIB_UNIT`, not `PAGE_SIZE`, because hint indices are unit indices (`:63`-`:66`).
             let first = (w.region.base as usize) / FIB_UNIT + usize::from(node.start);
             let pages = if cls != 0 { units } else { 1 };
@@ -2160,13 +2176,13 @@ impl ArenaState {
         }
 
         // `:416`: drop our hot slot. Whole-assignment is what `hot = {}` means; `HotSlot::default()` is
-        // the same zero value used at construction (`arena.rs:976`).
+        // the same zero value used at construction (`arena.rs:992`).
         if self.hot.run == Some(r_id) {
             self.hot = HotSlot::default();
         }
 
         // `:417`: the class's vacant-run pointer. `cls == 0` is upstream's falsy "unclassified" and is
-        // load-bearing: index 0 of `vacant` (`arena.rs:746`) is a real slot that must survive the
+        // load-bearing: index 0 of `vacant` (`arena.rs:762`) is a real slot that must survive the
         // release of an unclassified run. An out-of-range `cls` clears nothing, per the note above.
         if cls != 0 && cls < FIB_CLASSES && self.vacant[cls] == Some(r_id) {
             self.vacant[cls] = None;
@@ -2204,10 +2220,10 @@ impl ArenaState {
         );
         if tracked {
             // SAFETY: `self.inventory` is a field of the arena, not of the window, so it keeps its
-            // address across this call - the property `arena.rs:1450` records as the reason
+            // address across this call - the property `arena.rs:1466` records as the reason
             // `ArenaState` must never move, and the same borrow `prepare_window` hands to `track` at
-            // `arena.rs:1455`. `w.tree` is a separate allocation, so `w` and `self.inventory` are not two
-            // borrows of one object; see deviation 2 on `prepare_window` (`arena.rs:1172`).
+            // `arena.rs:1471`. `w.tree` is a separate allocation, so `w` and `self.inventory` are not two
+            // borrows of one object; see deviation 2 on `prepare_window` (`arena.rs:1188`).
             w.tree.release(Some(&mut self.inventory), node_id);
         } else {
             w.tree.release(None, node_id);
@@ -2222,7 +2238,7 @@ impl ArenaState {
 
         // `:426`-`:427`. Both counters are `u16` (`runs.rs:485`, `:487`) and both go down by amounts
         // the grant itself added, so a borrow past zero means the bookkeeping was already wrong; the
-        // saturating form is chosen for the same reason `park`'s count is (`arena.rs:1952`-`:1954`) - a
+        // saturating form is chosen for the same reason `park`'s count is (`arena.rs:1968`-`:1970`) - a
         // clamped counter stalls reclaim, a wrapped one can discard a window that still has runs on it.
         debug_assert!(
             usize::from(w.pages_in_use) >= units && w.runs_in_use >= 1,
@@ -2234,7 +2250,7 @@ impl ArenaState {
         w.runs_in_use = w.runs_in_use.saturating_sub(1);
 
         // `:428`: the tier charge. `tier` is `u8` in `0..=4` by `runs::tier`'s five arms
-        // (`runs.rs:194`, invariant recorded at `arena.rs:808`-`:810`); the skip makes that a
+        // (`runs.rs:194`, invariant recorded at `arena.rs:824`-`:826`); the skip makes that a
         // non-safety-critical assumption rather than a write past the end of five `AtomicUsize`s.
         debug_assert!(
             tier < self.tier_bytes.len(),
@@ -2257,9 +2273,330 @@ impl ArenaState {
         // reclaiming its pages is the whole point of freezing it.
         if discard_idle && w.runs_in_use == 0 && (frozen || self.window_count > WINDOW_LIMIT) {
             // SAFETY: `w` is a live window linked in `self.windows`, which is the same precondition
-            // `discard_window` states at `arena.rs:1658`-`:1662`; the caller reached `r` through it.
+            // `discard_window` states at `arena.rs:1674`-`:1678`; the caller reached `r` through it.
             // No borrow of `r` survives to here - `r.node` above was the last touch.
             unsafe { self.discard_window(w, true) };
+        }
+    }
+
+    /// Forget every reference this arena holds to `w`, `evict` (`:1219`-`:1256`).
+    ///
+    /// This is the half of retirement that makes a window safe to unmap. [`Self::release_run`] returns a
+    /// run's grant to the buddy tree; `evict` removes the *pointers*, and both are needed. A window can be
+    /// fully coalesced in the tree and still be named by a magazine slot or a `vacant` entry, and the next
+    /// allocation then writes to unmapped memory. Upstream's callers are all whole-window:
+    /// `reclaim_for` (`:287`), `freeze` (`:1272`), `purge` (`:1327`). The one partial caller is
+    /// `reclaim_subtree`'s `evict<false>(w, node.start, end)` (`:264`), which is not reachable yet because
+    /// `reclaim_subtree` is U4 - the partial form is ported now so the shape is settled before then.
+    ///
+    /// # The predicate is the one real departure, and it is forced
+    ///
+    /// Upstream tests `r->window == &w` (`:1225`). There is nothing to read here: `Run::window` exists
+    /// (`runs.rs:294`) but **no code assigns it**, because its only writer is `reserve_run` at `:328`, which
+    /// U3b has not ported. A port written against that field would compare against a permanent `None` and
+    /// evict nothing at all - the worst available failure mode, since the allocator keeps working and the
+    /// first teardown faults. The alternatives were considered and rejected:
+    ///
+    /// - Populating the field first means depending on `reserve_run`, and then testing `evict` with
+    ///   hand-built runs that never went through it, leaving a field that looks authoritative but is only
+    ///   ever set by test code.
+    /// - Slot containment is a layout fact rather than a convention: a window owns exactly one run per unit,
+    ///   `runs: [Run; FIB_UNITS]` (`runs.rs:475`), so `p` is in `w` iff `p == &raw w.runs[i]` for some `i`.
+    ///   It cannot go stale, because nothing has to remember to maintain it.
+    /// - Containment is also the only question that *can* be answered for a magazine slot, where `node` may
+    ///   already be zeroed while the pointer survives.
+    ///
+    /// When `reserve_run` lands and sets `r.window` (`:328`), this predicate should be revisited. Recorded
+    /// so it is not mistaken for the final form rather than the deliberate interim one.
+    ///
+    /// # `template<bool Whole>` becomes a runtime argument
+    ///
+    /// `Whole` picks the extent at compile time (`:1223`) and drops one branch from each caller. A Rust
+    /// const generic would need unstable `const { bool }`, and the difference is two comparisons, so the
+    /// parameter is `whole: bool`. C++'s defaults are not hidden behind a wrapper: `:1221`'s
+    /// `first = 0, end = 0` and `:1219`'s `Whole = true` are all stated at each callsite, so a partial
+    /// eviction cannot be written by accident and a whole one cannot be mistaken for a partial one.
+    ///
+    /// `end` is ignored when `whole` because `:1223` overwrites it, and `first` is ignored entirely because
+    /// the range test is short-circuited by `Whole ||`. Both are still required parameters, to give the
+    /// partial form somewhere to put its arguments.
+    ///
+    /// # Ordering, and the one place the walk must not be merged
+    ///
+    /// Pass order is upstream's: hot (`:1227`), hints (`:1235`), magazines (`:1237`), page walk (`:1238`),
+    /// temporal (`:1253`). Two things genuinely cannot move:
+    ///
+    /// 1. **`run.next` is read after the unlink, not before.** `unlink_run` nulls it (`arena.rs:1821`-`:1823`)
+    ///    and the parked splice (`:1245`) reads it, so the unlink sits between the two in upstream and a
+    ///    reordering here would quietly change what a caller bug does. The note above the splice covers why
+    ///    that is not just a style point.
+    /// 2. **The page walk does not consult `classify`.** Upstream writes `for ( page = first; page < end;
+    ///    ++page )` (`:1238`) and trusts the range, and that is *not* the same predicate as `inside`: `inside`
+    ///    also requires window membership, which for a slot of `w` is automatic. Folding the test in would be
+    ///    harmless for the whole form and wrong for the partial one, where the range test is suppressed by
+    ///    `Whole ||` everywhere else and `first..end` is the only thing naming the extent.
+    ///
+    /// Upstream's comment at `:1234`, "release_run clears the page hints as it reclaims each run", sits above
+    /// a function that never calls `release_run`. It is a note about why the purge below is safe to do
+    /// unconditionally, not a description of what follows it.
+    ///
+    /// # Failure handling
+    ///
+    /// Nothing here can fail: every removal is an independent slot write, with no allocation and no unmap,
+    /// so there is no partial state and no error to return. Every index that a corrupted run could move goes
+    /// through `get_mut`, deliberately, including where the value "cannot" be out of range - `purge` runs on
+    /// windows being abandoned, and an out-of-range `cls` or `rank` there must skip an entry rather than
+    /// index past an array. That is stricter than upstream, which is undefined behaviour on the same input.
+    ///
+    /// # Complexity
+    ///
+    /// O(`end - first` + `CLASS_MAGAZINES`) for the passes this window drives, plus O(`HINT_COUNT`) for the
+    /// whole-form hint purge (`:1236`), which is a full-table sweep by design. The `vacant` and `quarantined`
+    /// clears are single identity tests (`:1250`-`:1251`), not searches. The parked splice (`:1243`-`:1248`)
+    /// is the only linear-in-a-list step; `parked_limit` is 256 (`:31`), and `cache_whole` refuses to park
+    /// past it (`:565`), so the walk is bounded even though nothing in *this* function enforces it.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "first production callers are U3b's discard_window/purge, which are not wired yet"
+        )
+    )]
+    pub(crate) fn evict(&mut self, w: &mut Window, whole: bool, first: usize, end: usize) {
+        // `:1223`. The whole form takes the window's own extent and discards the caller's `end`.
+        // `w.layout` is only ever assigned a `next_layout` that cleared the ladder bound in
+        // `prepare_window` (`arena.rs:1270`), so the index is in range for any live window; the guard keeps
+        // a hand-built or corrupted window from panicking inside a teardown path.
+        let end = if whole {
+            LAYOUTS.get(w.layout).map_or(FIB_UNITS, |l| usize::from(l.pages))
+        } else {
+            end
+        };
+        let base = w.runs.as_ptr();
+        let stride = size_of::<Run>();
+
+        // `:1224`-`:1226`, with membership from the slot index instead of the never-assigned `r.window`.
+        //
+        // The range test is done on the unsigned difference, matching `unsigned(x - first) < end - first`
+        // at `:1225`: `wrapping_sub` reproduces C++'s modular arithmetic, which is what makes a `page`
+        // below `first` come out false rather than panicking. `end - first` can itself underflow when a
+        // caller passes `end < first`, and in C++ that wraps to a huge extent that admits every page. The
+        // port keeps that, because an empty range would silently skip eviction and a full one faults loudly.
+        let classify = move |p: NonNull<Run>| -> bool {
+            let offset = (p.as_ptr() as usize).wrapping_sub(base as usize);
+            if offset >= stride * FIB_UNITS || !offset.is_multiple_of(stride) {
+                return false;
+            }
+            whole || (offset / stride).wrapping_sub(first) < end.wrapping_sub(first)
+        };
+
+        // The hot slot, `:1227`-`:1232`. The guard is `hot.run`, *not* `hot.available`: a run can be hot
+        // with nothing checked out of it, and it still has to be forgotten. `available` only selects the
+        // `used`/`vacant_bits` update (`:1228`-`:1231`); `hot = {}` then resets all four members together
+        // (`:738`), which is `HotSlot::default()`.
+        //
+        // Upstream does not unlink the run from its class list here, and does not need to: `unlink_run`
+        // (`:207`) tests `listed` and returns, and `list_run`/`vacate_slot` rewrite the links on the next
+        // push. So the reset leaves a run that is still linked but no longer hot, which is a state the list
+        // tolerates. The port matches that rather than "improving" it: adding an unlink here would make the
+        // hot path differ from upstream's for no observable gain, and `unlink_run` already no-ops for a run
+        // that is not `listed`.
+        if let Some(mut hr) = self.hot.run
+            && classify(hr)
+        {
+            if self.hot.available {
+                let slot = usize::try_from(self.hot.slot).unwrap_or(usize::MAX);
+                // SAFETY: `hr` is a live run - it is in some window this arena still tracks, and the
+                // phase-4 invariant is that a cached run outlives the eviction pass. `available` is set
+                // alongside `slot` at every writer (`:522`, `:546`, `:591`, `:976`), so `slot` is one
+                // this run actually holds; the bound is a corruption guard, not part of the contract.
+                //
+                // `used` decrements with `wrapping_sub` because `:1229` is `--hot.run->used` on an
+                // unsigned field with no guard. Wrapping keeps a bookkeeping bug visible as a run that
+                // now looks maximally busy, where a panic would hide it inside a teardown path.
+                let r = unsafe { hr.as_mut() };
+                debug_assert!(
+                    slot < crate::config::RUN_SLOTS,
+                    "evict: hot.slot {slot} is out of range"
+                );
+                r.used = r.used.wrapping_sub(1);
+                if slot < crate::config::RUN_SLOTS {
+                    r.vacant_bits[slot / 64] |= 1u64 << (slot % 64);
+                }
+            }
+            self.hot = HotSlot::default();
+        }
+
+        // `:1235`-`:1236`. Upstream writes `if constexpr ( hot_enabled && Whole )`; `HOT_ENABLED` is a
+        // compile-time constant here too and the file's precedent for that shape is `if const { ... }`
+        // (`arena.rs:1282`), but `whole` is a runtime value, so the pair is a plain `&&`. A whole-window
+        // eviction purges the *entire* hint table, including entries naming runs in other windows: the
+        // table stores a page tag and a run pointer and nothing that identifies a window, so it cannot
+        // say which hints are stale. Dropping them all is the conservative direction - losing a hint
+        // costs a re-lookup, keeping a wrong one costs a fault into an unmapped sheet.
+        if whole && HOT_ENABLED {
+            self.hints.clear_all();
+        }
+
+        // `:1237`. `Magazine::evict` takes `impl Fn` by value (`runs.rs:693`), so `classify` is moved into
+        // each magazine rather than borrowed; it is `Copy` - it captures only integers and one pointer - which
+        // is what lets the same closure serve every magazine and still be live for the passes below.
+        //
+        // This pass has to come before the page walk, for a reason unrelated to borrows: `Magazine::evict`
+        // writes `used` and `vacant_bits` through the run pointers it holds (`runs.rs:703`-`:705`), so it
+        // needs those runs still intact, and the page walk is what starts clearing run state.
+        for m in self.recent.iter_mut() {
+            m.evict(classify);
+        }
+
+        // `:1238`-`:1252`. The page walk, over the extent and not over the whole array: for the whole form
+        // `end` is the layout's page count, so a window never touches pages it never committed.
+        //
+        // Upstream reads `r.listed`, `r.parked`, `r.cls` and `nodes[r.node].rank`, and this port must read
+        // them before calling `unlink_run`, because that call clears `listed` and nulls both links
+        // (`arena.rs:1821`-`:1823`). C++ has the same exposure and dodges it by hoisting the rank only.
+        let nodes = &crate::topology::TOPOLOGY.nodes;
+        for page in first.min(FIB_UNITS)..end.min(FIB_UNITS) {
+            let Some(run) = w.runs.get_mut(page) else {
+                continue;
+            };
+            // `:1239`. A zero `node` is the "no run here" marker (`runs.rs:313`, `FIB_NIL == 0` at
+            // `config.rs:57`), so an unreserved slot is skipped. Every upstream caller filters on it the
+            // same way (`:266`, `:289`).
+            if run.node == 0 {
+                continue;
+            }
+            // Pointer identity for the slot tests, derived from the array base rather than from `&run`:
+            // `run` is already a `&mut` into this element, and the value is only ever compared by address,
+            // never read or written through. Same arithmetic as `classify`, so `p` is by construction the
+            // address that maps back to `page`.
+            //
+            // SAFETY: `base` addresses a non-empty array of a sized type so it is non-null, and `page` is
+            // below `FIB_UNITS` because the loop range is clamped, so the offset is in bounds. The cast to
+            // mutable is sound because `w` is `&mut` here; `base` itself stays a `*const` because every
+            // other use of it is an address comparison that must not imply write permission.
+            let p = unsafe { NonNull::new_unchecked((base as *mut Run).add(page)) };
+            // The rank comes from the node, as upstream does at `:1241`, not from `run.rank`. They agree for
+            // any run `reserve_run` produced - it sets `r.rank = rank` (`:331`) from the value it took out
+            // of the tree at `:322` - but the tree is what has to stay consistent, so its record wins. Same
+            // choice and same reasoning as `release_run` at `arena.rs:2088`.
+            let rank = match nodes.get(usize::from(run.node)) {
+                Some(n) => usize::from(n.rank),
+                None => continue,
+            };
+            // Order is upstream's: unlink (`:1240`) then splice (`:1242`). It matters more here than the
+            // code shows, because `active` and `parked` are *different* lists that share one `next` field,
+            // and `unlink_run` nulls it. So if a run were ever both `listed` and `parked`, the unlink would
+            // destroy the parked chain before the splice could walk it, and the splice would then walk off
+            // the end of a list whose head no longer leads to it.
+            //
+            // That state is unreachable in upstream, and this is the evidence: `park` is called from
+            // `cache_whole` (`:570`) and from `reclaim` (`:812`), and `cache_whole`'s three callers all test
+            // `!r->cls` first (`:995`, `:1018`, `:1032`) while `reclaim` reaches `park` only after the
+            // `if ( r->cls )` block returns (`:788`, `:812`). `list_run` in turn is called for classed runs
+            // only (`:454`, `:480`, `:803`). So a parked run has `cls == 0` and is never `listed`.
+            //
+            // [`Self::park`] documents that *its own* caller may park a linked run without unlinking
+            // (`arena.rs:1962`), which is the same hole upstream leaves and closes at the callsites instead.
+            // Keeping upstream's order keeps the two implementations identical where they are observable;
+            // swapping it would make a caller bug corrupt the parked list here and not there.
+            if run.listed {
+                self.unlink_run(run);
+            }
+            // `:1242`-`:1249`. The parked list is singly-linked through `next` alone (`arena.rs:1947`), so
+            // removal is a predecessor walk and there is no `prev` to lean on.
+            if run.parked {
+                // Upstream's `while ( *link != &r ) link = &(*link)->next;` (`:1244`) assumes membership and
+                // dereferences unconditionally, so a run flagged `parked` that is not actually in the list
+                // walks off the end into freed memory. The port stops at null and treats "not found" as "do
+                // not splice": the flag is still cleared, so the run is forgotten either way, but
+                // `parked_count` is not decremented for a removal that did not happen and no list head is
+                // rewritten from a chain that was never walked.
+                let mut link = self.parked.get(rank).copied().flatten();
+                let mut prev: Option<NonNull<Run>> = None;
+                let mut found = false;
+                while let Some(cur) = link {
+                    if cur == p {
+                        found = true;
+                        break;
+                    }
+                    // SAFETY: a parked list holds live runs, since `park` only links runs from a mapped
+                    // window and nothing else splices them out.
+                    prev = Some(cur);
+                    link = unsafe { cur.as_ref() }.next;
+                }
+                if found {
+                    // `:1245`. `run.next` is deliberately read *here*, after the unlink above, because that
+                    // is where upstream reads it, and the difference is not cosmetic: if a caller ever did
+                    // park a listed run, `unlink_run` would already have spliced `run`'s class-list
+                    // neighbours using the parked chain as the replacement (`arena.rs:1809`), and the
+                    // damage is done before this line. Capturing `next` earlier would paper over that in
+                    // this function while leaving the other list still wrong, which is worse than matching
+                    // upstream exactly.
+                    match prev {
+                        Some(mut q) => unsafe { q.as_mut() }.next = run.next,
+                        None => {
+                            if let Some(head) = self.parked.get_mut(rank) {
+                                *head = run.next;
+                            }
+                        }
+                    }
+                    // `:1248`. Saturating, because a count that has already gone wrong must not wrap down
+                    // and then let `cache_whole`'s limit test (`:565`) park without bound.
+                    if let Some(c) = self.parked_count.get_mut(rank) {
+                        *c = c.saturating_sub(1);
+                    }
+                }
+                // `:1247`. Cleared whether or not the walk found the run, because `parked` is what
+                // `__is_cached` (`:1524`) tests and the run is gone regardless of which list believed it.
+                run.parked = false;
+                // `:1246`, but only on the found path. Upstream clears `next` unconditionally; for an
+                // unfound run that `next` may be a live class chain, and nulling it would corrupt a list
+                // this function has no claim on.
+                if found {
+                    run.next = None;
+                }
+            }
+            // `:1250`. `cls` is 1-based and `vacant` has `FIB_CLASSES` entries, so `cls` indexes directly and
+            // zero means "whole grant, never in `vacant`" - upstream's guard is that same `r.cls &&`, which
+            // is why the test is on the byte rather than on the slot.
+            if run.cls != 0
+                && let Some(slot) = self.vacant.get_mut(usize::from(run.cls))
+                && *slot == Some(p)
+            {
+                *slot = None;
+            }
+            // `:1251`. Indexed by the node's rank, while [`Self::can_reclaim`] tests `quarantined[r.rank]`
+            // (`:234`). Upstream is inconsistent about which rank it uses at the two sites; the equality at
+            // `:331` is what makes that safe, and it is recorded rather than fixed so the divergence is
+            // visible if `reserve_run` ever breaks it.
+            if let Some(slot) = self.quarantined.get_mut(rank)
+                && *slot == Some(p)
+            {
+                *slot = None;
+            }
+        }
+
+        // `:1253`-`:1255`, whole form only. The test is on the memo's *stored address* against the window's
+        // mapping, `entry.ptr - w.base < w.bytes`, not on whether some slot holds that run. That catches a
+        // memo naming an address inside the sheet whose run has already been released to the tree and so no
+        // longer appears in `w.runs` anywhere the walk could find it.
+        //
+        // A null `ptr` survives, and that is correct rather than a miss: `wrapping_sub` against a non-null
+        // `base` yields a huge offset, so an empty entry (`Chunk::EMPTY`, `arena.rs:433`) is not "stale".
+        // Clearing empty entries too would be harmless but would also be a different function.
+        //
+        // The partial form leaves every memo alone, upstream's choice under `if constexpr ( Whole )`, and
+        // the reason is that a partial eviction unmaps nothing: the address stays valid and the extent it
+        // describes was never in question.
+        if whole && w.region.bytes != 0 {
+            let base_addr = w.region.base as usize;
+            let bytes = w.region.bytes;
+            for c in self.last_temporal.iter_mut() {
+                if (c.ptr as usize).wrapping_sub(base_addr) < bytes {
+                    *c = Chunk::EMPTY;
+                }
+            }
         }
     }
 
