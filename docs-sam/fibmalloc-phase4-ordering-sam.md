@@ -67,7 +67,7 @@ has to enforce structurally rather than by comment. `__tail`, `seq` and `pending
 they are not part of this audit.
 
 One layout consequence: upstream puts `alignas(__cache_line)` on **three** separate objects, the cell array
-(`:52`), `__tail` (`:60`) and `__head` (`:61`). So the producer-written tail and the consumer-written head never
+(`:58`), `__tail` (`:60`) and `__head` (`:61`). So the producer-written tail and the consumer-written head never
 share a line. Dropping `__head` to a plain field does not license dropping its padding. It is a performance
 property rather than a correctness one, but it is the reason the two are declared apart and the port should keep
 them apart.
@@ -80,7 +80,7 @@ comment at `:104` says "compare at the tag width so a full ring stays full acros
 reason a consumer-private head is sufficient: the tag is the shared truth, head is only the consumer's cursor.
 
 Two more facts that constrain the port, both verified here rather than assumed. `__tail` is
-`atomic_token<u64>` (`:60`) while `seq` is `atomic_token<usize>` (`:55`) and `__head` is plain `usize` (`:61`) so
+`atomic_token<u64>` (`:60`) while `seq` is `atomic_token<usize>` (`:54`) and `__head` is plain `usize` (`:61`) so
 tail and head are declared with different types and must not be unified into one Rust integer width. And
 `drain_snapshot` (`:138`) reads `__tail` with **acquire** at `:140`, which is the only acquire touch on tail, while
 every producer touch on tail is relaxed (`:99`, `:107`, `:117`). Since push publishes by release-storing `seq` at
