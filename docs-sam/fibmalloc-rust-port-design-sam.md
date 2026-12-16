@@ -471,6 +471,16 @@ From the owner, enforced per-project and never globally:
      been missed. Same class of error as the `__fib_deferred::live` field above: a confident count derived from a
      partial grep. Re-deriving the number in phase 4 is what changed the answer, so the deferral was the right
      call even though its stated evidence was wrong.
+   - Ordering audit in progress (`__head`, first target). `mpsc_free.hpp` contributes one of the 11 plain-declared
+     locations: `usize __head` (`:61`), reached atomically at `:86`, `:124`, `:130`, `:142`, all four `relaxed`.
+     It looks like the `direct::live` case but is not. `push` (`:97`) is the only producer-facing method and it
+     touches `__tail`/`seq`, never `__head`; `__head` is read and written only by `ready_at`, `pop` and
+     `drain_snapshot`, which the header's own comment at `:85` states as "only the consumer moves head". In
+     arena the consumer is always the owner: `inbox.push` at `arena.hpp:1337` is the foreign-thread path and
+     does not read head, while `:1427`, `:1471`, `:1473`, `:1490`, `:1502` are owner-side. So `__head` needs no
+     atomic in Rust at all, provided that ownership argument holds. It is a plain field plus a doc comment, and
+     the test is that no producer-side code path can reach it. `__tail`, `seq` and `pending` are already
+     `micron::atomic_token`, so they port as real atomics and are not part of this audit.
 5. `fibmalloc` (`GlobalAlloc`) and `fibmalloc-abi` (C symbols).
 6. Tests from the invariant set, then soak/concurrency/RSS-reclaim.
 7. `inspect.rs` with generated offsets, last.
