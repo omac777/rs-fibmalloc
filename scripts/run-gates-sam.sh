@@ -251,14 +251,33 @@ fi
 # been silently skipping and reporting success. The checker now searches ancestors for the tree, and the count of
 # citations actually examined is carried as citations_checked in both summary lines, so a skip reads
 # `citations=0 citations_checked=0` and a real clean pass reads `citations=0 citations_checked=1599`.
+CITEST_LOG=$SCRATCH/fib-cite-selftest-sam.log
+say "--- citation selftest: does the quote screen actually catch a fabrication? (log: $CITEST_LOG)"
+SELFTEST=1 "$PROJECT_DIR/scripts/check-citations-sam.sh" > "$CITEST_LOG" 2>&1
+CITEST_RC=$?
+if [ "$CITEST_RC" -eq 0 ]; then
+  say "    citation selftest -> ok $(tail -1 "$CITEST_LOG")"
+elif [ "$CITEST_RC" -eq 2 ]; then
+  say "    citation selftest -> SKIPPED with the citations stage, upstream tree absent."
+  CITEST_RC=0
+else
+  say "    citation selftest -> VIOLATION, the quote screen no longer behaves as documented"
+  tail -6 "$CITEST_LOG" | sed -e 's/^/      /' | tee -a "$SUMMARY"
+fi
 CITE_LOG=$SCRATCH/fib-citations-sam.log
 say "--- citations: scripts/check-citations-sam.sh (log: $CITE_LOG)"
 "$PROJECT_DIR/scripts/check-citations-sam.sh" > "$CITE_LOG" 2>&1
 CITE_RC=$?
 CITE_CHECKED=$(tail -1 "$CITE_LOG" | grep -oE '[0-9]+ citations' | grep -oE '[0-9]+' || true)
 CITE_CHECKED=${CITE_CHECKED:-0}
+CITE_MISMATCH=$(tail -1 "$CITE_LOG" | grep -oE 'quote_mismatch=[0-9]+' | grep -oE '[0-9]+' || true)
+CITE_MISMATCH=${CITE_MISMATCH:-0}
 if [ "$CITE_RC" -eq 0 ]; then
   say "    citations -> ok $(tail -1 "$CITE_LOG")"
+  if [ "$CITE_MISMATCH" -ne 0 ]; then
+    say "    quotes -> $CITE_MISMATCH backticked identifier(s) not on or near the cited line (informational)."
+    grep -E "^QUOTE_MISMATCH" "$CITE_LOG" | head -12 | sed -e 's/^/      /'
+  fi
 elif [ "$CITE_RC" -eq 2 ]; then
   say "    citations -> SKIPPED, vendored upstream tree absent; NO citation was checked."
   say "      export UPSTREAM=/path/to/fibmalloc-upstream-sam and re-run; citations=0 with 0 checked is not a pass."
@@ -334,17 +353,17 @@ fi
 # `citations` keeps its old meaning (the stage's return code) so anything already parsing it still works, and
 # `citations_checked` is the new field that makes a skip visible: 0 alongside citations=0 means nothing was
 # verified, which is the state every lane was previously reporting as green.
-say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED orphan=$ORPHAN_RC pins=$PINS_RC ==="
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC orphan=$ORPHAN_RC pins=$PINS_RC ==="
 FAIL=0
-for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$ORPHAN_RC" "$PINS_RC"; do
+for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$CITEST_RC" "$ORPHAN_RC" "$PINS_RC"; do
   [ "$rc" -eq 0 ] || FAIL=1
 done
 if [ "$FAIL" -ne 0 ]; then
   say "GATES: FAILED"
-  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED orphan=$ORPHAN_RC pins=$PINS_RC assertions=FAILED"
+  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC orphan=$ORPHAN_RC pins=$PINS_RC assertions=FAILED"
   exit 1
 fi
 say "GATES: all passed (fmt drift is reported but not fatal)"
 # The success line previously omitted fmt and banner, so a log reading of the passing form could not
 # tell whether those stages had run at all. Both lines now carry the identical field set.
-echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED orphan=$ORPHAN_RC pins=$PINS_RC"
+echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC orphan=$ORPHAN_RC pins=$PINS_RC"
