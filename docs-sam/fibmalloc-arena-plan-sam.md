@@ -212,7 +212,7 @@ doctor-only bodies that get skipped. Net port targets: **80**.
 | 37 | `last_temporal[]` | `[chunk; FIB_CLASSES + RANK_COUNT + 1]` | keyed by `temporal_key` (`:688`) |
 | 38 | `window_count`, `free_pages`, `mapped_bytes`, `tier_bytes[5]` | **`AtomicUsize`**, `tier_bytes: [AtomicUsize; 5]` | foreign acquire reads at `:1165`/`:1174`/`:1181`; §3 |
 | 39 | `initial_windows` | `const` computed from `config::BYTES_PER_WORKER` equivalent | needs the config value, §2.3 |
-| 40–41 | `retain_budget`, `retained_bytes` | `usize` | `retained_bytes` is owner-only: sites `:152`, `:198`, `:394` are all under an owner gate |
+| 40–41 | `retain_budget`, `retained_bytes` | `usize` | `retained_bytes` is owner-only: sites `:152`, `:198`, `:394` are all under an owner gate. **There is a fourth `retain_budget` read at `:918`** (arena lane, `75c2d02`; verified), inside `__release_worker_cache` (`:913`, which §8 places in U7, not U2): `if constexpr (hot_enabled)` at `:917` nested with `if constexpr (retain_budget)` at `:918`, so the same guard as the other three but spelled as nesting. That block calls `purge` (U10) and re-points `standby`/`idle_window` via `__fib_unback`, so at `RETAIN_BYTES = 0` the whole `:918`–`:929` body compiles out and `__release_worker_cache` reduces to `sync_remote()` + `drop_spare()`. The `retained_bytes` field itself is still only read/written at `:152`/`:198`/`:394`. |
 | 42 | `provisioned`, `populate_write{true}`, `temporal_used` | `bool` | plain: owner-only |
 | 43–44 | `hint_class{1}`, `hint_filled{}` | `u32`/`usize` | boot only (`:942`–`:948`) |
 | 45 | `idle_poll_interval = 8` | `const IDLE_POLL_INTERVAL: usize = 8` | passed to `MpscFreeQueue::ready_at` (`:1470`) |
@@ -686,14 +686,20 @@ correctly.
 
 ## 8. Sub-unit order (the answer to "what do I build first")
 
-Sequenced so each sub-unit compiles and is testable before the next starts, and so no sub-unit
-needs a function from a later one. Sizes are C++ lines, from the §2.1 table.
+Sequenced so each sub-unit compiles and is testable before the next starts. **The claim that no sub-unit
+needs a function from a later one is FALSE for U3** (found by the arena lane, `75c2d02`, verified against the
+call graph here): `reclaim_subtree` calls `evict` (`arena.hpp:264`) and `release_run` (`:266`), `reclaim_for`
+calls `evict` (`:287`) and `release_run` (`:289`), and `reserve_run` calls `release_run` (`:308`) — all four are
+inside U3's own `207–339` range, yet `evict` is planned for U10 and `release_run` for U4. So U3 cannot compile or
+be tested as scoped. Section 2 of `fibmalloc-arena-lane-sam.md` keeps the ordering property by promoting the two
+callees into U3 and splitting U3 at the leaf/pure boundary; the table below still shows the original scoping for
+provenance. Sizes are C++ lines, from the §2.1 table.
 
 | # | sub-unit | C++ lines | ~lines | depends on | done when |
 |---|---|---|---|---|---|
 | U1 | Types, layout, hint table: `Arena` struct skeleton, all fields from §2.2, `RunHint`, `HotSlot`, `hint_index`, `remember_hint`, `metadata<T>`, consts | 23–95 | 220 | config gap (§2.3) | layout test passes; `hint_index` golden test |
 | U2 | Accounting + window provisioning: `account`, `sync_ranks`, `prepare_window`, `advance_window`, `untrack_window`, `discard_window`, `drop_spare` | 98–204, 351–398 | 330 | U1, `region::back/publish/unback`, `tree::*` | counters balance test (§9.1) |
-| U3 | Run lists and reclaim: `unlink_run`, `list_run`, `can_reclaim`, `reclaim_subtree`, `reclaim_for`, `reserve_run`, `take_parked`, `park` | 207–339, 536–559 | 260 | U2 | list-invariant test (§9.2) |
+| U3 | Run lists and reclaim: `unlink_run`, `list_run`, `can_reclaim`, `reclaim_subtree`, `reclaim_for`, `reserve_run`, `take_parked`, `park` **(+ `evict` and `release_run`, pulled forward from U10/U4 — see the note above; the row's original scoping was wrong)** | 207–339, 536–559 | 260 | U2 | list-invariant test (§9.2) |
 | U4 | Publish + small-allocation path: `publish_run`, `release_run`, `new_small`, `spill_hot`, `vacate_slot`, `cache_slot`, `store_slot`, `take_slot`, `small` | 342–348, 401–431, 434–533 | 300 | U3, `runs::Magazine` | alloc-small round trip (§9.3) |
 | U5 | Whole and direct: `cache_whole`, `whole`, `bin`, `drop_direct`, `dedicated` | 562–663 | 190 | U4 | direct/whole test + `bin` goldens |
 | U6 | Free path: `run_at`, `extent`, `temporal_key`, `forget_temporal`, `quarantine_run`, `release` | 666–822 | 260 | U4, U5 | free round trip; `run_at`/`extent`/`release` |
