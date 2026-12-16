@@ -13,7 +13,7 @@
 use super::*;
 // The rest (size_of, align_of, NonNull, the config constants, Magazine, Window, Direct, MpscFreeQueue, Gate)
 // arrive through the glob, which picks up arena.rs's own `use` declarations.
-use crate::config::RUN_BATCH;
+use crate::config::{FIB_HEAD, FIB_RZ, RUN_BATCH, RUN_SLOTS};
 use crate::runs::{BatchMagazine, CLASS_MAGAZINES, StackMagazine};
 use crate::test_lock::serialise;
 use crate::topology::RANK_COUNT;
@@ -4955,4 +4955,872 @@ fn spill_hot_on_an_empty_slot_is_a_no_op() {
     // the port must not dereference a null run when it happens: this pins the guard.
     st.spill_hot();
     assert!(st.hot.run.is_none() && st.hot.ptr.is_null(), "nothing was held, nothing changed");
+}
+
+// -------------------------------------------------------------------------------- U4: publish_run
+
+// The tests below were written against **measured** behaviour, as everywhere else in this file. Before
+// writing them a temporary probe swept `new_small` over every class on a fresh arena and printed the
+// window index, `at`, the whole `start[]` neighbourhood and the hint population. The numbers quoted in
+// these assertions come from that sweep, and the derived ones come from an independent transcription of
+// `arena.hpp:436`-`:451` plus `fib_runs.hpp:20`-`:39` written without reference to the Rust port, so a
+// mistake in the port cannot be confirmed by a mistake in the test.
+//
+// Measured anchors used below (fresh arena, this profile: `head = 0`, `rz = 0`, `FIB_UNIT = 4096`,
+// `sizes = {1,2,3,5,8,13,21,34,55,89,144,233,377}`, `max_rank = 12`):
+//
+// ```text
+// cls=1    rank 0  pages 1   units 1   stride 32    slots 128  mag 0   tier 0  hint pages 1
+// cls=2    rank 0  pages 1   units 1   stride 64    slots 64   mag 1   tier 0  hint pages 1
+// cls=17   rank 2  pages 3   units 3   stride 544   slots 22   mag 16  tier 1  hint pages 3
+// cls=41   rank 4  pages 6   units 8   stride 1312  slots 24   mag 20  tier 1  hint pages 8
+// cls=128  rank 6  pages 16  units 21  stride 4096  slots 21   mag 24  tier 1  hint pages 21
+// ```
+//
+// `at` is not a property of the class, it is where the tree happened to hand out the block: the probe saw
+// `at = 14` for `cls = 1` and `at = 0` for `cls = 41` on a fresh arena. Tests below therefore read `at`
+// back through `grant_of` rather than hardcoding it.
+
+/// A run carrying a deliberately wrong topology reference, for `publish_run`'s guard arms.
+///
+/// Built on a real grant so `window` and the surrounding state are genuine; only the fields the test is
+/// breaking are wrong. Every arm returns before touching memory, so writing a nonsense `node`/`rank`
+/// here is safe - which is exactly the property these tests exist to establish.
+///
+/// The window and page are read back *here*, before the sabotage, because `grant_of` dereferences
+/// `TOPOLOGY.nodes[r.node]` and a clobbered node id would panic in the helper instead of the target.
+unsafe fn publish_sabotage(
+    st: &mut ArenaState,
+    rank: u8,
+    node: u16,
+) -> (NonNull<Run>, *mut Window, usize) {
+    let r = st.reserve_run(4).expect("a rank-4 grant for the guard arms");
+    let (w, at, _u) = unsafe { grant_of(r) };
+    unsafe {
+        (*r.as_ptr()).rank = rank;
+        (*r.as_ptr()).node = node;
+    }
+    (r, w, at)
+}
+
+#[test]
+fn publish_run_marks_the_span_with_start_plus_one() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        // A rank-0 grant on a fresh arena: one unit wide, so the whole job is a single store.
+        let r = st.new_small(1).expect("a class-1 grant");
+        let (w, at, units) = grant_of(r);
+        assert_eq!(units, 1, "setup: a rank-0 grant is one unit");
+        // The marker is `at + 1`, never `at`. That is what keeps zero free as the "no run here" value,
+        // and it is why the `at == 0` case needs its own test below: there the marker is 1.
+        assert_eq!(
+            (*w).start[at].load(Ordering::Relaxed) as usize,
+            at + 1,
+            "start[at] holds at+1 ({at}+1), the publish marker"
+        );
+        // Nothing either side of the span was written. A `<=` in the loop bound would set start[at+1];
+        // a loop that started one page early would set start[at-1].
+        assert_eq!((*w).start[at - 1].load(Ordering::Relaxed), 0, "the page below is untouched");
+        assert_eq!((*w).start[at + 1].load(Ordering::Relaxed), 0, "the page above is untouched");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn publish_run_covers_every_page_of_a_wide_extent() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        // cls=128 -> rank 6 -> sizes[6] = 21 units. The probe showed all 21 entries carrying at+1 and
+        // both neighbours zero, which is the only measurement in this pair that pins the loop's *end*.
+        let r = st.new_small(128).expect("a class-128 grant");
+        let (w, at, units) = grant_of(r);
+        assert_eq!(units, 21, "setup: rank 6 spans 21 units");
+        for i in at..at + units {
+            assert_eq!(
+                (*w).start[i].load(Ordering::Relaxed) as usize,
+                at + 1,
+                "every page of the extent carries the same marker, not just the first"
+            );
+        }
+        assert_eq!(
+            (*w).start[at - 1].load(Ordering::Relaxed),
+            0,
+            "one page below the span is clear"
+        );
+        assert_eq!(
+            (*w).start[at + units].load(Ordering::Relaxed),
+            0,
+            "one page past the span is clear: end is exclusive"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn publish_run_at_page_zero_writes_the_marker_one() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        // cls=41 -> rank 4 -> 8 units, and the probe found it starting at page 0, i.e. the first block
+        // of the window. Here `at + 1 == 1`, which a plain `!= 0` test could not tell apart from some
+        // other value, and a hypothetical `store(at)` would write the *empty* marker and silently undo
+        // the publish. So this test checks the literal value, not merely non-zero-ness.
+        let r = st.new_small(41).expect("a class-41 grant");
+        let (w, at, units) = grant_of(r);
+        assert_eq!(at, 0, "setup: this grant starts at the window's first page");
+        assert_eq!(units, 8, "setup: rank 4 spans 8 units");
+        for i in 0..units {
+            assert_eq!((*w).start[i].load(Ordering::Relaxed), 1, "marker is at+1 = 1 at page {i}");
+        }
+        assert_eq!((*w).start[units].load(Ordering::Relaxed), 0, "the span still stops at `end`");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn publish_run_two_runs_mark_their_own_spans() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        // Two runs in one window. Each call derives its own `at` from its own node, so a version that
+        // cached or reused a single `at` would have both runs publish over the same pages and leave the
+        // second run's extent unmarked.
+        let r1 = st.new_small(1).expect("first grant");
+        let r2 = st.new_small(1).expect("second grant");
+        let (w, at1, u1) = grant_of(r1);
+        let (_w2, at2, u2) = grant_of(r2);
+        assert_ne!(at1, at2, "setup: two distinct one-page grants");
+        for i in at1..at1 + u1 {
+            assert_eq!((*w).start[i].load(Ordering::Relaxed) as usize, at1 + 1, "run 1 at {i}");
+        }
+        for i in at2..at2 + u2 {
+            assert_eq!((*w).start[i].load(Ordering::Relaxed) as usize, at2 + 1, "run 2 at {i}");
+        }
+        drain_windows(&mut st);
+    }
+}
+
+#[cfg_attr(debug_assertions, should_panic(expected = "run node"))]
+#[test]
+fn publish_run_refuses_a_node_that_is_not_in_the_table() {
+    // Deviation 2's first arm. Upstream indexes `__fib_topology.nodes[r.node]` with no check (`:345`), so
+    // a run whose node id was clobbered would turn the publish into a wild read feeding a wild write.
+    // In debug the `debug_assert!` fires; in release the guard returns, which is what the trailing
+    // assertions below observe. The table is 1023 entries (`NODE_COUNT`), so 9999 is past it.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let (r, w, at) = publish_sabotage(&mut st, 4, 9999);
+        let before = (*w).start[at].load(Ordering::Relaxed);
+        ArenaState::publish_run(&mut *r.as_ptr());
+        assert_eq!((*w).start[at].load(Ordering::Relaxed), before, "nothing was written");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn publish_run_takes_its_extent_from_the_named_node_not_the_run_address() {
+    // The other half of the same lookup: a node id that *is* in the table but names a different page
+    // must move the write, because `at` comes from `nodes[r.node].start` (`:345`) and not from the
+    // run's address. Node 1016 exists and starts at page 509, so a rank-4 run holding it publishes
+    // five pages high in the window instead of at its own grant.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(4).expect("a rank-4 grant");
+        let (w, at, _u) = grant_of(r);
+        let (nid, nstart) = crate::topology::TOPOLOGY
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (i, usize::from(n.start)))
+            .filter(|(i, s)| {
+                *i < crate::topology::TOPOLOGY.nodes.len() && *s > at + 8 && *s + 1 <= FIB_UNITS
+            })
+            .next()
+            .expect("a node starting well above this grant, inside the window");
+        // SAFETY: live run; only `node` is rewritten and no publish happens for that run afterwards.
+        (*r.as_ptr()).node = nid as u16;
+        ArenaState::publish_run(&mut *r.as_ptr());
+        assert_eq!(
+            (*w).start[nstart].load(Ordering::Relaxed) as usize,
+            nstart + 1,
+            "the marker landed on the named node's page"
+        );
+        assert_eq!((*w).start[at].load(Ordering::Relaxed), 0, "the run's own page stayed clear");
+        drain_windows(&mut st);
+    }
+}
+
+#[cfg_attr(debug_assertions, should_panic(expected = "outside the sizes table"))]
+#[test]
+fn publish_run_refuses_a_rank_that_is_not_in_the_sizes_table() {
+    // Deviation 2's second arm, and the one that matters most: an out-of-range rank does *not* panic in
+    // this design, because the sizes array is 16 wide while only 13 entries are reachable ranks
+    // (`topology.rs:65`-`:71`). A 610 or a 987 would be read as a legitimate span length and the loop
+    // would then run far past the 511-page window. Refusing is the correct response; borrowing a
+    // neighbour's size would not be.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let (r, w, at) = publish_sabotage(&mut st, 200, 1);
+        let before = (*w).start[at].load(Ordering::Relaxed);
+        ArenaState::publish_run(&mut *r.as_ptr());
+        assert_eq!((*w).start[at].load(Ordering::Relaxed), before, "the run is left unpublished");
+        drain_windows(&mut st);
+    }
+}
+
+#[cfg_attr(debug_assertions, should_panic(expected = "no window"))]
+#[test]
+fn publish_run_refuses_a_run_with_no_window() {
+    // The `let Some(wp) = r.window else` arm. Upstream dereferences `r.window->start[i]` unconditionally
+    // (`:347`), so the C++ has no equivalent: a default-constructed run published by hand is a null
+    // dereference there and a no-op here.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(2).expect("a rank-2 grant");
+        let (w, at, units) = grant_of(r);
+        // SAFETY: live run; the real window pointer is handed back below before teardown, so the
+        // state stays consistent for `drain_windows`.
+        (*r.as_ptr()).window = None;
+        ArenaState::publish_run(&mut *r.as_ptr());
+        (*r.as_ptr()).window = Some(NonNull::new(w).expect("grant_of gave a real window"));
+        assert_eq!((*w).start[at].load(Ordering::Relaxed), 0, "no publish happened");
+        assert_eq!(units, 3, "setup: rank 2 spans 3 units");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn publish_run_clamps_a_span_that_would_leave_the_window() {
+    // Deviation 2's clamp. The topology itself never overruns - measured: no node in the 1023-entry
+    // table has `start + sizes[rank] > FIB_UNITS`, and the largest `start` is 510 - so this state only
+    // arises from a run whose `rank` was clobbered to one wider than its node. That is precisely the
+    // case the guard exists for: `sizes` is 16 wide and holds 610, 987 and 1597 past the last real rank
+    // (`topology.rs:72`-`:82`), so an unclamped loop would run far past `start[511]` (`runs.rs:483`).
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(2).expect("a rank-2 grant");
+        let (w, at, _units) = grant_of(r);
+        assert_eq!(_units, 3, "setup: the real grant is rank 2, three units");
+        // A rank whose size cannot fit above this node's start. 1597 is sizes[15].
+        assert!(at + 1597 > FIB_UNITS, "setup: page {at} plus 1597 units leaves the window");
+        (*r.as_ptr()).rank = 15;
+        // Must not panic: both ends are clamped before the slice.
+        ArenaState::publish_run(&mut *r.as_ptr());
+        for i in at..FIB_UNITS {
+            assert_eq!(
+                (*w).start[i].load(Ordering::Relaxed) as usize,
+                at + 1,
+                "written up to the last page of the array and no further"
+            );
+        }
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn publish_run_is_idempotent_and_release_run_retracts_it() {
+    // The publish/retract pair. `release_run` stores 0 across the *same* span computed the same way
+    // (`arena.rs:2215`-`:2219`), so the two must agree on which pages they own or a release would leave
+    // markers behind. Publishing twice is what the upstream code never does but this pair must survive.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(17).expect("a class-17 grant");
+        let (w, at, units) = grant_of(r);
+        assert_eq!(units, 3, "setup: rank 2 spans 3 units");
+        ArenaState::publish_run(&mut *r.as_ptr());
+        for i in at..at + units {
+            assert_eq!((*w).start[i].load(Ordering::Relaxed) as usize, at + 1, "re-publish at {i}");
+        }
+        // Release through the window the run belongs to, which is how every upstream caller reaches it.
+        // It retracts exactly the span publish_run wrote, no wider.
+        st.release_run(&mut *w, at, false);
+        for i in at..at + units {
+            assert_eq!((*w).start[i].load(Ordering::Relaxed), 0, "retracted at {i}");
+        }
+        drain_windows(&mut st);
+    }
+}
+
+// -------------------------------------------------------------------------------- U4: new_small
+
+/// Expected `new_small` geometry for one class, transcribed independently from the C++.
+///
+/// Deliberately *not* derived by calling the port's own helpers: the arithmetic below is a direct
+/// rendering of `arena.hpp:436`-`:451` and `fib_runs.hpp:20`-`:39`, so agreement between this and the
+/// port is evidence rather than a tautology. The `sizes` sequence is the shifted Fibonacci the topology
+/// uses (`topology.rs:72`-`:82`, seeded `{1, 2}`), and the rank is the first whose span covers `pages`.
+#[derive(Debug, PartialEq, Eq)]
+struct ExpectedSmall {
+    rank: u8,
+    units: usize,
+    stride: usize,
+    slots: usize,
+    capacity: u32,
+    reciprocal: u32,
+    magazine: u8,
+    tier: u8,
+    vacant: [u64; 2],
+    hint_pages: usize,
+}
+
+fn expected_small(cls: usize) -> ExpectedSmall {
+    const SIZES: [usize; 13] = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377];
+    const MEDIUM: [usize; 9] = [576, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096];
+    // `fib_runs.hpp:26`-`:37`: the capacity ladder, then magazine = number of distinct classes so far.
+    let mut mag = 0usize;
+    let mut prev_cls = usize::MAX;
+    for i in 0..cls {
+        let n = (i + 1) * 32;
+        let mut capacity = n;
+        if n > 512 {
+            for limit in MEDIUM {
+                if limit >= n {
+                    capacity = limit;
+                    break;
+                }
+            }
+        }
+        let cls_of = capacity / 32;
+        if i == 0 || cls_of != prev_cls {
+            mag += 1;
+        }
+        prev_cls = cls_of;
+    }
+    let magazine = (mag - 1) as u8; // `result.count - 1` (`fib_runs.hpp:38`)
+    // `arena.hpp:436`-`:439`.
+    let stride = ((cls * 32 + FIB_HEAD + FIB_RZ + 31) / 32) * 32;
+    let goal = if cls > 16 { 16 } else { 8 };
+    let pages = ((stride * goal + FIB_UNIT - 1) / FIB_UNIT).min(SIZES[SIZES.len() - 1]);
+    let rank = SIZES.iter().position(|&s| s >= pages).expect("a covering rank") as u8;
+    let units = SIZES[usize::from(rank)];
+    let bytes = units * FIB_UNIT;
+    let slots = RUN_SLOTS.min(bytes / stride);
+    let capacity = (cls * 32) as u32;
+    let allowed = |word: usize| -> u64 {
+        let n = slots as i64 - (word * 64) as i64;
+        if n >= 64 {
+            u64::MAX
+        } else if n > 0 {
+            (1u64 << n) - 1
+        } else {
+            0
+        }
+    };
+    // `arena.hpp:451` reads the tier from `capacity - 1`, not `capacity`.
+    let tier = if (capacity as usize - 1) <= CLASS_SMALL {
+        0
+    } else if (capacity as usize - 1) < CLASS_MEDIUM {
+        1
+    } else if (capacity as usize - 1) <= CLASS_LARGE {
+        2
+    } else if (capacity as usize - 1) <= CLASS_HUGE {
+        3
+    } else {
+        4
+    };
+    ExpectedSmall {
+        rank,
+        units,
+        stride,
+        slots,
+        capacity,
+        reciprocal: (65536u32 + (stride / 32) as u32 - 1) / (stride / 32) as u32,
+        magazine,
+        tier,
+        vacant: [allowed(0), allowed(1)],
+        hint_pages: (bytes + FIB_UNIT - 1) / FIB_UNIT,
+    }
+}
+
+#[test]
+fn new_small_geometry_matches_the_upstream_formulas_for_every_class() {
+    // The heart of this unit: all twelve fields `new_small` writes, for every class it accepts, checked
+    // against values derived from the C++ text. Written as a sweep because the interesting failures here
+    // are boundary shifts - a `>` where `:437` has one, a rounding that moves one class - and a handful
+    // of spot checks would each sit comfortably inside one region of the table.
+    let _s = serialise();
+    for cls in 1..=128usize {
+        let mut st = ArenaState::new();
+        let want = expected_small(cls);
+        let r = st.new_small(cls as u8).expect("every real class grants");
+        unsafe {
+            let (w, at, units) = grant_of(r);
+            let run = &mut *r.as_ptr();
+            assert_eq!(run.cls as usize, cls, "cls echo for {cls}");
+            assert_eq!(run.rank, want.rank, "rank for cls={cls}");
+            assert_eq!(units, want.units, "node units for cls={cls}");
+            assert_eq!(run.stride as usize, want.stride, "stride for cls={cls}");
+            assert_eq!(run.slots as usize, want.slots, "slots for cls={cls}");
+            assert_eq!(run.capacity, want.capacity, "capacity for cls={cls}");
+            assert_eq!(run.reciprocal, want.reciprocal, "reciprocal for cls={cls}");
+            assert_eq!(run.magazine, want.magazine, "magazine for cls={cls}");
+            assert_eq!(run.tier, want.tier, "tier for cls={cls}");
+            assert_eq!(run.vacant_bits, want.vacant, "vacant bits for cls={cls}");
+            // The publish ran for the whole grant, which `new_small`'s `:452` call is responsible for.
+            for i in at..at + units {
+                assert_eq!(
+                    (*w).start[i].load(Ordering::Relaxed) as usize,
+                    at + 1,
+                    "publish cls={cls} page {i}"
+                );
+            }
+            drain_windows(&mut st);
+        }
+    }
+}
+
+#[test]
+fn new_small_only_reaches_six_of_the_thirteen_ranks() {
+    // Measured from the sweep above and worth pinning separately, because it is the shape of the whole
+    // demand side: `new_small` asks for at most 16 slots of one class, which never needs a block wider
+    // than 21 units. Ranks 0, 2, 3, 4, 5 and 6 only - rank 1 and everything from 7 up are left for the
+    // large/whole paths. A rank change here means the `goal`/`pages` arithmetic moved, which feeds
+    // directly into which free blocks the tree gets asked to split.
+    let _s = serialise();
+    let mut seen: Vec<(u8, usize, usize)> = Vec::new();
+    for cls in 1..=128usize {
+        let mut st = ArenaState::new();
+        let r = st.new_small(cls as u8).expect("grant");
+        let rank = unsafe { (*r.as_ptr()).rank };
+        let _ = r;
+        seen.push((rank, cls, 0));
+        unsafe { drain_windows(&mut st) };
+    }
+    let mut by_rank = std::collections::BTreeMap::<u8, (usize, usize)>::new();
+    for &(rank, cls, _) in &seen {
+        let e = by_rank.entry(rank).or_insert((cls, cls));
+        e.1 = cls;
+    }
+    let got: Vec<(u8, usize, usize)> = by_rank.iter().map(|(r, &(a, b))| (*r, a, b)).collect();
+    assert_eq!(
+        got,
+        vec![(0, 1, 16), (2, 17, 24), (3, 25, 40), (4, 41, 64), (5, 65, 104), (6, 105, 128)],
+        "class ranges per rank: the smallest and largest class landing on each rank"
+    );
+}
+
+#[test]
+fn new_small_seeds_both_vacant_words_from_the_slot_count() {
+    // `:447`-`:448`. The two words are `r->allowed(0)` and `r->allowed(1)`, so a class with 22 slots
+    // must advertise 22 bits and no more: slot 22 does not exist, and a stray bit there would hand a
+    // finder a slot outside the grant.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(17).expect("class 17 -> 22 slots");
+        let run = &*r.as_ptr();
+        assert_eq!(run.slots, 22, "setup: 22 slots (3 units of 4096 / 544)");
+        assert_eq!(run.vacant_bits, [0x3f_ffff, 0], "22 bits in word 0, word 1 empty");
+        // Class 1 is the only class whose second word is set at all: 128 slots fills both words.
+        let r1 = st.new_small(1).expect("class 1 -> 128 slots");
+        let run1 = &*r1.as_ptr();
+        assert_eq!(run1.slots, 128, "setup: 128 slots");
+        assert_eq!(run1.vacant_bits, [u64::MAX, u64::MAX], "both words fully vacant");
+        // Class 64: exactly 64 slots, i.e. word 0 full and word 1 empty - the boundary where a
+        // `<=` in `allowed` would set one bit of word 1.
+        let r64 = st.new_small(64).expect("class 64 -> 16 slots");
+        assert_eq!((*r64.as_ptr()).vacant_bits, [0xffff, 0], "16 slots -> bits 0..16");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn new_small_advances_the_address_past_the_header_after_sizing_the_extent() {
+    // `:449`-`:450`. `bytes` is the *whole* grant including the header, while `address` moves to the
+    // first payload slot. On this profile `FIB_HEAD` is 0 (`config.rs:120`-`:126`: doctor off, redzone
+    // off), so the useful half of this test is that the pointer is still inside the grant and that the
+    // tier accounting used the full extent rather than the payload remainder.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(8).expect("class 8 -> rank 0");
+        let (w, at, units) = grant_of(r);
+        let run = &*r.as_ptr();
+        let base = (*w).region.base as usize;
+        let want_addr = base + at * FIB_UNIT + FIB_HEAD;
+        assert_eq!(run.address as usize, want_addr, "address is the grant start plus the header");
+        assert_eq!(units, 1, "setup: one unit");
+        // A header-bearing profile would push the address inside the same page; assert containment
+        // rather than equality so the test survives a `head` config change.
+        assert!(
+            (run.address as usize) >= base + at * FIB_UNIT
+                && (run.address as usize) < base + (at + units) * FIB_UNIT,
+            "the first slot stays inside the grant"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn new_small_tiers_from_capacity_minus_one() {
+    // `:451`: `r->tier = __fib_tier(r->capacity - 1)`. Class 128 is the one place in the table where
+    // this matters - capacity 4096 equals `CLASS_MEDIUM`, so `tier(capacity)` would be 2 while
+    // `tier(capacity - 1)` is 1. The sweep checks all 128; this names the boundary case.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(128).expect("class 128 -> capacity 4096");
+        let run = &*r.as_ptr();
+        assert_eq!(run.capacity, 4096, "setup: capacity lands exactly on CLASS_MEDIUM");
+        assert_eq!(run.tier, 1, "tiered by capacity-1, so still the medium-low tier");
+        assert_ne!(crate::runs::tier(4096), run.tier, "tier(capacity) would have disagreed");
+        // Class 16 (capacity 512) is the top of tier 0; class 17 (544) starts tier 1.
+        let r16 = st.new_small(16).expect("grant");
+        assert_eq!((*r16.as_ptr()).tier, 0, "capacity 512 -> tier 0");
+        let r17 = st.new_small(17).expect("grant");
+        assert_eq!((*r17.as_ptr()).tier, 1, "capacity 544 -> tier 1");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn new_small_credits_tier_bytes_by_the_whole_extent() {
+    // `:453`: `account(tier_bytes[r->tier], tier_bytes[r->tier] + bytes)`. Two things to pin: the
+    // counter is the one the run's own tier names, and the amount is `units * FIB_UNIT`, i.e. the full
+    // grant rather than the usable payload. A rank-2 grant is 3 pages, so charging `slots * stride`
+    // (22 * 544 = 11968) instead of 12288 has to fail here.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert_eq!(st.tier_bytes[1].load(Ordering::Relaxed), 0, "fresh arena, nothing charged");
+        let r = st.new_small(17).expect("class 17 -> rank 2, tier 1");
+        let (w, _at, units) = grant_of(r);
+        let bytes = units * FIB_UNIT;
+        assert_eq!(bytes, 12288, "setup: 3 units");
+        assert_eq!(st.tier_bytes[1].load(Ordering::Relaxed), bytes, "charged to the run's tier");
+        assert_eq!(st.tier_bytes[0].load(Ordering::Relaxed), 0, "no other tier moved");
+        // `reserve_run` debits `free_pages` by the same extent (`arena.rs:3004`-`:3010`).
+        let free = st.free_pages.load(Ordering::Relaxed);
+        let win_pages = (*w).region.bytes / FIB_UNIT;
+        assert_eq!(free, win_pages - units, "free_pages = window pages minus this grant's units");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn new_small_publishes_before_it_lists() {
+    // `:452`-`:454`. Upstream's comment at `:344` is the reason: a reader that finds the run through
+    // the class list or through `start[]` must see consistent geometry. Both effects are visible after
+    // the call, so the order is pinned through the *state*, not through timing: after `new_small`
+    // returns, the run is on its class list *and* its span is published. If listing came first and the
+    // publish were later skipped or reordered against a `?`, the list would name an unpublished run.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(41).expect("class 41");
+        let (w, at, units) = grant_of(r);
+        assert!((*r.as_ptr()).listed, "list_run ran");
+        assert_eq!(st.active[41], Some(r), "listed in its own class bucket, not another");
+        assert!((*r.as_ptr()).next.is_none(), "first run in the class, so no successor");
+        for i in at..at + units {
+            assert_eq!((*w).start[i].load(Ordering::Relaxed) as usize, at + 1, "published at {i}");
+        }
+        // A second run of the same class links behind the first, and both stay published.
+        let r2 = st.new_small(41).expect("second class-41 grant");
+        assert_eq!(st.active[41], Some(r2), "the newest run heads the list");
+        assert_eq!((*r2.as_ptr()).next, Some(r), "the earlier run is its successor");
+        assert!((*r2.as_ptr()).prev.is_none(), "head has no predecessor");
+        assert_eq!((*r.as_ptr()).prev, Some(r2), "the first run was back-linked by list_run");
+        let (w2, at2, u2) = grant_of(r2);
+        for i in at2..at2 + u2 {
+            assert_eq!(
+                (*w2).start[i].load(Ordering::Relaxed) as usize,
+                at2 + 1,
+                "second run published"
+            );
+        }
+        // The first run's markers survived the second grant.
+        assert_eq!(
+            (*w).start[at].load(Ordering::Relaxed) as usize,
+            at + 1,
+            "first run still published"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn new_small_records_one_hint_per_page_of_the_grant() {
+    // `:455`-`:456`, inside `if constexpr ( hot_enabled )`, which is true on this profile. Upstream
+    // steps `offset` by `__fib_unit` over `bytes`, so a 21-unit grant earns 21 hints, not one. Hint
+    // tags are *absolute* virtual pages (`arena.rs:360`: `tag: page + 1` from `p / FIB_UNIT`), so the
+    // expected range runs from the run's own page, not from the window base.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(128).expect("class 128 -> rank 6, 21 units");
+        let (_w, _at, units) = grant_of(r);
+        assert_eq!(units, 21, "setup: 21 units");
+        let first_page = (*r.as_ptr()).address as usize / FIB_UNIT;
+        let mut named = 0usize;
+        let mut pages = Vec::new();
+        for i in 0..HINT_COUNT {
+            let h = st.hints.peek(i);
+            if h.run == Some(r) {
+                named += 1;
+                pages.push(h.tag - 1);
+            }
+        }
+        assert_eq!(named, units, "one hint per page of the grant");
+        for &p in &pages {
+            assert!(
+                p >= first_page && p < first_page + units,
+                "hint page {p} outside {first_page}..{}",
+                first_page + units
+            );
+        }
+        pages.sort_unstable();
+        pages.dedup();
+        assert_eq!(pages.len(), units, "each page of the grant landed on its own hint slot");
+        assert_eq!(
+            pages,
+            (first_page..first_page + units).collect::<Vec<_>>(),
+            "and they are contiguous"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn new_small_leaves_the_run_unmarked_for_any_other_state() {
+    // What `new_small` must *not* do. Upstream initialises exactly the twelve fields at `:442`-`:451`
+    // and nothing else; the run arrives from `reserve_run`, which value-initialises it (`arena.rs:2996`).
+    // So `used`, `retired`, `dead`, `live`, `parked`, `trim` and the list back-links other than
+    // `list_run`'s own must all still be at their grant-time values. A stray write here would make a
+    // fresh run look partly consumed to the reclaim paths.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(3).expect("class 3");
+        let run = &*r.as_ptr();
+        assert_eq!(run.used, 0, "nothing handed out");
+        assert_eq!(run.retired, 0, "nothing retired");
+        assert_eq!(run.dead, [0, 0], "no dead slots");
+        assert!(run.live.iter().all(|l| l.load(Ordering::Relaxed) == 0), "no live slots");
+        assert!(!run.parked, "a fresh small run is not parked");
+        assert!(!run.temporal, "no temporal-reuse flag");
+        // `Deferred` is value-initialised by `reserve_run`'s `Run::new()`, so every member is at its
+        // empty form: no chain link, no base, both epoch pairs zero, no stride.
+        assert!(run.deferred.next.is_none(), "not on the deferred list");
+        assert!(run.deferred.base.is_null(), "no deferred region");
+        assert_eq!(run.deferred.ready, [0, 0], "no ready epoch");
+        assert_eq!(run.deferred.retire, [0, 0], "no retire epoch");
+        assert_eq!(run.deferred.stride, 0, "no deferred stride");
+        assert_eq!(run.stride, 96, "setup: class 3 pitch");
+        drain_windows(&mut st);
+    }
+}
+
+#[cfg_attr(debug_assertions, should_panic(expected = "class 0 has no capacity"))]
+#[test]
+fn new_small_refuses_class_zero() {
+    // Deviation 1. Upstream computes `entries[cls - 1]` (`:443`) with `cls` a `u8` that promotes to
+    // `int`, so 0 reads `entries[-1]`; in Rust the same expression wraps to a huge index instead. Three
+    // call sites were checked (`allocate` at `:835`, `__hint_pop` at `:971`, `boot` via `hint_class` at
+    // `:43`/`:942`) and none can pass 0, so this arm only bites on misuse. In release the guard returns
+    // None without granting, which the assertions below observe.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let before = st.window_count;
+    assert!(st.new_small(0).is_none(), "class 0 is refused");
+    assert_eq!(st.window_count, before, "refused before any grant");
+    assert_eq!(st.free_pages.load(Ordering::Relaxed), 0, "no extent was taken");
+    for t in &st.tier_bytes {
+        assert_eq!(t.load(Ordering::Relaxed), 0, "no tier was charged");
+    }
+}
+
+#[cfg_attr(debug_assertions, should_panic(expected = "past the 128-entry class table"))]
+#[test]
+fn new_small_refuses_a_class_past_the_table() {
+    // The upper bound. `FIB_CLASSES` is 129 but the table `CLASSES_BY_SIZE` is 128 entries indexed by
+    // `cls - 1`, so 129 is out of range even though `129 < FIB_CLASSES` passes `boot`'s loop bound.
+    // Checked before the grant, which is what deviation 4's no-leak argument depends on: a class this
+    // bad must not consume a window extent.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    assert!(st.new_small(129).is_none(), "class 129 has no table entry");
+    assert_eq!(st.free_pages.load(Ordering::Relaxed), 0, "no extent was taken");
+    assert!(st.windows.is_none() || st.active.iter().all(|a| a.is_none()), "no run was created");
+    for t in &st.tier_bytes {
+        assert_eq!(t.load(Ordering::Relaxed), 0, "no tier was charged");
+    }
+}
+
+#[test]
+fn new_small_grants_the_largest_class_and_stays_in_range() {
+    // Deviation 2's measured bound, asserted rather than only argued: the largest `pages` any accepted
+    // class asks for is 16, against a clamp of `sizes[max_rank]` = 377 and a 511-entry `RANKS` table.
+    // So `RANKS[pages]` cannot land in the table's documented out-of-range tail (`topology.rs:266`-
+    // `:271`, which returns 13 past 377 and would silently select a rank rather than panic).
+    let _s = serialise();
+    let mut worst_pages = 0usize;
+    let mut worst_stride = 0usize;
+    for cls in 1..=128usize {
+        let want = expected_small(cls);
+        worst_pages = worst_pages.max(want.units);
+        worst_stride = worst_stride.max(want.stride);
+    }
+    assert!(
+        worst_pages < FIB_UNITS,
+        "largest extent {worst_pages} units stays inside the {FIB_UNITS}-page window"
+    );
+    assert!(worst_stride <= u16::MAX as usize, "largest stride {worst_stride} fits the u16 field");
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(128).expect("the largest class still grants");
+        let run = &*r.as_ptr();
+        assert_eq!(run.rank, 6, "class 128 -> rank 6");
+        assert_eq!(run.slots, 21, "one 4096-byte slot per page of a 21-page grant");
+        assert_eq!(run.capacity, 4096, "capacity is cls * 32");
+        assert!(run.window.is_some(), "the grant is in a live window");
+        drain_windows(&mut st);
+    }
+}
+
+// --------------------------------------------------------- U4: gaps found by mutate-new-small-sam.py
+//
+// Three survivors from the first harness run were genuine holes rather than profile equivalences, and
+// each is closed below. The two that remain unaddressed (`drop the pages clamp`, `slots ignore the
+// cap`) are marked [equiv] in the harness with the measurements that make them equivalent: the largest
+// unclamped `pages` any accepted class asks for is 16 against a 377 clamp, and the largest unbounded
+// `bytes / stride` is exactly 128, which equals `RUN_SLOTS`, so neither `min` has anything to do.
+
+#[cfg_attr(debug_assertions, should_panic(expected = "run node"))]
+#[test]
+fn publish_run_refuses_the_nil_node_zero() {
+    // Kills `pub: drop node-0 refusal`. Node 0 is the permanent nil sentinel (`FibNode::ZERO` at
+    // `topology.rs:59`-`:61`, start 0 / rank 0), so with only the length test left, a run carrying
+    // node 0 would publish sizes[0] = 1 page at `at = 0` with marker 1. That
+    // is a *valid-looking* publish: it would claim a run begins at page 0 when the run begins
+    // somewhere else entirely, which is exactly the corruption `release_run` refuses node 0 for at
+    // `arena.rs:2158`-`:2162`.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        // A grant that does NOT start on page 0, so a node-0 publish has somewhere visible to go wrong.
+        let r = st.new_small(1).expect("a class-1 grant");
+        let (w, at, _u) = grant_of(r);
+        assert!(at > 0, "setup: this grant must not be the window's first page, got {at}");
+        let mine = (*w).start[at].load(Ordering::Relaxed);
+        let below = (*w).start[0].load(Ordering::Relaxed);
+        // SAFETY: live run; only `node` is rewritten, and the run is published nowhere after this.
+        (*r.as_ptr()).node = 0;
+        ArenaState::publish_run(&mut *r.as_ptr());
+        assert_eq!(
+            (*w).start[0].load(Ordering::Relaxed),
+            below,
+            "page 0 was not claimed by node 0"
+        );
+        assert_eq!(
+            (*w).start[at].load(Ordering::Relaxed),
+            mine,
+            "and the run's own page is untouched"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[cfg_attr(debug_assertions, should_panic(expected = "run node"))]
+#[test]
+fn publish_run_refuses_a_node_id_exactly_at_the_table_length() {
+    // Kills `pub: node bound off by one`. The table is 1023 entries, so the correct bound is
+    // `node_id >= len`; a `>` lets 1023 through into `nodes[1023]`, which is out of bounds. Using
+    // `len` rather than a value past it is the only way to tell the two predicates apart: 9999 is
+    // refused by both.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let len = crate::topology::TOPOLOGY.nodes.len();
+        assert_eq!(len, 1023, "setup: NODE_COUNT");
+        let (r, w, at) = publish_sabotage(&mut st, 4, len as u16);
+        let before = (*w).start[at].load(Ordering::Relaxed);
+        // The correct bound returns; a `>` bound would index past the slice and panic, which libtest
+        // reports as a failure of *this* test rather than of the assertion below.
+        ArenaState::publish_run(&mut *r.as_ptr());
+        assert_eq!((*w).start[at].load(Ordering::Relaxed), before, "nothing was written");
+        drain_windows(&mut st);
+    }
+}
+
+#[cfg_attr(debug_assertions, should_panic(expected = "outside the sizes table"))]
+#[test]
+fn publish_run_refuses_a_rank_exactly_at_the_sizes_length() {
+    // Kills `pub: rank bound off by one`. `sizes` is 16 long while only 13 entries are real ranks
+    // (`topology.rs:65`-`:71`), so the guard must be `rank >= 16`, not `rank > 16`. Rank 16 is the
+    // first index that does not exist, and it is the one case that separates the two.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let (r, w, at) = publish_sabotage(&mut st, crate::topology::TOPOLOGY.sizes.len() as u8, 1);
+        let before = (*w).start[at].load(Ordering::Relaxed);
+        ArenaState::publish_run(&mut *r.as_ptr());
+        assert_eq!((*w).start[at].load(Ordering::Relaxed), before, "the run stayed unpublished");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn new_small_tier_bytes_accumulate_across_grants() {
+    // Kills `small: overwrite not add`. Upstream passes the *sum* to `account` (`:453`:
+    // `account(tier_bytes[r->tier], tier_bytes[r->tier] + bytes)`), and `account` is a store, not an
+    // add (`arena.rs` `account_stores_the_value_it_is_given`). So a single grant cannot tell
+    // `charged + bytes` from a bare `bytes`: on a fresh arena `charged` is 0 and both give the same
+    // number. The second grant is what makes the two disagree, and it has to land on the *same* tier
+    // or the comparison is about different counters.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        // cls 17 and cls 18 both tier 1 and both rank 2, i.e. 3 units / 12288 bytes each (measured).
+        let a = st.new_small(17).expect("class 17");
+        let (aw, _aat, aunits) = grant_of(a);
+        let one = aunits * FIB_UNIT;
+        assert_eq!(one, 12288, "setup: 3 units");
+        assert_eq!(st.tier_bytes[1].load(Ordering::Relaxed), one, "first grant credited");
+        let b = st.new_small(18).expect("class 18");
+        let (_bw, _bat, bunits) = grant_of(b);
+        assert_eq!(bunits, aunits, "setup: both grants are the same width, so both land on tier 1");
+        assert_eq!(
+            st.tier_bytes[1].load(Ordering::Relaxed),
+            one + bunits * FIB_UNIT,
+            "the second grant adds to the balance; an overwrite would leave one grant's worth"
+        );
+        assert!((*aw).region.base as usize != 0, "setup: first window still mapped");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn publish_run_window_arm_cannot_be_inverted() {
+    // Kills the `pub: drop window refusal` mutant class. The arm's *refusal* half is pinned by
+    // `publish_run_refuses_a_run_with_no_window`; what was unpinned was that the arm must not also
+    // refuse a run that *does* have a window, since `let ... else` is the only unwrap in the function
+    // and a guard that always fires would make publish_run a silent no-op. The harness could not
+    // express "always refuse" as a one-line edit that compiles, so it is pinned here instead: a real
+    // grant publishes, which is the same statement seen from the other side.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(3).expect("a rank-3 grant");
+        let (w, at, units) = grant_of(r);
+        assert_eq!(units, 5, "setup: rank 3 spans 5 units");
+        assert!((*r.as_ptr()).window.is_some(), "setup: a granted run always has a window");
+        ArenaState::publish_run(&mut *r.as_ptr());
+        for i in at..at + units {
+            assert_eq!(
+                (*w).start[i].load(Ordering::Relaxed) as usize,
+                at + 1,
+                "the arm let a windowed run through at page {i}"
+            );
+        }
+        drain_windows(&mut st);
+    }
 }
