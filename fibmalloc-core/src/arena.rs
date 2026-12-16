@@ -478,7 +478,9 @@ pub struct HotSlot {
 /// `mem::zeroed()` path keeps compiling while quietly producing a wrong object. Naming the operation per type
 /// keeps that visible, and matches what `tree.rs:97` says about the tree's own `{}` ("a zeroed tree").
 ///
-/// Exactly two impls should ever exist, one per instantiation of `metadata<T>` in the header (`:144`, `:642`).
+/// Exactly two impls serve production code, one per instantiation of `metadata<T>` in the header (`:144`,
+/// `:642`). A third exists in `arena_test` purely so the value-init write is observable: `Window::new()`
+/// measured as all-zeroes, which a fresh anonymous mapping is indistinguishable from.
 pub trait ValueInitialised: Sized {
     /// The `T{}` state.
     fn value_initialised() -> Self;
@@ -541,11 +543,12 @@ impl ValueInitialised for Window {
 /// outside the window allocator, and frees them with `__fib_unmap(standby, sizeof(*standby))`
 /// (`:874`-`:876`), never with `va::release`. Flagged to the coordinator for a plan correction.
 ///
-/// # Current status: declared, not implemented
+/// # Current status: implemented
 ///
-/// `pub(crate)`, not `pub`: this returns `None` today and a public function that reports a failure it cannot
-/// have encountered is API surface that lies about capability. Demoting it means a later sub-unit outside this
-/// module cannot call it and be surprised; `crate::` callers see the `debug_assert` fire.
+/// `pub(crate)`, not `pub`, and that boundary is deliberate rather than leftover. The return is a raw mapping
+/// the caller must hand back to `region::unmap` with the same size; nothing in the signature proves the
+/// caller owns it, so an outside crate could free a mapping it did not allocate. Within this crate every
+/// caller is one of the two sites in the header.
 ///
 /// Two things stood between U1 and this body; both are now settled, and the second was settled by proving my
 /// own stated reason for it wrong:
@@ -562,31 +565,72 @@ impl ValueInitialised for Window {
 ///    upstream reads are identity comparisons against `this` (`arena.hpp:719`, `:1134`, `:1159`, `:1264`,
 ///    `:1310`, `:1340`, `:1388`, `:1511`, `:1521`); the rest are `__fib_gate::owner` RAII declarations.
 ///
-/// Rather than return `None` quietly (which reads as "the mapping failed" and would let U2 pass a test that
-/// never exercised allocation), U1 makes an accidental call fail loudly in a debug build. The `debug_assert`
-/// is the stub's only behaviour; in release it returns `None`, which every call site in the header already
-/// handles as an allocation failure (`:146`, `:643`).
+/// # Alignment guarantee, and why it is asserted rather than assumed
 ///
-/// # Safety contract for the body (U2), stated now so it cannot be missed later
+/// `region::map` is anonymous `mmap` with no address hint, so the kernel returns page-aligned memory and
+/// nothing more. `T{}` is written through a `*mut T`, which is only sound if the mapping satisfies
+/// `align_of::<T>()`. Every type the header instantiates this on - `__fib_window` (`:144`) and `__fib_direct`
+/// (`:642`) - has alignment 8 or less and no `alignas`, so the guarantee holds, but it holds by inspection of
+/// two call sites and can silently break when a third appears. Hence a compile-time assertion. It is a
+/// `const { ... }` block rather than a module-level `const _: ()` because the assertion is about the
+/// generic parameter: verified by experiment that this form fires per instantiation, since a deliberately
+/// over-aligned type produces `error[E0080]: evaluation panicked` at codegen. That distinction matters -
+/// `cargo check` alone does not monomorphise a never-called generic, so a weaker form would sit unnoticed
+/// until a release build. The bound is the smallest true one for what `region::map` guarantees: one system
+/// page, and `PAGE_SIZE` is 4096 here (`config.rs:19`). It is a bound on the *type's* alignment, not on the
+/// 2 MiB `SHEET_ALIGN` that windows are carved along - that is a property of the VA reservation, and metadata
+/// mappings deliberately sit outside it.
+///
+/// The protection argument, measured on both sides. The header asks for `micron::prot_read | micron::prot_write`
+/// at `arena.hpp:93`. micron defines those as `0x1` and `0x2` (`memory/mmap_bits.hpp:13-14` of the micron
+/// checkout cited in the module docs above, commit `e9d603da`), which is the same value the kernel gives
+/// `PROT_READ`/`PROT_WRITE` - confirmed independently by compiling and running a program that prints them
+/// (`PROT_READ=1 PROT_WRITE=2 OR=3`). `region::map` passes its `prot` argument through to `mmap` unchanged
+/// (`region.rs:187`-`:201`), so `libc::PROT_READ | libc::PROT_WRITE` is the same bit pattern reaching the
+/// syscall. Note this is a value match, not a shared definition: libc and micron each declare their own
+/// constant, and both agree with the uapi.
+///
+/// # Safety contract
 ///
 /// The returned pointer, when non-null, addresses a live mapping of exactly `size_of::<T>()` bytes, RW,
-/// *outside* the VA reservation, owned exclusively by the caller, and releasable only via `__fib_unmap` with
-/// that same size. It must never be passed to `va::release`.
-#[allow(dead_code, reason = "U1 stub: no arena body calls it until U2 implements the mapping")]
+/// *outside* the VA reservation, owned exclusively by the caller, and releasable only via `region::unmap`
+/// with that same size. It must never be passed to `va::release`.
+///
+/// Still `dead_code` for a non-test build: the body exists and is exercised by `arena_test`, but the first
+/// production caller is `prepare_window` (`arena.hpp:144`), which is later in this sub-unit. The attribute is
+/// scoped to this function and carries that reason rather than sitting on the module, so it cannot hide a
+/// genuinely orphaned item elsewhere.
+#[cfg_attr(not(test), allow(dead_code, reason = "no production caller until prepare_window lands"))]
 pub(crate) fn metadata<T: ValueInitialised>() -> Option<NonNull<T>> {
-    // TODO(phase4-u2-metadata): implement `arena.hpp:91`-`:95`. Both prerequisites are gone - `region::map`
-    // and `region::unmap` are `pub(crate)` as of master `4ee4345` - so this body is now this lane's work:
-    //   let p = crate::region::map(size_of::<T>(), PROT_READ | PROT_WRITE);   // fib_region.hpp
-    //   if p.is_null() { return None; }
-    //   // SAFETY: fresh RW mapping, `T: ValueInitialised` gives the `T{}` state, no other owner exists.
-    //   Some(unsafe { core::ptr::write(p.cast::<T>(), T::value_initialised());
-    //                  NonNull::new_unchecked(p.cast::<T>()) })
-    // No `va::carve`, and no `mem::zeroed()`; see the two notes above.
-    debug_assert!(
-        false,
-        "arena::metadata is a U1 declaration; the body needs `region::map` made visible"
-    );
-    None
+    // Not a module-level assert: it has to see `T`. See the alignment note above for why this form is a real
+    // check and when it fires.
+    const {
+        assert!(
+            align_of::<T>() <= 4096,
+            "metadata<T> relies on mmap page alignment; T is over-aligned"
+        );
+    }
+    let p = crate::region::map(size_of::<T>(), libc::PROT_READ | libc::PROT_WRITE);
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: `p` is a fresh, writable, page-aligned mapping of `size_of::<T>()` bytes from the `is_null`
+    // check above, and the const assert proves `align_of::<T>()` fits that alignment, so the cast is to a
+    // suitably aligned region of sufficient size. `T::value_initialised()` produces the `T{}` state the
+    // header writes with placement-new, so no other `T` invariant is required. No other owner exists: the
+    // mapping is not reachable from anywhere else until the `Some` below hands it out.
+    //
+    // `ptr::write` rather than a reference cast, because the mapping is not yet initialised when this runs:
+    // binding a `&mut T` to it would be UB on its own, independent of what is written. It is also the right
+    // semantics for the header's placement-new `T{}`, and `mem::zeroed()` would be both unsound for padded
+    // types and wrong for a type whose value-initialised state is not all-zeroes.
+    //
+    // No leak path is introduced here: `NonNull::new_unchecked` on a verified-non-null pointer is the only
+    // way this function can return, and every caller in the header stores the result in a field it unmaps.
+    unsafe {
+        core::ptr::write(p.cast::<T>(), T::value_initialised());
+        Some(NonNull::new_unchecked(p.cast::<T>()))
+    }
 }
 
 // --------------------------------------------------------------------------------------- arena.hpp:26-87
@@ -771,9 +815,11 @@ pub struct ArenaState {
     ///   hint-class loop (`:942`-`:949`), at `:950`, and read as an early-return at `:939`.
     /// - `populate_write`: latches off permanently at `:178` when the `micron::madvise` call at `:172` returns
     ///   anything except out-of-memory (`:175`-`:179`), i.e. the kernel has no such operation, and it never
-    ///   comes back. The advisory is `micron::madv_populate_write` (`mmap_bits.hpp:99`, value 23, what the
-    ///   Linux uapi calls `MADV_POPULATE_WRITE`) - named as micron names it, because this header reaches
-    ///   madvise only through micron and never uses the libc macro. Gated by `:171` on length >= 4 system
+    ///   comes back. The advisory is `micron::madv_populate_write` (`memory/mmap_bits.hpp:99` of the micron
+    ///   checkout, value 23, the same number the Linux uapi gives `MADV_POPULATE_WRITE` - verified twice, once
+    ///   by reading that header and once by compiling and running a program that prints the libc macro). Named
+    ///   as micron names it, because this header reaches madvise only through micron and never uses the libc
+    ///   macro. Gated by `:171` on length >= 4 system
     ///   pages and a page-aligned offset. Inverting it costs either the bulk-populate fast path (wrongly
     ///   false) or a failing syscall per window forever (wrongly true on a kernel that lacks it).
     /// - `temporal_used`: the gate for the `last_temporal` clear loop at `:903`.

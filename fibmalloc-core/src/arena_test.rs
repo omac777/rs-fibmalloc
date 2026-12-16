@@ -394,17 +394,125 @@ fn profile_gates_this_unit_depends_on() {
     assert_eq!(size_of::<u32>(), 4, "the C++ `unsigned` fields above");
 }
 
-#[test]
-fn metadata_is_declared_not_implemented() {
-    // The stub must not look like a successful allocation. Its behaviour differs by profile: in a debug build
-    // the `debug_assert` fires, in release it returns `None`. Testing only one arm would make the test fail on
-    // the other, and `cargo test` here runs under both mittest's debug and release check paths.
-    let r = std::panic::catch_unwind(metadata::<Window>);
-    if cfg!(debug_assertions) {
-        assert!(r.is_err(), "a debug build must fail loudly rather than report a mapping failure");
-    } else {
-        // Release: the stub cannot allocate, so the honest answer is None, which is what every call site in the
-        // header already treats as an allocation failure (`:146`, `:643`).
-        assert!(r.unwrap().is_none(), "a release build must not claim a mapping it never made");
+/// A type whose `T{}` state is provably not a zero fill, so that the write in [`metadata`] can be observed.
+///
+/// The alternative is asserting on `Window`, and that assertion cannot fail: `Window::new()` writes zero to
+/// every field, and a fresh anonymous mapping already reads as zeroes, so a body that mapped but never wrote
+/// would pass. The value-initialisation half of the contract therefore has to be checked on a type where the
+/// two states differ. `window_value_init_is_indistinguishable_from_zeroes` below pins that fact about `Window`
+/// instead of leaving it as an unexplained reason for this struct to exist.
+#[derive(Debug, PartialEq, Eq)]
+struct Probe {
+    tag: u64,
+    tail: u32,
+}
+
+impl ValueInitialised for Probe {
+    fn value_initialised() -> Self {
+        Self { tag: 0x5A5A_5A5A_5A5A_5A5A, tail: 7 }
     }
+}
+
+#[test]
+fn metadata_maps_and_value_initialises() {
+    // Replaces the U1 stub test, which asserted the function panicked. The body now makes three claims worth
+    // attacking, each by a check that can fail: the mapping is written rather than merely allocated, it is
+    // read-write rather than read-only, and it is page-aligned. The first two are vacuous against `Window`,
+    // hence `Probe`.
+
+    // The mapping is written. A body that only mapped would leave the fresh zeroed pages here and fail.
+    let q = metadata::<Probe>().expect("a private RW mapping of one Probe should succeed");
+    // SAFETY: `q` addresses a live mapping of `size_of::<Probe>()` bytes that this test now owns exclusively;
+    // it is unmapped at the end of this function and nothing else can reach it.
+    assert_eq!(
+        unsafe { core::ptr::read(q.as_ptr()) },
+        Probe::value_initialised(),
+        "metadata must write the value-initialised state into the mapping"
+    );
+    // Page alignment is all an unhinted mmap promises, and it is the property the `const` assert in `metadata`
+    // relies on being sufficient for a caller's cast to `*mut T`.
+    assert_eq!(q.as_ptr() as usize % 4096, 0, "metadata must return an mmap-page-aligned pointer");
+
+    // The precondition that keeps the assertion above a real check rather than a tautology: if Probe's
+    // value-initialised state equalled a zero fill, the test would pass against a body that never wrote.
+    assert_ne!(
+        Probe::value_initialised(),
+        Probe { tag: 0, tail: 0 },
+        "precondition: Probe must not be all-zero, or the value-init check says nothing"
+    );
+
+    // Then the real instantiation, at the size the allocator actually sees. `Window` is 149552 bytes, which
+    // rounds to 37 pages, so this also exercises a mapping far larger than a page rather than only a small
+    // one that a `size_of` mix-up could hide behind.
+    let w = metadata::<Window>().expect("a private RW mapping of one Window should succeed");
+    let p: *mut Window = w.as_ptr();
+    assert_eq!(p as usize % 4096, 0);
+    // Protection, tested rather than read off the argument list: a mapping that came back read-only SIGSEGVs
+    // here instead of passing a check that only ever loaded from it. `retained` is the last declared field
+    // (offset 149545, size 1, in a 149552-byte footprint), so this byte is inside the object, and the
+    // mapping is rounded up to a page so it is inside that too. Nothing else can observe the write, and it is
+    // undone below: this mapping is not reachable from any arena.
+    // SAFETY: `p` owns `size_of::<Window>()` bytes of fresh RW mapping, exclusively, unmapped at the end.
+    unsafe {
+        let tail = p.cast::<u8>().add(size_of::<Window>() - 1);
+        core::ptr::write(tail, 0xAB);
+        assert_eq!(
+            core::ptr::read(tail),
+            0xAB,
+            "metadata must map PROT_READ | PROT_WRITE, not read-only"
+        );
+        core::ptr::write(tail, 0);
+    }
+
+    // A second call gets its own mapping, which is what distinguishes `__fib_map` from carving out of shared
+    // capacity. Addresses only; both are unmapped below.
+    let w2 = metadata::<Window>().expect("second metadata mapping");
+    assert_ne!(p, w2.as_ptr(), "each metadata call owns a separate mapping");
+
+    // SAFETY: each pointer came from metadata paired with the size metadata mapped, so each munmap is exact.
+    // Omitting these leaks a 4 KiB and two ~146 KiB mappings on every run of this test.
+    unsafe {
+        libc::munmap(q.as_ptr().cast(), size_of::<Probe>());
+        libc::munmap(p.cast(), size_of::<Window>());
+        libc::munmap(w2.as_ptr().cast(), size_of::<Window>());
+    }
+}
+
+/// Records *why* the value-init check above runs against `Probe` rather than `Window`: a value-initialised
+/// `Window` is indistinguishable from untouched fresh pages by any sound comparison.
+///
+/// This test used to be a raw byte scan of the whole struct, which was both unsound and flaky. Measured here:
+/// `size_of::<Window>()` is 149552 while the last declared field `retained` (a `bool`) sits at offset 149545
+/// and ends at 149546, so the footprint contains 6 bytes that belong to no field. Padding on a stack local
+/// holds whatever a previous call left there; the scan passed on one run and failed on the next. Reading
+/// uninit padding is UB regardless of the outcome, and comparing it is the wrong instrument because those
+/// bytes carry no value. So this checks fields, which is the claim the Probe indirection actually rests on.
+#[test]
+fn window_value_init_is_indistinguishable_from_zeroes() {
+    let w = Window::new();
+    assert_eq!(
+        (
+            w.region.base as usize,
+            w.region.bytes,
+            w.region.reservation,
+            w.runs_in_use,
+            w.pages_in_use,
+            w.touched,
+            w.layout,
+            w.live_objects.load(core::sync::atomic::Ordering::Relaxed),
+            usize::from(w.trim) + usize::from(w.retained)
+        ),
+        (0, 0, 0, 0, 0, 0, 0, 0, 0),
+        "every scalar field of Window::new() is zero, which is what a fresh anonymous mapping already reads as"
+    );
+    assert!(!w.region.direct && !w.region.outside);
+    assert!(w.region.owner.is_none() && w.next.is_none() && w.prev.is_none());
+    assert!(w.next_rank.iter().all(Option::is_none) && w.prev_rank.iter().all(Option::is_none));
+    assert!(
+        w.runs
+            .iter()
+            .all(|r| r.live.iter().all(|l| l.load(core::sync::atomic::Ordering::Relaxed) == 0))
+    );
+    // If any of these ever become non-zero, the value-init assertion can move onto Window itself and
+    // `Probe` can be deleted; that is the reason this test exists rather than being a restatement of `new()`.
 }
