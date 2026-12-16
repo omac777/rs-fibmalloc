@@ -274,7 +274,8 @@ by copying the padding habit of the queue next door. The second is checkable rat
 `grep` for `alignas` over `src/` returns only `arena.hpp:61`, `mpsc_free.hpp:53/:58/:60/:61`,
 `inspect.hpp:16/:22` and `tapi.hpp:37`, and `fib_runs.hpp:187-190` is not among them. Both were caught by
 printing a number and going back to the header, not by reading harder. Numbers below come from
-`probes-sam/layout-claims-sam.cpp` (C++23, `-O2 -Wall`, exit 0, 55 expectations met), which is a
+`probes-sam/layout-claims-sam.cpp` (C++23, `-O2 -Wall`, exit 0, 55 expectations met, verified by counting
+`expect("` call sites and by the run itself), which is a
 member-for-member transcription: **it proves what the transcription implies, not what upstream compiles
 to**, since the micron headers are not vendored. Read the probe's header comment for which struct came
 from where before quoting any figure.
@@ -362,15 +363,61 @@ this right: `arena-wip-sam.rs:187-191` works through exactly the trap, naming th
 "a 4x layout error that would pass a size test written against the wrong assumption", and
 `arena-wip-sam.rs:776-777` asserts both the packed 4,096 and the alignment-64 wrapper.
 
-`__arena` cannot be given a single honest figure. `arena.hpp:37` declares
-`chunk last_temporal[__fib_classes + __fib_rank_count + 1]{}`, i.e. 143 `micron::__chunk<byte>` values,
-and that type's definition is in the micron tree this checkout does not have. From the vendored source
-only its *uses* are visible: `mem.ptr` and `mem.len` (`book.hpp:55-59`, `arena.hpp:840-843`) and
-aggregate initialisation with exactly those two arguments (`book.hpp:98`, `:363`), plus `zero()` and
-`invalid()` methods (`book.hpp:153`). So `{ ptr, len }` is a lower bound of 16 bytes per chunk and
-`last_temporal` is at least 2,288, making `sizeof(__arena)` at least 42,992. That is a bound, not a
-measurement, and the probe omits the member rather than approximating it. Anyone who needs the real
-number has to vendor micron first.
+`__arena` cannot be given a single honest figure, and the reason is now narrower than it used to be.
+`arena.hpp:37` declares `chunk last_temporal[__fib_classes + __fib_rank_count + 1]{}`, i.e. 143
+`micron::__chunk<byte>` values, and this probe is built against the vendored tree, which does not contain
+micron. From the vendored source alone only its *uses* are visible: `mem.ptr` and `mem.len`
+(`book.hpp:55-59`, `arena.hpp:840-843`), aggregate initialisation with exactly those two arguments
+(`book.hpp:98`, `:363`), plus `zero()` and `invalid()` methods (`book.hpp:153`) - which bounds
+`{ ptr, len }` at 16, `last_temporal` at 2,288, and `sizeof(__arena)` at 42,992.
+
+That bound turned out to be exact, and an earlier revision of this paragraph and of the probe asserted that
+micron existed nowhere on the host. That was false: `~/.jcode/scratch/fib-src-sam/micron-sam` declares
+`template<typename T = byte> struct alignas(16) __chunk { T *ptr; usize len; }` at `kmemory.hpp:22`, and
+`probes-sam/chunk-layout-sam.cpp` measures it with six `static_assert`s at `:38-49` -
+sizeof 16, alignof 16, `offsetof(ptr)` 0, `offsetof(len)` 8, `sizeof(chunk[143])` 2,288, and
+`alignof(chunk[143])` 16 - passing for both `x86_64-linux-gnu` and `aarch64-linux-gnu`.
+
+The checkout that measurement reads lives in scratch, which is disposable, so its provenance is recorded here
+rather than left implicit. Its HEAD is `e9d603dae6c27f52ae223e9c85fdaf2657fd4b0f`, and
+`README.md:66` (upstream) names exactly that commit: "The installer uses micron 1.10.2 ... from a
+sibling `../micron` repository when it contains that commit. Otherwise it fetches the commit over HTTPS." The
+clone's remote is the same `rfgplk` organisation as fibmalloc's own, and its `src/version.hpp:14` sets
+`MICRON_ABI = 9`, which is the value `version.hpp:47` (upstream) asserts at compile time. So it
+is the officially pinned dependency, and recovering it after a scratch wipe is supported rather than a
+reconstruction:
+
+```sh
+git clone https://github.com/rfgplk/micron.cpp.git "$JCODE_SCRATCH_DIR/micron-pin-sam"
+git -C "$JCODE_SCRATCH_DIR/micron-pin-sam" checkout e9d603dae6c27f52ae223e9c85fdaf2657fd4b0f
+clang++ -target x86_64-linux-gnu  -std=c++23 -fsyntax-only \
+  -I "$JCODE_SCRATCH_DIR/micron-pin-sam/src" probes-sam/chunk-layout-sam.cpp
+```
+
+The bound is therefore a *measurement on LP64*, and it is still not a board result:
+micron will not compile for riscv64 at all, because `bits/__arch.hpp` has no RISC-V arm and falls through to
+`#error "Unsupported architecture"` at `:65` (reproduced, not assumed). So `Chunk` carries
+`#[repr(C, align(16))]`, and the reason for the `align(16)` is worth stating carefully because the lane's
+report got the conclusion right with a wrong mechanism. It said a bare `repr(C)` "would pack the 143-entry
+array where C++ reserves padding". Measured, that is false: `size_of::<Chunk>()` is 16 both ways and
+`size_of::<[Chunk; 143]>()` is 2,288 both ways, because 16 is already an exact multiple of 8 so there is
+nothing to compress. What actually differs is `align_of` (8 against 16), and it only shows up because something
+precedes the array. Upstream has `__fib_region spare` at `arena.hpp:36` immediately before
+`chunk last_temporal[...]` at `:37`, and that pairing is what makes the align load-bearing - transcribed in
+`probes-sam/chunk-pad-sam.cpp`, whose real `__fib_region` (`fib_region.hpp:16-21`: two pointers, two `usize`,
+three `bool`, so size 40 / align 8) sits ahead of a 143-element array:
+
+```
+chunk8  size=16 align=8  | offset(last)=40  whole=2336
+chunk16 size=16 align=16 | offset(last)=48  whole=2352
+```
+
+So the honest magnitude is **8 bytes of offset**, not zero and not 2,288: with `alignas(16)` the array starts at
+48 and everything after `last_temporal` shifts with it. `#[repr(C, align(16))]` is therefore the faithful
+transcription and the conclusion holds on a correct reason. The test asserts
+`align_of::<Chunk>() == 16` directly rather than deriving it from a size. The probe still omits the member
+rather than including a micron header, because adding one would make it unbuildable on exactly the target the
+port runs on.
 
 How to reproduce both halves, since the numbers above are only as good as the transcription they came
 from:

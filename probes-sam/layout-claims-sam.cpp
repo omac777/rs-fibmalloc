@@ -239,13 +239,17 @@ struct gate_t {
 
 // micron::__chunk<byte>, arena.hpp:25.
 //
-// NOT VERIFIED, and deliberately not used in any expected value. The definition lives in a micron
-// header this checkout does not have. What IS observable from the vendored source is how the type
-// is used: `mem.ptr` and `mem.len` (`book.hpp:98`), an aggregate initialisation with exactly two
-// arguments, `micron::__chunk<byte>{ mem.ptr, mem.len - offset }` (`book.hpp:98`, `:363`), and two
-// member functions, `_p.zero()` and `_p.invalid()`. So it has at least a pointer-shaped `ptr` and an
-// integral `len`, in that order. It may also carry padding or further members. Nothing about its
-// size can be measured here, so `arena_s` below omits `last_temporal` rather than guessing at it.
+// NOT used in any expected value, and NOT measured by this probe, though the reason for that changed:
+// this originally asserted that the definition lives in a micron header unavailable anywhere on the
+// host, which was false - see the corrected block near the end of main() and probes-sam/chunk-layout-sam.cpp,
+// which measures sizeof 16 / alignof 16 on LP64 from micron at e9d603da. What IS observable from the
+// vendored source alone is how the type is used: `mem.ptr` and `mem.len` (`book.hpp:98`), an aggregate
+// initialisation with exactly two arguments, `micron::__chunk<byte>{ mem.ptr, mem.len - offset }`
+// (`book.hpp:98`, `:363`), and two member functions, `_p.zero()` and `_p.invalid()`. So it has at least a
+// pointer-shaped `ptr` and an integral `len`, in that order. `arena_s` below still omits `last_temporal`
+// rather than including it, because this probe compiles against the vendored tree only and micron does
+// not build for riscv64 (`bits/__arch.hpp:65`), so an include here would make the probe unbuildable on
+// the very target the port runs on.
 struct chunk_t {
     byte *ptr{};
     usize len{};
@@ -528,18 +532,34 @@ int main() {
     expect("REDZONE + on-free trio", sizeof(arena_s<true, true>), a00);
     std::printf("  (arena_s = %zu in every combination; alignof = %zu)\n", a00, alignof(arena_s<false, false>));
 
-    std::printf("\n== micron::__chunk<byte>: NOT DETERMINABLE HERE ==\n");
-    std::printf("  There is no micron/ directory in the vendored tree and none on this host, so\n");
-    std::printf("  sizeof(micron::__chunk<byte>) cannot be measured, only bounded. Observable from\n");
-    std::printf("  the source: exactly two data members are named, `ptr` and `len`, in that order,\n");
-    std::printf("  and the type is aggregate-initialised with two arguments (book.hpp:98, :363).\n");
-    std::printf("  That makes 16 a LOWER BOUND for a {byte*, usize} transcription, not a measurement.\n");
-    std::printf("  Consequence for the arena lane: arena.hpp:37 needs 143 chunks, so last_temporal\n");
-    std::printf("  is at least 2288 bytes and sizeof(__arena) is at least %zu. The probe refuses to\n",
+    std::printf("\n== micron::__chunk<byte>: MEASURED ON LP64, NOT ON THIS BOARD ==\n");
+    std::printf("  CORRECTED. The original claim here was that there is no micron/ directory in the\n");
+    std::printf("  vendored tree AND none on this host, so the type could only be bounded. The first\n");
+    std::printf("  half was right and is unchanged; the second half was false. This host has micron at\n");
+    std::printf("  ~/.jcode/scratch/fib-src-sam/micron-sam (e9d603da), where kmemory.hpp:22 declares\n");
+    std::printf("  `template<typename T = byte> struct alignas(16) __chunk { T *ptr; usize len; }`.\n");
+    std::printf("  probes-sam/chunk-layout-sam.cpp measures it: sizeof 16, alignof 16, offsetof ptr 0,\n");
+    std::printf("  offsetof len 8, 143-entry array 2288, all six static_asserts passing for both\n");
+    std::printf("  x86_64-linux-gnu and aarch64-linux-gnu. So 16 is an EXACT MEASUREMENT on LP64, not\n");
+    std::printf("  the LOWER BOUND a {byte*, usize} transcription could justify on its own.\n");
+    std::printf("  The caveat that keeps this from being a board result: micron will not compile for\n");
+    std::printf("  riscv64 at all. bits/__arch.hpp has no RISC-V arm (wasm64 :24, wasm32 :26, x86_64\n");
+    std::printf("  :35, aarch64 :42, arm :50, i386 :57, then #error \"Unsupported architecture\" at :65),\n");
+    std::printf("  and that failure was reproduced rather than assumed. The figure is LP64-proven and\n");
+    std::printf("  RISC-V-ASSUMED. Consequence for the Rust port, and the reason this matters: Chunk\n");
+    std::printf("  needs `#[repr(C, align(16))]`. Bare `repr(C)` coincidentally gets size 16 but align\n");
+    std::printf("  8, which would pack the array where C++ reserves padding. Observable from vendored\n");
+    std::printf("  source alone, for a reader without micron: two members named `ptr` and `len`, in\n");
+    std::printf("  that order, aggregate-initialised with two arguments (book.hpp:98, :363).\n");
+    std::printf("  Consequence for the arena lane, as originally computed from the bound: arena.hpp:37\n");
+    std::printf("  needs 143 chunks, so last_temporal is at least 2288 bytes and sizeof(__arena) is at\n");
+    std::printf("  least %zu. That arithmetic was right and the bound turned out to be exact, but the\n",
                 a00 + 143 * 16);
-    std::printf("  print a single figure for it, because the day micron is vendored that number\n");
-    std::printf("  would look authoritative and be wrong. chunk_t above is NOT used in any expected\n");
-    std::printf("  value, and last_temporal is omitted from arena_s rather than approximated.\n");
+    std::printf("  reason for publishing it as a bound stands on its own: a figure lifted from a tree\n");
+    std::printf("  the reader cannot see is unfalsifiable. chunk_t above is still NOT used in any\n");
+    std::printf("  expected value, and last_temporal is still omitted from arena_s rather than folded\n");
+    std::printf("  in, because this probe is built against the vendored tree only and adding a micron\n");
+    std::printf("  include would make it unbuildable exactly where the board is unsupported.\n");
 
     std::printf("\n%s\n", failures == 0 ? "probe: all layout expectations hold" : "probe: MISMATCH - update the doc");
     return failures != 0;

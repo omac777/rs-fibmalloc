@@ -23,5 +23,11 @@ probes-sam/arena-test-wip-sam.rs 380
 
 # measurement programs whose output is quoted as evidence. Their assertions are the subject of the prose,
 # so renumbering them silently invalidates the write-up.
-probes-sam/layout-claims-sam.cpp 546
+# layout-claims-sam.cpp 546 -> 566 on 2026-12-16: the micron::__chunk block at :531-558 was corrected after
+# the arena lane found that its claim "no micron ... on this host" was false. The edit added 20 lines of
+# printf/comment text and touched no expect() call, so the 55 expectations the config doc reports still hold;
+# verified by counting expect(" occurrences before and after (55 in both) and re-running the probe (exit 0,
+# "probe: all layout expectations hold"). docs-sam/fibmalloc-arena-config-sam.md cites this file by path only,
+# never by line range, which is why a content change here is safe to pin-forward.
+probes-sam/layout-claims-sam.cpp 566
 probes-sam/hot-slot-sam.rs 262

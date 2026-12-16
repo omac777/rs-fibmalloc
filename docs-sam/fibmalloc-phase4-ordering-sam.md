@@ -485,3 +485,28 @@ Two hazards came out of actually running it this way, both worth repeating.
     `$JCODE_SCRATCH_DIR`, so that citation is absent by construction and always will be. The fix was to recount
     rather than re-read my own prose: a diff of two sorted logs is a check, and a number reconstructed from
     memory of what I meant to measure is not.
+
+16. **I verified a worker's headline and then copied its reasoning unverified, and the reasoning was false.**
+    The arena lane reported that `micron` *does* exist on this host, contradicting
+    `probes-sam/layout-claims-sam.cpp:532`, and that `__chunk<byte>` is therefore measured rather than bounded.
+    I checked that claim properly before touching anything: found the tree at
+    `~/.jcode/scratch/fib-src-sam/micron-sam`, confirmed `e9d603da`, read `kmemory.hpp:22` and saw
+    `alignas(16) __chunk { T *ptr; usize len; }` myself, and ran the lane's probe on three targets, reproducing
+    PASS, PASS, and the riscv64 `#error` exactly. Then I wrote the corrected paragraph into
+    `docs-sam/fibmalloc-arena-config-sam.md` and included the lane's *reason* for requiring `align(16)`: that a
+    bare `repr(C)` "would pack the 143-entry array where C++ reserves padding". Nothing about that had been
+    checked, and it is wrong. Compiling both shapes gives `size_of::<Chunk>()` = 16 either way and
+    `size_of::<[Chunk; 143]>()` = 2,288 either way; 16 is already a multiple of 8 so there is nothing to
+    compress. The real consequence of `alignas(16)` is on offsets, and it exists only because a member precedes
+    the array. My first substitute for the lane's claim was itself an approximation — a struct holding one
+    8-byte field, giving `offset_of!(arr)` 8 versus 16 — so I transcribed the actual upstream pair into
+    `probes-sam/chunk-pad-sam.cpp`: `__fib_region` (`fib_region.hpp:16-21`, two pointers, two `usize`, three
+    `bool`, size 40 / align 8) followed by `chunk last_temporal[143]`. That measures `offset(last)` 40 versus
+    48 and whole-object 2,336 versus 2,352, so the honest magnitude is 8 bytes of offset. The lane's conclusion
+    is still correct and `#[repr(C, align(16))]` is still the faithful transcription, because upstream declares
+    `__fib_region spare` at `arena.hpp:36` immediately before `last_temporal` at `:37`.
+
+    The pattern to watch is not "workers make mistakes"; it is that a verified conclusion and its adjacent
+    justification arrive in the same sentence, and the verification I performed applies only to the first part.
+    Lesson 11 was the same failure. Splitting a report into claims that need tooling and claims that need
+    reasoning is not optional, because the reasoning half reads like it came free with the evidence.
