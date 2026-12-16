@@ -646,3 +646,21 @@ Two hazards came out of actually running it this way, both worth repeating.
     exit, not a success. Cat's separate report belongs here too - a SIGKILL returns 128+9, which the old arm
     mapped to "citation violation", sending a reader to find findings that did not exist. Unknown is its own
     state and must be printed as one.
+
+23. **Never edit a shell script while it is running.** One pipeline aborted at
+    `./scripts/run-gates-sam.sh: line 276: syntax error near unexpected token '('`. There was no syntax error:
+    `bash -n` passes on that file, unchanged. Bash reads a script lazily, as a stream, so it keeps a byte offset
+    into the file rather than holding the whole program. Editing the file mid-run moves the bytes under that
+    offset, and the interpreter resumes in the middle of a token. My edit added four lines to a comment above
+    the drift stage; by the time bash reached that offset, the text it read had shifted and the `(` landed
+    somewhere it did not belong.
+
+    Two consequences worth separating. The failure is not deterministic, so it will not reproduce for whoever
+    reports it - a lane that hits this wastes time on a phantom defect, and `bash -n` afterwards says the file
+    is fine. And the same applies to any stage whose exit code I quote: a run that overlapped an edit to its own
+    script is not a result, even when it prints a green line, because what executed is neither the old file nor
+    the new one. I discarded that run rather than reporting its rc.
+
+    Prevention, since the cause is invisible: copy the runner to a scratch path and execute the copy, so edits
+    to the working tree cannot reach a live interpreter. `bash <(cat script)` does not help - the process
+    substitution is still a file descriptor into the same bytes.
