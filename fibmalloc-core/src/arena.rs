@@ -1977,6 +1977,286 @@ impl ArenaState {
         true
     }
 
+    /// Return one run's whole grant to the buddy tree, `release_run` (`:401`-`:431`).
+    ///
+    /// The only path by which a page stops belonging to a run, so it is what every reclaim arm leans
+    /// on: `reclaim_subtree` (`:266`), `reclaim_for` (`:289`), the parked-victim walk (`:308`),
+    /// `vacate_slot` (`:475`), `take_slot`'s neighbour path (`:712`), the destructor walk (`:870`) and
+    /// `freeze` (`:1281`).
+    ///
+    /// # Why the window is an argument, not read from `r.window`
+    ///
+    /// Upstream writes `auto &w = *r.window;` (`:403`). This port takes `&mut Window` from the caller,
+    /// for two independent reasons:
+    ///
+    /// - [`Run::window`] is `Option<NonNull<Window>>` (`runs.rs:294`) and **nothing in this tree ever
+    ///   assigns it**: every construction site leaves it `None` (`runs.rs:348`). Reading it here would
+    ///   either unwrap-panic or silently skip the whole body, in code that looks correct.
+    /// - [`Run::set`] made the same choice a phase earlier and documented it (`runs.rs:399`-`:414`):
+    ///   passing the window "makes the write explicit and lets the borrow checker confirm the window
+    ///   is live". `release_run` needs that more than `set` does, because it writes `w.start[..]`,
+    ///   `w.tree`, `w.pages_in_use` and `w.runs_in_use`, and can then hand `w` to
+    ///   [`Self::discard_window`], which can unmap the pages `r` lives on.
+    ///
+    /// Every upstream caller already has the window in scope (`reclaim_subtree` and `reclaim_for` take
+    /// it as a parameter; `vacate_slot` and `freeze` reached `r` through it), so this costs nothing at
+    /// the call sites and retires a field that is otherwise dead weight.
+    ///
+    /// # Ordering, which is load-bearing in three places
+    ///
+    /// 1. **Hints before any teardown** (`:406`-`:414`). The comment at `:417` - "release_run clears
+    ///    the page hints as it reclaims each run" - is what lets `evict` (`:1236`) omit its own hint
+    ///    walk. Moving this loop after the `discard_window` call at the end would read the hints of a
+    ///    window whose pages have gone back to the reservation.
+    /// 2. **`w.start[..]` before `tree.release`** (`:419`-`:420`). `start` is the publish channel: a
+    ///    foreign thread does an acquire load on it (`:670`) to find the run for a page, and must never
+    ///    see an index whose node has already rejoined the free lists. Release ordering kept.
+    /// 3. **mask read before, mask read after** (`:421`-`:424`). `sync_ranks` diffing the two is
+    ///    precisely how a rank appears or vanishes from `ranks[]`. Same before/after pair as
+    ///    `prepare_window` at `:195` (landed at `arena.rs:1462`).
+    ///
+    /// # Deviations, 1-3 forced by Rust, 4 forced by a stronger invariant
+    ///
+    /// 1. `Some(r_id) == ` replaces `== &r` (`:413`, `:416`, `:417`), where `r_id` is the identity handle
+    ///    described under the signature: compared only, never dereferenced.
+    /// 2. `micron::atom::store(&w.start[i], u16{0}, release)` becomes
+    ///    `w.start[i].store(0, Ordering::Release)`; `start` is already `[AtomicU16; FIB_UNITS]`
+    ///    (`runs.rs:483`).
+    /// 3. `r.node = 0` (`:429`) happens *before* the discard call rather than after it, so no borrow of
+    ///    `r` is live across a step that can unmap its backing. Upstream can interleave freely; we
+    ///    cannot, and the observable order is unchanged because nothing reads `r` after `:429`.
+    /// 4. **The inventory argument is keyed on `tracked`, not on `frozen`.** Upstream calls
+    ///    `w.tree.release(r.node)` unconditionally (`:421`) and guards only the *accounting* on
+    ///    `!w.frozen` (`:422`-`:425`). Our [`crate::tree::FibTree::release`] takes
+    ///    `Option<&mut Inventory>` and `check_inv` (`tree.rs:216`) asserts `inv.is_some() == tracked`, so
+    ///    the argument has to agree with the tree's own state or the assert trips. [`crate::tree::FibTree::tracked`]
+    ///    is public (`tree.rs:141`), so this reads it directly instead of inferring it - `frozen` is used
+    ///    only where upstream uses it, for the sync, the credit and the discard test.
+    ///
+    ///    The two do coincide, and that is a proved property rather than a hope: `untrack_window` has
+    ///    exactly two callers upstream. `discard_window` invokes it `if ( !w.frozen )` (`:380`), and
+    ///    `freeze(byte *)` runs `evict(w); untrack_window(w);` (`:1272`-`:1273`) in its **window** branch
+    ///    *before* `r->frozen = true` (`:1275`); its other branch is `r->direct`, which has no window and
+    ///    therefore never reaches this function. So a window is tracked if and only if it is unfrozen, and
+    ///    the `debug_assert` below states that link so a future `freeze` port cannot break it silently.
+    ///
+    /// # Out-of-range indices are skipped, never folded
+    ///
+    /// Three of the steps below index by a value this function cannot trust: `r.node` (a `u16` the tree
+    /// wrote), `r.cls` and `r.tier` (both raw `u8`, `runs.rs:323`, `:325`). Each is debug-asserted and,
+    /// on failure in release, **that one step is skipped**. None of them is wrapped with `%`:
+    ///
+    /// - folding `r.node` would `tree.release` a *different* node than the one this run holds, which
+    ///   corrupts the buddy lists twice over (the wrong block is freed, the right one is leaked). A
+    ///   skipped release leaks one block and corrupts nothing.
+    /// - folding `r.cls` would clear another class's [`Self::vacant`] entry, which is exactly the
+    ///   cross-class aliasing [`Self::list_run`] refuses to perform. Skipping is not merely safer here,
+    ///   it is *correct*: `vacant` is only ever indexed by a real class, so a run whose `cls` is out of
+    ///   range cannot be in it, and there is nothing that needs clearing.
+    /// - folding `r.tier` would credit the wrong tier, so the sum of `tier_bytes` silently drifts. No
+    ///   option is good - skipping leaks the credit, folding misattributes it - and neither is chosen
+    ///   for correctness; both avoid the write past the end of a five-element array, which is what
+    ///   actually matters. `runs::tier`'s five arms (`runs.rs:194`) make the case unreachable.
+    ///
+    /// `units` is *not* clamped for the same reason it is not validated: `sizes[node.rank]` indexes a
+    /// table of `SIZES_LEN` = 16 (`topology.rs:65`) entries while `MAX_RANK_LIMIT` is 12 (`config.rs:60`),
+    /// and `topology.rs:475` already asserts every node's `rank <= MAX_RANK_LIMIT` when the table is
+    /// built. So `node.rank` cannot reach the last three slots, and the index is safe by construction
+    /// rather than by anything this function does.
+    ///
+    /// # `units` come from the *node's* rank, never from `r.rank`
+    ///
+    /// `:404`-`:405` reads `nodes[r.node].rank` and takes `sizes` of *that*. A run's own `rank` normally
+    /// agrees, but `park`/`take_parked` index `parked[]` by `r.rank` (`:540`, `:555`) while the tree keys
+    /// the block by its node; if the two ever diverge the tree must win, because releasing the wrong span
+    /// corrupts the buddy lists. So `r.rank` is deliberately not consulted here, and [`Self::park`]'s own
+    /// bound guard is not a substitute for that choice.
+    ///
+    /// # The signature takes a page, not a `&mut Run`
+    ///
+    /// Upstream writes `release_run(__fib_run &r, ...)` and reaches the window through `r.window`
+    /// (`:403`). Neither is possible here, for two *different* reasons, and both had to be settled before
+    /// this could be called at all:
+    ///
+    /// - **Aliasing.** `r` is `w.runs[page]`, so a `(&mut Window, &mut Run)` pair is two overlapping
+    ///   mutable borrows of one allocation: the caller could not write it, and a raw-pointer version would
+    ///   be a stacked-borrows violation on top of the tree writes this function performs.
+    /// - **`r.window` is never assigned** in this port (`runs.rs:294` is `Option<NonNull<Window>>`, left
+    ///   `None` at `runs.rs:348`). Reading it would unwrap-panic or silently skip the body, in code that
+    ///   looks correct.
+    ///
+    /// So the window is a parameter and the run is addressed by page within it. Every upstream call site
+    /// already has the page in hand - `:266`, `:289` and `:1246` all get `r` from `w.runs[page]` inside a
+    /// page loop - and the two that do not (`vacate_slot` `:475`, `quarantine_run` `:712`) can recover it
+    /// as `nodes[r.node].start`, which is the same value `:410` uses.
+    ///
+    /// # No pointer to the run is kept across a window access
+    ///
+    /// [`Self::unlink_run`] and `sync_ranks` both need to act while "the run" is still in scope, so
+    /// some handle has to survive them. A pointer that outlives a later `&mut` access through `w` cannot
+    /// survive it under Stacked Borrows: `sync_ranks(w, ..)` re-borrows the whole `Window`, invalidating any
+    /// child tag pointed into `w.runs`, and the write at `r.node = 0` would then be through a dead pointer.
+    /// The borrow checker does not see this because `w` and `self` are separate objects.
+    ///
+    /// So the only handle held across those calls is one that is **compared and never dereferenced** -
+    /// pointer identity against the values already stored in `hints`/`hot`/`vacant`, which needs no tag to be
+    /// live. Every actual read or write of the run takes a fresh borrow of `w.runs[page]` at its own point of
+    /// use, which is also why `node`, `cls` and `tier` are read into locals up front.
+    ///
+    /// `Run::window` staying unassigned is a real gap for the callers that reach a run without its page,
+    /// and it belongs to `reserve_run` (the function that hands a run out in the first place), not here.
+    /// Recorded as such rather than papered over by an extra parameter here.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "first production caller is the next unit's evict/reclaim arms")
+    )]
+    pub fn release_run(&mut self, w: &mut Window, page: usize, discard_idle: bool) {
+        if page >= FIB_UNITS {
+            debug_assert!(false, "release_run: page {page} is outside the {FIB_UNITS}-page window");
+            return;
+        }
+        // Identity handle for this run, used only for `==` against pointers already held elsewhere. It is
+        // never dereferenced, so it stays legal across the `&mut Window` accesses further down.
+        let r_id = NonNull::from(&mut w.runs[page]);
+        let node_id = w.runs[page].node;
+
+        // `:404`. `node_id == 0` is the "no run here" marker (`runs.rs:313`) and every upstream caller
+        // filters on it first (`:266`, `:289`, `:1246`); releasing node 0 would hand back the forest
+        // root's block, so it is refused rather than trusted.
+        let nodes = &crate::topology::TOPOLOGY.nodes[..];
+        debug_assert!(node_id != 0, "release_run: page {page} has no run (node 0)");
+        if node_id == 0 || usize::from(node_id) >= nodes.len() {
+            return;
+        }
+        let node = nodes[usize::from(node_id)];
+        let units = usize::from(crate::topology::TOPOLOGY.sizes[usize::from(node.rank)]);
+        let cls = usize::from(w.runs[page].cls);
+        let tier = usize::from(w.runs[page].tier);
+
+        // `:406`-`:415`, inside `if constexpr ( hot_enabled )`, which is *true* at this profile
+        // (asserted in the layout-guards `const _: ()` block below, alongside `TRIM_THRESHOLD`). Two arms,
+        // because a small slot can start on any page of the
+        // run while a whole grant is only ever looked up by its first page - `:407`-`:408` says so.
+        if HOT_ENABLED {
+            // `:409`: `reinterpret_cast<uintptr_t>(w.base) / __fib_unit + node.start`. `Window` has no
+            // `base`; the region carries it, read the same way at `arena.rs:1364` and `:1398`. Divided
+            // by `FIB_UNIT`, not `PAGE_SIZE`, because hint indices are unit indices (`:63`-`:66`).
+            let first = (w.region.base as usize) / FIB_UNIT + usize::from(node.start);
+            let pages = if cls != 0 { units } else { 1 };
+            let me = Some(r_id);
+            for i in 0..pages {
+                // `hint_index` masks to `HINT_COUNT - 1` (`:318`-`:323`), so this cannot leave the table.
+                let slot = hint_index(first + i) as usize;
+                if self.hints.peek(slot).run == me {
+                    *self.hints.slot(slot) = RunHint::EMPTY;
+                }
+            }
+        }
+
+        // `:416`: drop our hot slot. Whole-assignment is what `hot = {}` means; `HotSlot::default()` is
+        // the same zero value used at construction (`arena.rs:976`).
+        if self.hot.run == Some(r_id) {
+            self.hot = HotSlot::default();
+        }
+
+        // `:417`: the class's vacant-run pointer. `cls == 0` is upstream's falsy "unclassified" and is
+        // load-bearing: index 0 of `vacant` (`arena.rs:746`) is a real slot that must survive the
+        // release of an unclassified run. An out-of-range `cls` clears nothing, per the note above.
+        if cls != 0 && cls < FIB_CLASSES && self.vacant[cls] == Some(r_id) {
+            self.vacant[cls] = None;
+        }
+
+        // `:418`: leave the class list if we are on it. The return value is upstream's too and is
+        // ignored, because `unlink_run` reports only whether it detached anything. Fresh borrow of the
+        // element, and `self`/`w` are separate objects, so the two mutable borrows do not overlap.
+        if w.runs[page].listed {
+            self.unlink_run(&mut w.runs[page]);
+        }
+
+        // `:419`: retract the publish array across the whole span, release-ordered. `node.start`
+        // and `units` both come from the tree, so the range is inside `FIB_UNITS` by construction; the
+        // clamps are belt-and-braces for a hand-built window in tests.
+        let span_start = usize::from(node.start).min(FIB_UNITS);
+        let span_end = (span_start + units).min(FIB_UNITS);
+        // Slicing rather than indexing by a loop variable: same single pass over the node's span, and it
+        // avoids the `clippy::needless_range_loop` finding that indexing here draws.
+        for slot in &w.start[span_start..span_end] {
+            slot.store(0, Ordering::Release);
+        }
+
+        // `:420`-`:421`. Mask snapshot *before* the release, mirroring `prepare_window`'s `:195`.
+        let before = u32::from(w.tree.mask());
+        // Deviation 4: `frozen` gates the sync, the credit and the discard, exactly as `:422` and `:430` do.
+        let frozen = w.region.frozen.load(Ordering::Relaxed);
+        // The tree's own state decides the inventory argument (`tree.rs:216`), and deviation 4 records why
+        // that agrees with `!frozen` rather than leaving it implicit.
+        let tracked = w.tree.tracked();
+        debug_assert!(
+            tracked == !frozen,
+            "release_run: tracked={tracked} but frozen={frozen}; freeze/untrack_window is the link \
+             (`arena.hpp:1272`-`:1275`, `:380`) and one of them has moved without the other"
+        );
+        if tracked {
+            // SAFETY: `self.inventory` is a field of the arena, not of the window, so it keeps its
+            // address across this call - the property `arena.rs:1450` records as the reason
+            // `ArenaState` must never move, and the same borrow `prepare_window` hands to `track` at
+            // `:1455`. `w.tree` is a separate allocation, so `w` and `self.inventory` are not two
+            // borrows of one object; see deviation 2 on `prepare_window` (`arena.rs:1172`).
+            w.tree.release(Some(&mut self.inventory), node_id);
+        } else {
+            w.tree.release(None, node_id);
+        }
+
+        // `:422`-`:425`: a frozen window is outside the rank lists and outside the accounting already.
+        if !frozen {
+            self.sync_ranks(w, before, u32::from(w.tree.mask()));
+            let free = self.free_pages.load(Ordering::Relaxed);
+            Self::account(&self.free_pages, free + units);
+        }
+
+        // `:426`-`:427`. Both counters are `u16` (`runs.rs:485`, `:487`) and both go down by amounts
+        // the grant itself added, so a borrow past zero means the bookkeeping was already wrong; the
+        // saturating form is chosen for the same reason `park`'s count is (`:1952`-`:1954`) - a clamped
+        // counter stalls reclaim, a wrapped one can discard a window that still has runs on it.
+        debug_assert!(
+            usize::from(w.pages_in_use) >= units && w.runs_in_use >= 1,
+            "release_run: window counters ({}, {}) cannot absorb a {units}-unit release",
+            w.pages_in_use,
+            w.runs_in_use
+        );
+        w.pages_in_use = w.pages_in_use.saturating_sub(units as u16);
+        w.runs_in_use = w.runs_in_use.saturating_sub(1);
+
+        // `:428`: the tier charge. `tier` is `u8` in `0..=4` by `runs::tier`'s five arms
+        // (`runs.rs:194`, invariant recorded at `arena.rs:808`-`:810`); the skip makes that a
+        // non-safety-critical assumption rather than a write past the end of five `AtomicUsize`s.
+        debug_assert!(
+            tier < self.tier_bytes.len(),
+            "release_run: tier {tier} is not one of the five"
+        );
+        if tier < self.tier_bytes.len() {
+            let charged = self.tier_bytes[tier].load(Ordering::Relaxed);
+            let owed = units * FIB_UNIT;
+            Self::account(&self.tier_bytes[tier], charged.saturating_sub(owed));
+        }
+
+        // `:429`: the run is void. This is what makes the `if ( r.node )` walks in `reclaim_for` and
+        // `evict` skip the page, so it must precede the discard. Deviation 3: before, not after. Fresh
+        // borrow, not `r_id`: see the note on pointer lifetime above.
+        w.runs[page].node = 0;
+
+        // `:430`: the last run out can empty the window. The comparison is strict (`>`), which is the
+        // difference between keeping and discarding the limit-th window; `WINDOW_LIMIT` is 9 at this
+        // profile (asserted in the same layout-guards block). A frozen window is discardable at any count, since
+        // reclaiming its pages is the whole point of freezing it.
+        if discard_idle && w.runs_in_use == 0 && (frozen || self.window_count > WINDOW_LIMIT) {
+            // SAFETY: `w` is a live window linked in `self.windows`, which is the same precondition
+            // `discard_window` states at `arena.rs:1658`-`:1662`; the caller reached `r` through it.
+            // No borrow of `r` survives to here - `r.node` above was the last touch.
+            unsafe { self.discard_window(w, true) };
+        }
+    }
+
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
     ///
     /// Upstream's guard is `if ( spare.base )` (`:100`) - a raw-pointer null test, not a length test - and the
