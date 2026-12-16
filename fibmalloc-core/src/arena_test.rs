@@ -2468,3 +2468,853 @@ fn release_run_discards_the_window_only_past_a_strict_count_limit() {
     unsafe { drain_windows(&mut st) };
     assert_eq!(st.window_count, WINDOW_LIMIT, "the drain must not go negative");
 }
+
+// =============================================================================================
+// evict (`arena.hpp:1219`-`:1256`)
+//
+// Two facts about this battery, both measured rather than assumed:
+//
+// * Upstream's predicate is `r->window == &w`, but `Run::window` is never assigned in this port - its
+//   only writer is `reserve_run` (`:328`), which has not landed. The port therefore tests slot
+//   containment over `Window::runs`. An `r.window` predicate would silently match nothing, so the
+//   inside-the-window tests below are what would fail if someone switched the predicate back early:
+//   they assert a *change*, and a vacuous predicate produces no change.
+// * `Window::new()` leaves `layout` 0 (`runs.rs:517`) and `LAYOUTS[0].pages` is 15, while a rank-4
+//   grant from `release_setup` sits at page 500. So a whole-form evict on a hand-built window walks
+//   pages `0..15` and touches nothing. Every whole-form test here raises the layout first; without
+//   that the whole suite would pass by exercising an empty range.
+// =============================================================================================
+
+/// Raise `w`'s layout to the widest one, so `evict`'s whole-form extent (`:1223` reads
+/// `__fib_layouts[w.layout].pages`) actually covers the page under test. Returns the extent it produced.
+unsafe fn widen_layout(w: *mut Window, need: usize) -> usize {
+    // SAFETY: `w` is live. Indexing the static `LAYOUTS` table by its last entry is in range by
+    // construction of that table.
+    unsafe { (*w).layout = LAYOUTS.len() - 1 };
+    let ext = usize::from(LAYOUTS[LAYOUTS.len() - 1].pages);
+    assert!(ext > need, "layout {ext} must reach page {need}");
+    ext
+}
+
+/// A heap-backed stand-in for a mapped sheet, so a temporal memo can name an address inside the
+/// window's `region` honestly. `Window::new()` zeroes `region` and `evict`'s temporal pass skips a
+/// zero `bytes`, so without this the memo tests could not tell "cleared" from "never eligible".
+struct FakeSheet {
+    backing: Vec<u8>,
+}
+
+impl FakeSheet {
+    fn new() -> Self {
+        Self { backing: vec![0u8; FIB_UNITS * FIB_UNIT] }
+    }
+    fn base(&mut self) -> *mut u8 {
+        self.backing.as_mut_ptr()
+    }
+    fn attach(&mut self, w: *mut Window) {
+        // SAFETY: `w` is live and exclusively borrowed here; the Vec outlives the window because every
+        // caller drops `sheet` after `release_teardown(w)`.
+        unsafe {
+            (*w).region.base = self.base();
+            (*w).region.bytes = self.backing.len();
+        }
+    }
+    /// Clear `region` before the window is freed, so nothing reachable from the shared state can later
+    /// read a `base` pointing at reclaimed heap.
+    fn detach(&mut self, w: *mut Window) {
+        // SAFETY: as above.
+        unsafe {
+            (*w).region.base = core::ptr::null_mut();
+            (*w).region.bytes = 0;
+        }
+    }
+}
+
+#[test]
+fn evict_whole_forgets_a_hot_run_inside_the_window() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, unshared for the block, and `st` outlives it.
+    unsafe {
+        let (w, id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        widen_layout(w, page);
+        let hot_run = NonNull::new(&mut (*w).runs[page]).unwrap();
+        (*w).runs[page].used = 3;
+        (*w).runs[page].vacant_bits[0] = 0;
+        st.hot =
+            HotSlot { ptr: core::ptr::null_mut(), run: Some(hot_run), slot: 5, available: true };
+
+        st.evict(&mut *w, true, 0, 0);
+
+        assert!(st.hot.run.is_none(), "`:1232` resets `hot` wholesale, not merely `available`");
+        assert_eq!(
+            st.hot.slot, 0,
+            "every member goes: `hot = {{}}` is an aggregate assignment (`:738`)"
+        );
+        assert!(!st.hot.available);
+        assert_eq!((*w).runs[page].used, 2, "`:1229` decrements `used` on the hot run");
+        assert_eq!(
+            (*w).runs[page].vacant_bits[0],
+            1u64 << 5,
+            "`:1230` re-marks the checked-out slot vacant, since nothing can now return it: the run is
+             no longer reachable as a supplier, so a slot left clear would be handed out a second time"
+        );
+        assert_eq!(
+            (*w).runs[page].node,
+            id,
+            "evict does not void the run - that is `release_run`'s job"
+        );
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_whole_leaves_a_hot_run_from_another_window_alone() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: the boxed run stays live for the whole block; `w` is live and unshared.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        widen_layout(w, page);
+        let foreign = boxed_runs(1);
+        let fr = NonNull::new(foreign[0]).unwrap();
+        (*fr.as_ptr()).used = 9;
+        (*fr.as_ptr()).vacant_bits[0] = 0;
+        st.hot = HotSlot { ptr: core::ptr::null_mut(), run: Some(fr), slot: 1, available: true };
+        // The magazines are shared across windows too, so the same predicate has to protect their entries
+        // for the same reason. Seeded before the call so one eviction exercises both structures.
+        st.recent[0].put(core::ptr::null_mut(), &*fr.as_ptr(), 1);
+
+        st.evict(&mut *w, true, 0, 0);
+
+        // `:1227` guards on membership, and it has to: `discard_window` (`:1258`) and `purge` (`:1327`)
+        // evict one sheet at a time while the hot slot belongs to whichever window last supplied a slot.
+        // A blanket reset would discard a perfectly good hot run on every unrelated teardown.
+        assert_eq!(st.hot.run, Some(fr), "the hot slot still names the other window's run");
+        assert!(st.hot.available, "and was not reset at all");
+        assert_eq!((*fr.as_ptr()).used, 9, "nothing was decremented on it");
+        assert_eq!((*fr.as_ptr()).vacant_bits[0], 0, "and no slot was marked vacant");
+        assert_eq!(
+            st.recent[0].take().run,
+            fr,
+            "and the magazine kept its entry for the same reason"
+        );
+        free_runs(&foreign);
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_whole_clears_hot_even_with_nothing_checked_out() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, unshared for the block.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        widen_layout(w, page);
+        let me = NonNull::new(&mut (*w).runs[page]).unwrap();
+        (*w).runs[page].used = 4;
+        (*w).runs[page].vacant_bits[0] = 0b1010;
+        // `available` is false. Upstream's guard is on `hot.run`, not on `hot.available` (`:1227`);
+        // `available` only selects the bookkeeping update (`:1228`). A run can be hot with no slot
+        // handed out, and it still has to be forgotten when its window goes.
+        st.hot = HotSlot { ptr: core::ptr::null_mut(), run: Some(me), slot: 3, available: false };
+
+        st.evict(&mut *w, true, 0, 0);
+
+        assert!(st.hot.run.is_none(), "the reset is not conditioned on `available`");
+        assert_eq!(
+            (*w).runs[page].used,
+            4,
+            "but the decrement is (`:1228`), so no credit was taken"
+        );
+        assert_eq!((*w).runs[page].vacant_bits[0], 0b1010, "and no bit was set");
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_whole_purges_the_entire_hint_table() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: both runs stay live for the block; no hint written here is ever followed.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        widen_layout(w, page);
+        let here = NonNull::new(&mut (*w).runs[page]).unwrap();
+        let elsewhere = boxed_runs(1);
+        let far = NonNull::new(elsewhere[0]).unwrap();
+        // A const block, not a runtime assert: `HOT_ENABLED` is a const (`config.rs:332`) and `config.rs:449`
+        // already refuses to build with it off, so the same reasoning as `arena_test.rs:149` applies - a
+        // runtime test on a constant can only ever be dead code, whereas this makes the dependency explicit
+        // at the site that needs it (with the hint table compiled out the purge is unreachable and the test
+        // below would prove nothing).
+        const { assert!(HOT_ENABLED, "the hint purge at `:1236` needs the hot arena path") };
+        st.hints.slot(0).run = Some(here);
+        st.hints.slot(1).run = Some(far);
+
+        st.evict(&mut *w, true, 0, 0);
+
+        // Whole-table on purpose. `:1236` writes `for ( auto & hint : hints ) hint = {}`, not a scan for
+        // hints naming `w`. A `RunHint` holds a page tag and a run pointer and nothing that identifies a
+        // sheet, so the code cannot tell which entries went stale; a stale hint that is later followed is
+        // a pointer into possibly unmapped memory, while a lost hint only costs a re-lookup.
+        assert_eq!(st.hints.peek(0).run, None, "the hint naming a run of this window is gone");
+        assert_eq!(st.hints.peek(1).run, None, "and so is one naming a run in a different window");
+        free_runs(&elsewhere);
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_partial_leaves_the_hint_table_alone() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window; the run is a member of its inline array.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        let me = NonNull::new(&mut (*w).runs[page]).unwrap();
+        st.hints.slot(0).run = Some(me);
+
+        st.evict(&mut *w, false, page, page + 1);
+
+        // `:1235` is `if constexpr ( hot_enabled && Whole )`, so the partial form never reaches the
+        // purge. That is sound rather than an oversight: `reclaim_subtree` (`:264`) frees runs inside a
+        // window that stays mapped, so a hint naming that sheet still points at readable memory.
+        assert_eq!(st.hints.peek(0).run, Some(me), "the partial form does not touch hints at all");
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_whole_evicts_only_this_window_from_the_magazines() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: both runs stay live for the block; `mine` addresses an element of the window's array.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        widen_layout(w, page);
+        let mine = NonNull::new(&mut (*w).runs[page]).unwrap();
+        (*mine.as_ptr()).used = 6;
+        (*mine.as_ptr()).vacant_bits[0] = 0;
+        let foreign = boxed_runs(1);
+        let theirs = NonNull::new(foreign[0]).unwrap();
+        (*theirs.as_ptr()).used = 6;
+        (*theirs.as_ptr()).vacant_bits[0] = 0;
+        // Seed the first and last magazines deliberately rather than every one. The pair proves the
+        // sweep covers the whole array: a loop that stopped early would leave the last magazine holding
+        // `mine`, and the survivor check below would catch it. The middle index carries the foreign run
+        // so that a blanket clear instead of a filtered one is caught too - `recent` is shared across all
+        // windows, so wiping it on any single eviction would discard slots that are still servable.
+        let last = st.recent.len() - 1;
+        assert!(last > 0, "the test needs more than one magazine to mean anything");
+        st.recent[0].put(core::ptr::null_mut(), &*theirs.as_ptr(), 3);
+        st.recent[0].put(core::ptr::null_mut(), &*mine.as_ptr(), 2);
+        st.recent[last].put(core::ptr::null_mut(), &*mine.as_ptr(), 2);
+
+        st.evict(&mut *w, true, 0, 0);
+
+        // `:1237` hands one predicate to every `recent[]` magazine, so both of `mine`'s entries go and
+        // each decrements the run once. Two entries, two decrements: `used` counting the removals is the
+        // cheapest way to show no entry was visited twice and none was skipped.
+        assert_eq!(
+            (*mine.as_ptr()).used,
+            4,
+            "one decrement per evicted entry, across both magazines"
+        );
+        assert_eq!(
+            (*mine.as_ptr()).vacant_bits[0],
+            1u64 << 2,
+            "and the slot went back to the pile (`:704`)"
+        );
+        assert_eq!(st.recent[0].take().run, theirs, "magazine 0 kept only the foreign run");
+        assert!(st.recent[0].empty(), "and nothing else survived in it");
+        assert!(st.recent[last].empty(), "the last magazine was emptied, so the sweep reached it");
+        assert_eq!((*theirs.as_ptr()).used, 6, "the surviving run took no decrement");
+        assert_eq!((*theirs.as_ptr()).vacant_bits[0], 0, "and no slot bit");
+        free_runs(&foreign);
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_rejects_an_unaligned_address_inside_the_run_array() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window. `off_slot` addresses a byte *inside* the array's allocation, so it is a
+    // derived pointer to live memory, not a wild one. The test is sound for a correct `classify` because
+    // the alignment term rejects it and nothing is ever dereferenced through it. Were that term dropped,
+    // `evict` would write through a misaligned pointer: the failure mode is a crash or corruption, which
+    // is the intended signal. That asymmetry is why the term exists.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        let ext = widen_layout(w, page);
+        assert!(ext > page, "the walk must reach the slot the array pointer is derived from");
+        let base = (*w).runs.as_mut_ptr();
+        let stride = size_of::<Run>();
+        assert_eq!(
+            align_of::<Run>() % 2,
+            0,
+            "Run is at least 2-aligned, so base+1 genuinely breaks alignment"
+        );
+        assert_ne!(
+            (stride + 1) % stride,
+            0,
+            "and one byte in is not a slot boundary: stride is {stride}"
+        );
+        let off_slot = NonNull::new_unchecked((base as *mut u8).add(1).cast::<Run>());
+        st.hot =
+            HotSlot { ptr: core::ptr::null_mut(), run: Some(off_slot), slot: 0, available: false };
+
+        st.evict(&mut *w, true, 0, 0);
+
+        // Byte containment alone would accept this: offset 1 is well under `stride * FIB_UNITS`. The
+        // divisibility term is what makes a shifted pointer read as "not one of mine".
+        assert_eq!(
+            st.hot.run,
+            Some(off_slot),
+            "an address between slots is not a slot of this window"
+        );
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_unlinks_a_listed_run_and_clears_the_class_slot_by_identity() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window; the decoy boxed run stays live for the block.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        widen_layout(w, page);
+        let me = NonNull::new(&mut (*w).runs[page]).unwrap();
+        // `list_run` is the honest way to reach the listed state: it writes `active[cls]`, the back link
+        // and the flag together. Setting `listed` by hand would leave the list inconsistent and then the
+        // test would be asserting against a state `evict` never sees in production.
+        (*me.as_ptr()).cls = 7;
+        st.list_run(&mut *me.as_ptr());
+        assert!((*me.as_ptr()).listed, "and the push did mark it");
+        st.vacant[7] = Some(me);
+        let decoy = boxed_runs(1);
+        let other = NonNull::new(decoy[0]).unwrap();
+        st.vacant[6] = Some(other);
+        // `quarantined` is per *rank*, so the bucket under the node's rank 4 is the one that must clear.
+        st.quarantined[4] = Some(me);
+        st.quarantined[3] = Some(other);
+
+        st.evict(&mut *w, true, 0, 0);
+
+        assert!(!(*me.as_ptr()).listed, "`:1240` unlinks the run");
+        assert_eq!(st.active[7], None, "and the class head no longer names it");
+        assert_eq!(
+            st.vacant[7], None,
+            "`:1250` clears the class entry, because it named exactly this run"
+        );
+        assert_eq!(
+            st.quarantined[4], None,
+            "`:1251` clears the rank bucket on the same identity test"
+        );
+        // Both decoys sit in a *different* bucket holding a *different* pointer, so neither the index
+        // change nor the identity compare should reach them. `release_run` has the same requirement at
+        // `:417` (`vacant[r.cls] == &r`), which is why these are identity tests and not value tests.
+        assert_eq!(st.vacant[6], Some(other), "a different class's entry is untouched");
+        assert_eq!(st.quarantined[3], Some(other), "and a different rank's");
+        free_runs(&decoy);
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_splices_a_parked_run_out_of_its_rank_chain() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: both runs are elements of the live window's inline array, so the chain stays addressable
+    // for the whole block and neither address can be reallocated out from under the links.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        widen_layout(w, page + 1);
+        let head = NonNull::new(&mut (*w).runs[page]).unwrap();
+        let tail = NonNull::new(&mut (*w).runs[page + 1]).unwrap();
+        // `park` pushes at the head, so park tail first to get head -> tail. Both use `r.rank`, which
+        // `release_setup` set to 4 for the first run; the tail needs it set explicitly because
+        // `park` reads the run's own rank while `evict` reads the *node's*.
+        (*tail.as_ptr()).rank = 4;
+        assert!(st.park(&mut *tail.as_ptr()), "tail parked");
+        assert!(st.park(&mut *head.as_ptr()), "head parked");
+        assert_eq!(st.parked[4], Some(head), "head is the chain head");
+        assert_eq!((*head.as_ptr()).next, Some(tail), "and it links to the tail");
+        assert_eq!(st.parked_count[4], 2, "both counted");
+
+        st.evict(&mut *w, true, 0, 0);
+
+        // Only `page` holds a published run: the tail still has `node == 0`, so `:1239` skips it and the
+        // splice must leave it as the new head rather than draining the chain.
+        assert!(!(*head.as_ptr()).parked, "`:1247` clears the flag");
+        assert_eq!(st.parked[4], Some(tail), "`:1245` re-points the head at the run it removed");
+        assert_eq!((*head.as_ptr()).next, None, "`:1246` clears the outgoing link");
+        assert_eq!(st.parked_count[4], 1, "`:1248` credits exactly one removal");
+        assert!(
+            (*tail.as_ptr()).parked,
+            "the skipped neighbour keeps its flag: it is still parked"
+        );
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_clears_a_stale_parked_flag_without_touching_the_count() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window; every run pointer addresses an element of its inline array, and the chain
+    // built by `park` stays addressable for the whole block.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        widen_layout(w, page);
+        // A *non-empty* bucket holding a different run. This is the part that carries the weight: with an
+        // empty bucket, `saturating_sub` on zero and a null head write are both invisible, so the test
+        // would pass against a port that spliced anyway. A real head means a wrong splice is observable as
+        // either a lost run or a decremented count.
+        let decoy = NonNull::new(&mut (*w).runs[page + 2]).unwrap();
+        (*decoy.as_ptr()).rank = 4;
+        assert!(st.park(&mut *decoy.as_ptr()), "the bucket has a genuine occupant");
+        assert_eq!(st.parked_count[4], 1, "seeded");
+        let me = NonNull::new(&mut (*w).runs[page]).unwrap();
+        (*me.as_ptr()).parked = true;
+        (*me.as_ptr()).rank = 4;
+        // A *live* neighbour rather than null. The original version of this test seeded `next = None`,
+        // which made the "no splice happened" assertion vacuous: clearing an already-null link is
+        // indistinguishable from not clearing it, so the mutant that nulls `next` unconditionally survived.
+        // Pointing at the real chain occupant is the state upstream's unconditional `r.next = nullptr`
+        // (`:1247`) actually corrupts - a live list link thrown away by a function that never walked it.
+        (*me.as_ptr()).next = Some(decoy);
+        assert_ne!(st.parked[4], Some(me), "and the run under test is genuinely not on that chain");
+
+        st.evict(&mut *w, true, 0, 0);
+
+        // Upstream's `while ( *link != &r ) link = &(*link)->next;` (`:1244`) walks straight off the end of
+        // this chain and then writes through the last link it read. The port stops at null and treats "not
+        // found" as "do not splice": the flag still clears, because `__is_cached` (`:1524`) reads it and the
+        // run is gone either way, but a removal that did not happen is not credited and the real occupant is
+        // not silently dropped from the list.
+        assert!(!(*me.as_ptr()).parked, "the flag clears regardless of list membership");
+        assert_eq!(
+            st.parked[4],
+            Some(decoy),
+            "the real occupant is still the head - no splice happened"
+        );
+        assert_eq!(
+            st.parked_count[4], 1,
+            "and the count is unchanged, not decremented for a removal that did not"
+        );
+        assert!((*decoy.as_ptr()).parked, "the occupant keeps its own flag: it was never evicted");
+        assert_eq!(
+            (*me.as_ptr()).next,
+            Some(decoy),
+            "and its link is kept: `:1247` nulls `next` only on the found path, because for an unfound \
+             run that link may belong to a list this function has no claim on"
+        );
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_whole_clears_temporal_memos_inside_the_mapping_only() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let mut sheet = FakeSheet::new();
+    // SAFETY: one live window; `sheet` is dropped after `release_teardown(w)`, so every address stored
+    // into a memo outlives every read of it.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        widen_layout(w, page);
+        sheet.attach(w);
+        let outside = boxed_runs(1);
+        let outside_p = NonNull::new(outside[0]).unwrap();
+        for c in st.last_temporal.iter_mut() {
+            *c = Chunk::EMPTY;
+        }
+        // Four cases that the half-open test has to separate: strictly inside, the first byte (closed
+        // lower bound), one byte past the end (open upper bound), and an address in another object.
+        let inside = sheet.base().wrapping_add(FIB_UNIT);
+        let past = sheet.base().wrapping_add(FIB_UNITS * FIB_UNIT);
+        st.last_temporal[0] = Chunk { ptr: inside, len: 8 };
+        st.last_temporal[1] = Chunk { ptr: sheet.base(), len: 1 };
+        st.last_temporal[2] = Chunk { ptr: outside_p.as_ptr().cast(), len: 8 };
+        st.last_temporal[3] = Chunk { ptr: past, len: 8 };
+        let spare = LAST_TEMPORAL_LEN - 1;
+        st.last_temporal[spare] = Chunk { ptr: inside, len: 3 };
+
+        st.evict(&mut *w, true, 0, 0);
+
+        assert_eq!(
+            st.last_temporal[0].ptr,
+            core::ptr::null_mut(),
+            "`:1254` clears a memo naming the sheet"
+        );
+        assert_eq!(st.last_temporal[0].len, 0, "and the whole entry, not just the pointer");
+        assert_eq!(
+            st.last_temporal[1].ptr,
+            core::ptr::null_mut(),
+            "the first byte is inside: lower bound closed"
+        );
+        assert_eq!(
+            st.last_temporal[2].ptr,
+            outside_p.as_ptr().cast(),
+            "a run of another window survives"
+        );
+        assert_eq!(st.last_temporal[2].len, 8, "untouched entry keeps its length");
+        assert_eq!(st.last_temporal[3].ptr, past, "one byte past is outside: upper bound open");
+        // Not a loop-bound check for its own sake: `LAST_TEMPORAL_LEN` is classes + ranks + 1, so the
+        // trailing slot is the one a hand-written `..classes+ranks` would silently leave stale.
+        assert_eq!(
+            st.last_temporal[spare].ptr,
+            core::ptr::null_mut(),
+            "the pass covers the last entry too"
+        );
+        free_runs(&outside);
+        sheet.detach(w);
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_partial_leaves_temporal_memos_pointing_into_the_window() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let mut sheet = FakeSheet::new();
+    // SAFETY: one live window; `sheet` outlives it.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        sheet.attach(w);
+        for c in st.last_temporal.iter_mut() {
+            *c = Chunk::EMPTY;
+        }
+        st.last_temporal[0] = Chunk { ptr: sheet.base(), len: 8 };
+
+        st.evict(&mut *w, false, page, page + 1);
+
+        // `:1253`-`:1255` sit past the `Whole` gate. A partial eviction unmaps nothing, so a memo naming
+        // an address in the sheet is still a valid address and still a valid shortcut.
+        assert_eq!(st.last_temporal[0].ptr, sheet.base(), "the temporal pass is whole-form only");
+        assert_eq!(st.last_temporal[0].len, 8);
+        sheet.detach(w);
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_skips_pages_holding_no_run() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window; every run pointer addresses an element of its inline array.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        widen_layout(w, page + 1);
+        let real = NonNull::new(&mut (*w).runs[page]).unwrap();
+        // A published run that is flagged into everything the walk touches, so each effect is observable.
+        (*real.as_ptr()).cls = 7;
+        st.vacant[7] = Some(real);
+        st.quarantined[4] = Some(real);
+        let ghost = NonNull::new(&mut (*w).runs[page + 1]).unwrap();
+        // The empty slot: `node == 0` is the "nothing here" marker (`runs.rs:313`, `FIB_NIL == 0`), so the
+        // walk has to skip it. It is planted in the same structures to make the skip observable, and in a
+        // *different* class and rank bucket so it cannot be confused with the real run's own entries.
+        (*ghost.as_ptr()).node = 0;
+        (*ghost.as_ptr()).cls = 6;
+        (*ghost.as_ptr()).parked = true;
+        (*ghost.as_ptr()).rank = 4;
+        st.vacant[6] = Some(ghost);
+        st.parked[4] = Some(ghost);
+        st.parked_count[4] = 1;
+
+        st.evict(&mut *w, true, 0, 0);
+
+        assert_eq!(st.vacant[7], None, "the published run's class entry was cleared");
+        assert_eq!(st.quarantined[4], None, "and its rank bucket");
+        assert_eq!(st.vacant[6], Some(ghost), "the empty slot's entry was never reached (`:1239`)");
+        assert!((*ghost.as_ptr()).parked, "nor was its parked flag touched");
+        assert_eq!(st.parked_count[4], 1, "nor was a removal credited for it");
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_partial_bounds_the_walk_and_leaves_pages_outside_the_range() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window; both runs are elements of its inline array.
+    unsafe {
+        let (w, id_a, page_a, _units) = release_setup(&mut st, 4, 7, 2, true);
+        // A second published run one page along, deliberately outside the eviction range. It borrows the
+        // same node id, which is the state a partial reclaim reaches: `reclaim_subtree` (`:264`) evicts
+        // `node.start..end` for one subtree while siblings in the same window stay live.
+        let page_b = page_a + 1;
+        (*w).runs[page_b].node = id_a;
+        (*w).runs[page_b].cls = 9;
+        let pb = NonNull::new(&mut (*w).runs[page_b]).unwrap();
+        st.vacant[9] = Some(pb);
+        let pa = NonNull::new(&mut (*w).runs[page_a]).unwrap();
+        st.vacant[7] = Some(pa);
+
+        st.evict(&mut *w, false, page_a, page_a + 1);
+
+        assert_eq!(st.vacant[7], None, "the named page's entry cleared");
+        assert_eq!(
+            st.vacant[9],
+            Some(pb),
+            "and the next page's did not - `first..end` bounds the walk"
+        );
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_clears_the_class_and_rank_slots_by_identity_not_by_index() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window; the decoy boxed run stays live for the block.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        widen_layout(w, page);
+        let me = NonNull::new(&mut (*w).runs[page]).unwrap();
+        // Same class index and same rank index as the evicted run, but a *different* pointer. An
+        // index-only clear would drop both of these; upstream's `vacant[r.cls] == &r` (`:1250`) and its
+        // quarantine twin (`:1251`) are identity tests precisely because a list head can legitimately
+        // name some other run while this one is being evicted.
+        let decoy = boxed_runs(1);
+        let other = NonNull::new(decoy[0]).unwrap();
+        (*me.as_ptr()).cls = 7;
+        st.vacant[7] = Some(other);
+        st.quarantined[4] = Some(other);
+
+        st.evict(&mut *w, true, 0, 0);
+
+        assert_eq!(
+            st.vacant[7],
+            Some(other),
+            "class 7 is the evicted run's own index, but the entry is not this run"
+        );
+        assert_eq!(
+            st.quarantined[4],
+            Some(other),
+            "rank 4 is the evicted run's own index, same reason"
+        );
+        free_runs(&decoy);
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_whole_stops_at_the_layout_extent_and_not_the_array_bound() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window; both runs are elements of its inline array.
+    unsafe {
+        let (w, id_a, page_a, _units) = release_setup(&mut st, 4, 7, 2, true);
+        assert_eq!(
+            (*w).layout,
+            0,
+            "a hand-built window keeps the zero layout `Window::new()` gives it"
+        );
+        let narrow = usize::from(LAYOUTS[0].pages);
+        assert!(
+            page_a >= narrow,
+            "the rank-4 grant at {page_a} must already sit past layout 0's {narrow} pages"
+        );
+        // A run deliberately planted *inside* the narrow extent, so the pass has something to do and the
+        // test is not simply observing an empty range.
+        let in_ext = NonNull::new(&mut (*w).runs[1]).unwrap();
+        (*in_ext.as_ptr()).node = id_a;
+        (*in_ext.as_ptr()).cls = 7;
+        st.vacant[7] = Some(in_ext);
+        // And one past it, in a class bucket nothing else would clear.
+        let beyond = NonNull::new(&mut (*w).runs[narrow + 1]).unwrap();
+        (*beyond.as_ptr()).node = id_a;
+        (*beyond.as_ptr()).cls = 8;
+        st.vacant[8] = Some(beyond);
+
+        st.evict(&mut *w, true, 0, 0);
+
+        assert_eq!(st.vacant[7], None, "the run inside the layout extent was reached");
+        assert_eq!(
+            st.vacant[8],
+            Some(beyond),
+            "and the one past it was not. `:1223` sets `end = __fib_layouts[w.layout].pages`, not the array
+             bound: a window has only committed that many pages, so walking to `FIB_UNITS` would read run
+             slots that were never initialised for this layout"
+        );
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_whole_resets_hot_after_updating_the_run() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, unshared for the block.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        widen_layout(w, page);
+        let me = NonNull::new(&mut (*w).runs[page]).unwrap();
+        (*w).runs[page].used = 2;
+        (*w).runs[page].vacant_bits[0] = 0;
+        // A non-default `ptr` as well as `run`, so the reset has four members to clear rather than the two
+        // the other hot tests would already notice. `:1232` is `hot = {}`, an aggregate assignment. The
+        // address points at live memory - the array's own first slot - because `ptr` nominally names a
+        // granted address inside the run, and a fabricated value would be a lie the test does not need.
+        let live = (&raw mut (*w).runs[0]).cast::<u8>();
+        st.hot = HotSlot { ptr: live, run: Some(me), slot: 9, available: true };
+        assert!(!st.hot.ptr.is_null(), "the slot starts non-default in every member");
+
+        st.evict(&mut *w, true, 0, 0);
+
+        assert!(st.hot.run.is_none(), "`:1232`");
+        assert_eq!(
+            st.hot.ptr,
+            core::ptr::null_mut(),
+            "including `ptr`, which only a whole-slot reset clears"
+        );
+        assert_eq!(st.hot.slot, 0, "and `slot`");
+        assert!(!st.hot.available, "and `available`");
+        assert_eq!(
+            (*w).runs[page].used,
+            1,
+            "the decrement ran before the reset, on the run it named"
+        );
+        assert_eq!(
+            (*w).runs[page].vacant_bits[0],
+            1u64 << 9,
+            "and the slot bit is the one the slot named"
+        );
+        release_teardown(w);
+    }
+}
+
+// --- mutation-driven additions -------------------------------------------------------------
+//
+// The scoped sweep (`scripts/mutate-evict-sam.py`) found four live-code mutants the first
+// fifteen tests let survive. Three are genuine semantic gaps closed below; the fourth
+// (`self.recent` -> empty iterator) failed to compile and so proved nothing.
+
+#[test]
+fn evict_partial_leaves_a_hot_run_outside_the_range_alone() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Upstream's `inside` (`arena.hpp:1224`) is `r->window == &w && (Whole || node.start - first < end -
+    // first)`, and `evict` applies that whole predicate to `hot.run` at `:1227`. So for the partial form the
+    // *range* narrows the hot reset too: a hot run inside the window but outside `first..end` must survive.
+    // This is the state `reclaim_subtree` (`:264`) produces - it evicts one subtree while the window's other
+    // runs, and possibly the hot one, stay live.
+    // SAFETY: one live window; both hot pointers address elements of its inline array.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        // The hot run sits at `page`; the eviction names only the *next* page, so `page` is in the array
+        // but out of range. That combination is what the range term exists to separate.
+        let hot = NonNull::new(&mut (*w).runs[page]).unwrap();
+        (*w).runs[page].used = 4;
+        (*w).runs[page].vacant_bits[0] = 0;
+        st.hot = HotSlot { ptr: core::ptr::null_mut(), run: Some(hot), slot: 3, available: true };
+        // The magazines go through the same predicate, so the same run seeded there must survive as well.
+        st.recent[0].put(core::ptr::null_mut(), &*hot.as_ptr(), 3);
+        // A live run inside the range, to prove the walk itself did run.
+        let inner = page + 1;
+        (*w).runs[inner].node = _id;
+        (*w).runs[inner].cls = 7;
+        let ip = NonNull::new(&mut (*w).runs[inner]).unwrap();
+        st.vacant[7] = Some(ip);
+
+        st.evict(&mut *w, false, inner, inner + 1);
+
+        assert_eq!(st.hot.run, Some(hot), "a hot run outside `first..end` is not forgotten");
+        assert!(st.hot.available, "and its slot is untouched: the reset is gated on the range too");
+        assert_eq!((*w).runs[page].used, 4, "no decrement on an out-of-range hot run");
+        assert_eq!((*w).runs[page].vacant_bits[0], 0, "and no slot re-marked");
+        assert_eq!(st.recent[0].take().run, hot, "the magazine kept it for the same reason");
+        assert_eq!(st.vacant[7], None, "while the in-range run was still cleared, so the walk ran");
+        // Control: naming the hot run's own page does reset it, so the assertions above are about the
+        // range and not about the hot pass being broken.
+        st.evict(&mut *w, false, page, page + 1);
+        assert_eq!(st.hot.run, None, "the same call one page over does reset it");
+        assert_eq!((*w).runs[page].used, 3, "and the decrement lands there");
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_rejects_a_slot_aligned_address_beyond_the_run_array() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // The bounds half of `classify` (`:1224`'s containment, against `stride * FIB_UNITS`) is what stops a
+    // one-past-the-array address from reading as "mine". The unaligned test above exercises only the
+    // divisibility half; a slot-aligned address *past* the array passes divisibility and is rejected purely
+    // by size, so without this case the bounds term is untested.
+    // SAFETY: `runs` is an array field, so one-past-its-end is a legal pointer (an array's own one-past-end
+    // address), and it stays inside the enclosing `Box<Window>` allocation. `classify` only compares the
+    // derived offset; nothing is ever read or written through it, because the bounds term rejects it.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        widen_layout(w, page);
+        let stride = size_of::<Run>();
+        let past = NonNull::new_unchecked((*w).runs.as_mut_ptr().add(FIB_UNITS));
+        let offset = (past.as_ptr() as usize).wrapping_sub((*w).runs.as_ptr() as usize);
+        assert_eq!(offset, stride * FIB_UNITS, "and the address is exactly one array-length out");
+        assert_eq!(offset % stride, 0, "so it *is* slot-aligned: only the bounds term rejects it");
+
+        st.hot = HotSlot { ptr: core::ptr::null_mut(), run: Some(past), slot: 0, available: false };
+        st.evict(&mut *w, true, 0, 0);
+        assert_eq!(
+            st.hot.run,
+            Some(past),
+            "an aligned address past the array is not a slot of this window"
+        );
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn evict_takes_the_rank_from_the_node_and_not_the_run() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // `:1241` is `auto rank = __fib_topology.nodes[r.node].rank;`, and this port follows it at `:2497`, even
+    // though `Run::rank` carries the same value for any run `reserve_run` built (`:331`). The two tests
+    // below are what makes that a real choice rather than a comment: a run whose `rank` field disagrees
+    // with its node is handled under the *node's* rank. `park` reads `r.rank` (`arena.rs:1975`), so the
+    // disagreement is reachable through the public API and is not a hand-fabricated state.
+    // SAFETY: one live window; every pointer addresses an element of its inline array.
+    unsafe {
+        let (w, id, page, _units) = release_setup(&mut st, 4, 0, 2, true);
+        widen_layout(w, page);
+        let node_rank = usize::from(crate::topology::TOPOLOGY.nodes[usize::from(id)].rank);
+        let me = NonNull::new(&mut (*w).runs[page]).unwrap();
+        assert_eq!(node_rank, 4, "the grant is a rank-4 node");
+        // Deliberately stale field: the run claims a different rank than its node.
+        let bogus = node_rank + 2;
+        (*me.as_ptr()).rank = bogus as u8;
+        assert!(st.park(&mut *me.as_ptr()), "`park` files it under the run's own rank");
+        assert_eq!(st.parked[bogus], Some(me), "so it really is in the {bogus} bucket");
+        assert_eq!(st.parked_count[bogus], 1, "and counted there");
+        st.quarantined[bogus] = Some(me);
+        st.quarantined[node_rank] = Some(me);
+
+        st.evict(&mut *w, true, 0, 0);
+
+        // The splice walks the *node's* bucket, which does not contain the run, so the chain the run is
+        // actually on is left exactly as `park` built it.
+        assert_eq!(
+            st.parked[bogus],
+            Some(me),
+            "the bucket it was parked in is not the one evict splices"
+        );
+        assert_eq!(
+            st.parked_count[bogus], 1,
+            "and no count is decremented for a removal that did not happen"
+        );
+        assert!(
+            !(*me.as_ptr()).parked,
+            "the flag still clears, so the run is not seen as cached twice"
+        );
+        // The quarantine clear follows the same rank, so the node's slot is the one emptied.
+        assert_eq!(st.quarantined[node_rank], None, "cleared under the node's rank");
+        assert_eq!(st.quarantined[bogus], Some(me), "not under the run's stale one");
+        release_teardown(w);
+    }
+}
