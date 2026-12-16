@@ -25,6 +25,7 @@
 // lang_items while still proving the shipped artifact is freestanding.
 #![cfg_attr(not(test), no_std)]
 
+pub mod arena;
 pub mod config;
 pub mod gate;
 pub mod mpsc;

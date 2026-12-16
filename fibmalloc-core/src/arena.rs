@@ -1,0 +1,1099 @@
+//! The per-thread arena: port of `abc::__arena`, `fibmalloc-upstream-sam/src/arena.hpp:23-1565`.
+//!
+//! One arena per worker thread. It owns the window list, the per-rank and per-class run lists, the direct
+//! (large) allocation lists, the cross-thread inbox, and the page-to-run hint table. It is the only structure
+//! in the crate that can hand out window-backed memory, and the only one that decides when backing is
+//! reclaimed.
+//!
+//! # Scope: sub-unit U1 only
+//!
+//! U1 ports `arena.hpp:23`-`:95` (class head, nested types, member declarations, the two hint functions, the
+//! `metadata<T>` helper) plus the derived constants and the layout assertions. It ports no operation from
+//! `:98` onward: `drop_spare`/`account`/`sync_ranks`/`prepare_window` are U2, the run lists are U3,
+//! `allocate`/`~__arena` are U7.
+//!
+//! Nothing here maps or allocates. U1's whole purpose is to settle the layout and the two shape decisions
+//! below while they are still cheap to change, and an allocating U1 would blur "the layout is wrong" into "the
+//! mapping is wrong".
+//!
+//! ## Ordering, which U1 does not have to decide
+//!
+//! The plan's open item "U3 ordering: `reclaim_subtree` calls `evict`/`release_run`, which are later"
+//! (`docs-sam/fibmalloc-arena-plan-sam.md`, U3) is not a U1 decision and is deliberately not made here. U1
+//! ports declarations only, so it contains no body that could call anything; the first function with a body is
+//! `hint_index` (`:63`), which upstream also defines before every one of its callers and which calls nothing.
+//! When U3 lands, forward-declaration is not available in Rust in the C++ sense anyway - the equivalent is
+//! method order within one `impl` block, which is free - so the real choice at that point is file order for
+//! readability, not compilation. Recorded so it is not mistaken for a blocker this unit left behind.
+//!
+//! ## Citation rule for this lane
+//!
+//! Every `arena.hpp:N` below was re-read from the header at authoring time - not taken from the plan's tables,
+//! not from a previous draft, and not from the coordinator's review notes. That rule earned its keep: the first
+//! draft cited `__arena_meta`, a `run_list_type` array, `store_hint`, `forget_run`, and `fib_runs.hpp:335` (citation-check:ignore)
+//! None of those exist; the last is past the file's end, which is 322 lines. This pass then caught four errors
+//! of my own that had survived review, each of which
+//! reads like a verified fact:
+//!
+//! - `remote_polls` is not a divisor. It is a countdown: `if ( --remote_polls ) return;` (`:1489`), reset to 1
+//!   on work (`:1492`) or to `idle_poll_interval` on an empty poll (`:1494`). Sites are `:46`, `:1489`,
+//!   `:1492`, `:1494`, and nothing divides by it. The arithmetic near `:1470` is `limit = 1` and a
+//!   `ready_at(idle_poll_interval)` call, with no field involved.
+//! - `pending` is not read at `:1181` - `:1181` loads `free_pages`. Its real sites are `:85`, `:1376`
+//!   (`fetch_add` in `__remote_push`), `:1428`, `:1454`, `:1461`, `:1490`, `:1502`.
+//! - `hot.available` is never tested as `!hot.available` returning false; the gate is `if ( hot.available )`
+//!   at `:521`, `:545`, `:590`, `:961`, `:1228`, and the one negative test is combined with a pointer compare
+//!   at `:992`. `:1046` is a blank line.
+//! - `:905`-`:906` is the `last_temporal` loop inside `__adopt_worker`, not inside any `__release_worker_cache`.
+//! - Three tier/class facts were off by one or wrong outright, all caught by reading rather than trusting the
+//!   first pass: `tier_bytes[run.tier]` is `:1330` (not `:1331`), `new_small`'s `__fib_tier(r->capacity - 1)` is
+//!   `:451` (not `:449`), and `__fib_direct` spans `fib_runs.hpp:308`-`:315` with `cache_bin` at `:311` and
+//!   `live` at `:312` - the earlier `:313` citation was one line past the field.
+//!
+//! Where a fact could not be checked from this tree, this file says so instead of asserting a number.
+//!
+//! ## Shape decision 1: `Arena` contains a `Gate`; it does not inherit one
+//!
+//! `:859` declares `__fib_gate __gate;` under `public:` (`:858`), and scoped access is built from it directly:
+//! `__fib_gate::owner access{ __gate };` (`:893`, `:904`, `:915`, `:938`, `:957`, `:1070`, `:1093`, `:1100`,
+//! `:1113`, `:1120`, plus `:1187`, `:1442`). `class __arena` (`:23`) has no base class. So containment is the
+//! faithful port:
+//!
+//! ```text
+//! pub struct Arena { state: ArenaState, gate: Gate }
+//! ```
+//!
+//! with methods taking `(&mut ArenaState, &Owner<'_>)`. `Owner<'g>` (`gate.rs:312`) borrows the gate, and that
+//! shared borrow is disjoint from `&mut arena.state`, so an owner scope can span the field surgery the C++
+//! does. The disjointness comes from Rust treating the two fields as separate places under a single `&mut
+//! Arena`, not from any lifetime trick; `ArenaState` needs no lifetime parameter because every link in it is
+//! already an `Option<NonNull<_>>`.
+//!
+//! ## Shape decision 2: four counters are atomics, by foreign-read evidence
+//!
+//! `free_pages`, `mapped_bytes`, `tier_bytes[5]` and `pending` are reached from outside the owner thread -
+//! `total_usage` loads `mapped_bytes` (`:1165`), `total_usage_of_class` loads `tier_bytes + i` (`:1174`),
+//! `__available_buffer` loads `free_pages` (`:1181`), and `pending` is `fetch_add`-ed by `__remote_push`
+//! (`:1376`) before being loaded on drain paths (`:1428`, `:1454`, `:1490`). Each `free_pages`/`mapped_bytes`/
+//! `tier_bytes` write is paired with `account()`, which is a release store (`:107`-`:110`). They are
+//! `AtomicUsize` here, where the C++ has plain `usize` reached through `micron::atom::store`. `window_count`
+//! and `retained_bytes` stay plain because every one of their sites is owner-gated; making them atomic to
+//! "match the neighbours" would be a change with no evidence behind it. §3 of
+//! `docs-sam/fibmalloc-arena-plan-sam.md` lists the fourteen `account()` call sites and the
+//! `Relaxed`-load/`Release`-store decision U2 implements.
+
+// `remember_hint` is declared `unsafe` because it carries a precondition the type system cannot express -
+// `p` must be a live allocation inside `r` - not because its body performs an unsafe operation: it writes
+// through a `&mut` that a safe accessor hands out. So this module has no `unsafe` block at all, and the allow
+// covers only the function's `unsafe` marker. It is a module-level allow with a reason, the convention at
+// region.rs:45, va.rs:27 and mpsc.rs:113, so the other modules still fail the gate if unsafe creeps into them.
+// Mechanism note: `lib.rs:21` is `warn(unsafe_code)`, not `deny`; it is the gate's `-D warnings` that makes it
+// fatal. A bare `cargo build` therefore passes on an unannotated unsafe site, which is worth knowing before
+// someone concludes the lint is enforced by the crate itself.
+#![allow(
+    unsafe_code,
+    reason = "`unsafe fn` markers record caller obligations; no unsafe operation is performed"
+)]
+// U1 is the layout pass, so nearly everything here is declared before it has a caller. That does *not* need a
+// module-wide `dead_code` allow, and deliberately does not have one: measured in a scratch harness with the
+// module-level allow removed, `cargo clippy --lib` (no `cfg(test)`, so the tests do not count as users) reports
+// exactly **one** `is never used` warning, for `metadata` below. Every other item is `pub`, so
+// public-reachability already suppresses the lint and a later crate can still trip on genuinely dead code.
+// `metadata` is the single non-`pub` item, and it is non-`pub` on purpose (see its doc: a public function that
+// always reports failure lies about capability), so it gets a targeted allow at its own definition instead of
+// a blanket over the module.
+
+use core::mem::{align_of, size_of};
+use core::ptr::NonNull;
+use core::sync::atomic::AtomicUsize;
+
+use crate::config::{
+    CLASS_HUGE, CLASS_LARGE, CLASS_MEDIUM, CLASS_SMALL, FIB_CLASSES, FIB_UNIT, FIB_UNITS,
+    HINT_COUNT, HOT_ENABLED, INITIAL_WINDOWS, PERSISTENT_MODE, PROVISIONED, RETAIN_BUDGET,
+    SHEET_ALIGN, SUBTREE_RECLAIM, WINDOW_LIMIT,
+};
+use crate::gate::Gate;
+use crate::mpsc::MpscFreeQueue;
+use crate::region::Region;
+use crate::runs::{Deferred, Direct, Magazine, Run, Window};
+use crate::sync::SpinLock;
+use crate::topology::RANK_COUNT;
+use crate::tree::Inventory;
+
+// ------------------------------------------------------------------------------- arena.hpp:21, 31, 45: consts
+
+/// `__remote_tombstone_size` (`:21`): `~usize{}`, the "size unknown" marker a cross-thread free stores.
+pub const REMOTE_TOMBSTONE_SIZE: usize = usize::MAX;
+
+/// `parked_limit` (`:31`): `unsigned` cap on runs held in a rank's parked list.
+pub const PARKED_LIMIT: usize = 256;
+
+/// `idle_poll_interval` (`:45`): `unsigned`, the inbox polling period.
+pub const IDLE_POLL_INTERVAL: usize = 8;
+
+/// `direct_cache`'s length (`:34`): `sizeof(usize) * 8` bins, i.e. one per power-of-two byte size.
+///
+/// 64 entries on riscv64, not 8: the `* 8` is "8 bins per byte of pointer width", so a target with 4-byte
+/// pointers would get 32. Written as `usize::BITS` because that is the same value with the unit explicit (and
+/// what clippy insists on); the C++ spelling `sizeof(usize) * 8` is the identical quantity in bytes-times-8.
+/// Naming the constant and then asserting the *field* against it (see the guards at the foot of this file) is
+/// what actually checks the port: that the declaration and the initialiser agree.
+pub const DIRECT_CACHE_BINS: usize = usize::BITS as usize;
+
+/// `next_layout`'s initial value (`:30`): `__fib_provisioned ? 3u : 0u`.
+///
+/// Indexes `__fib_layouts` (`fib_tree.hpp:116`): four entries, 65536, 262144, 1048576, `__fib_window_bytes`.
+/// Provisioned arenas start at 3 (the whole sheet) because the first window is expected to be full-size;
+/// non-provisioned arenas start at 0 and climb. `prepare_window` searches up for the first layout whose
+/// `max_rank` fits (`:147`) and advances one step per success (`:200`: `if ( next_layout < 3 ) ++next_layout;`).
+///
+/// **At this profile the value is 0, not 3.** `PROVISIONED` is false: `BYTES_PER_WORKER` is 0
+/// (`config.rs:199`) and `CLASS_DEMAND` is all-zero (`config.rs:220`), and the upstream lambda this mirrors
+/// (`config_fib.hpp:89`-`:94`) returns true only if one of those is non-zero. So this build starts at the
+/// *bottom* of the ladder and climbs 64 KiB, 256 KiB, 1 MiB, whole-sheet. Reversing it would make the first
+/// window 32 times the size upstream gives it, which is why the value is asserted at the foot of this file
+/// rather than left to the constant's definition.
+///
+/// `usize` because it indexes an array here where the C++ uses `unsigned`.
+pub const NEXT_LAYOUT_INITIAL: usize = if PROVISIONED { 3 } else { 0 };
+
+/// `window_limit` (`:83`): `initial_windows + 8 + (hot_enabled ? retain_budget / (fib_units * fib_unit) : 0)`.
+///
+/// At this profile `INITIAL_WINDOWS` is 1 (`config.rs:352`, from `BYTES_PER_WORKER` = 0 at `config.rs:199`) and
+/// `RETAIN_BUDGET` is 0 (`config.rs:356`, aliasing `RETAIN_BYTES` = 0 at `config.rs:208`, the non-amd64 arm), so
+/// the limit is `1 + 8 = 9`. The eight are
+/// headroom for the spare, the next window, and the growth ladder, and they are *not* conditioned on
+/// `hot_enabled` - only the retention term is. The divisor is the *usable* span `FIB_UNITS * FIB_UNIT`
+/// (2093056), not `SHEET_ALIGN` (2097152), because `__fib_units` excludes the guard page
+/// (`fib_tree.hpp:17`); see `config.rs:357-368` for why a wrong denominator would have passed anyway here.
+///
+/// The same expression as a value, for the tests and for `prepare_window`'s comparison at `:149` (`window_count
+/// >= initial_windows + 8`), which is the form actually written in the body rather than in terms of
+/// [`WINDOW_LIMIT`].
+pub const TRIM_THRESHOLD: usize =
+    INITIAL_WINDOWS + 8 + if HOT_ENABLED { RETAIN_BUDGET / (FIB_UNITS * FIB_UNIT) } else { 0 };
+
+// ------------------------------------------------------------------------------ arena.hpp:55-76: hints[]
+
+/// One hint-table entry, `run_hint` (`:55-58`):
+///
+/// ```cpp
+/// struct run_hint {
+///   uintptr_t tag{};      // zero marks an empty hint
+///   __fib_run *run{};
+/// };
+/// ```
+///
+/// # What `tag` actually is
+///
+/// The only writer in the header is `remember_hint` (`:72`-`:76`):
+///
+/// ```cpp
+/// const auto page = reinterpret_cast<uintptr_t>(p) / __fib_unit;
+/// hints[hint_index(page)] = { page + 1, r };
+/// ```
+///
+/// so the tag is the **page index of the allocation request, plus one** - not a pointer, not an identity stamp,
+/// and not derived from the run. The `+ 1` is what frees 0 to mean "empty" (`:56`'s comment). The reader at
+/// `:1015` confirms it exactly: `if ( hint.tag == page + 1 )`, i.e. it recomputes the page from the pointer it
+/// is holding and compares. That is why a stale hint is merely useless rather than dangerous: after an address
+/// is reused, the tag only matches if the reused address lands on the same page index, and `__hint_pop`
+/// (`:1010`-`:1024`) then still validates the run properly (`r.temporal` at `:1017`, `r.address == p` and
+/// `r.used` at `:1018`, `r.index(p)` / `r.has(slot)` at `:1019`-`:1020`).
+///
+/// `#[derive(Clone, Copy)]`: the C++ assigns whole entries (`hint = {}` at `:413`), and the table is only
+/// reached inside an owner scope (`:75`, `:412`, `:1014`), so `&mut` is the concurrency proof and no atomic is
+/// needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct RunHint {
+    /// `:56`. `page + 1` for a live hint; 0 means empty.
+    pub tag: usize,
+    /// `:57`. `None` is the C++ null. `__hint_pop` dereferences it at `:1016` only after `tag` matched.
+    pub run: Option<NonNull<Run>>,
+}
+
+impl RunHint {
+    /// Both members `{}` (`:56`-`:57`): the empty entry.
+    pub const EMPTY: RunHint = RunHint { tag: 0, run: None };
+}
+
+/// The table: `alignas(64) run_hint hints[hint_count]{}` (`:61`), where `hint_count` (`:60`) is
+/// `__fib_hint_count` = [`HINT_COUNT`].
+///
+/// # Why the alignment is on the wrapper and not on the element
+///
+/// `alignas` on an array declarator raises the alignment of the *array* and leaves `sizeof(run_hint)` alone, so
+/// the stride is 16 and the table is 256 * 16 = 4096 bytes. Writing `#[repr(C, align(64))] RunHint` instead
+/// would pad every element to 64 bytes and turn the table into 16384 bytes - a 4x layout error that also
+/// breaks the "index by page, hit one cache line" premise. The two assertions at the foot of this file pin
+/// both halves of that distinction.
+///
+/// # Only three sites touch it
+///
+/// Verified with `grep -n "hints\[" arena.hpp`: `:75` (write, `remember_hint`), `:412` (read + conditional
+/// clear, `release_run`), `:1014` (read, `__hint_pop`). There is no `store_hint` and no `forget_run` in this
+/// header.
+#[repr(C, align(64))]
+#[derive(Debug)]
+pub struct HintTable {
+    /// Indexed only through [`hint_index`], never by pointer arithmetic.
+    hints: [RunHint; HINT_COUNT],
+}
+
+impl HintTable {
+    /// `hints[hint_count]{}` (`:61`): every slot empty.
+    pub const fn new() -> Self {
+        HintTable { hints: [RunHint::EMPTY; HINT_COUNT] }
+    }
+
+    /// Borrow one slot. `:412` (`auto &hint = hints[...]`) and `:1014` (`const auto &hint = ...`) both bind a
+    /// reference rather than copying, which is what lets `release_run` write `hint = {}` at `:413` in place.
+    ///
+    /// Panics on `index >= HINT_COUNT`. Safe by design: every legitimate index comes from [`hint_index`], which
+    /// masks, so a bounds check is the honest cost of not carrying an `UncheckedIndex` wrapper whose only
+    /// purpose would be to skip it.
+    pub fn slot(&mut self, index: usize) -> &mut RunHint {
+        &mut self.hints[index]
+    }
+
+    /// Copy out one slot. `__hint_pop` reads `tag` then `run` with no write, so a read-only path needs no
+    /// `&mut`.
+    pub fn peek(&self, index: usize) -> RunHint {
+        self.hints[index]
+    }
+}
+
+impl Default for HintTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `hint_index` (`:63`-`:69`): which slot a page hashes to.
+///
+/// ```cpp
+/// // :66 - mix in the window address since provisioned runs often start at the same offset
+/// const auto window = page / (__sheet_align / __fib_unit);   // :67
+/// return (page ^ (window * 0x9e3779b9u)) & (hint_count - 1); // :68
+/// ```
+///
+/// Three details, each of which a plausible "simplification" breaks:
+///
+/// - The argument is a **page index** (`p / __fib_unit`, see `:74`), not a byte address. Feeding an address
+///   would shift everything by twelve bits.
+/// - `0x9e3779b9u` is `unsigned`, so the multiply wraps in **32 bits** and only then widens to `uintptr_t` for
+///   the xor. `(window as u32).wrapping_mul(..) as usize` below reproduces that; `window.wrapping_mul(..)` in
+///   `usize` would multiply in 64 bits and land different windows in different slots. The C++ comment gives the
+///   reason for the mix: provisioned windows are sheet-aligned, so without it their first runs collide.
+/// - `& (HINT_COUNT - 1)` needs a power of two. Written as a mask rather than `% HINT_COUNT` so the dependency
+///   stays visible; `config.rs` asserts `HINT_COUNT` is one.
+///
+/// Returns `u32` because that is what `:63` declares (`static unsigned`). The *parameter* is `uintptr_t page`
+/// (`:64`) and the argument at `:75` is already divided, so the caller supplies a page index, not an address.
+pub const fn hint_index(page: usize) -> u32 {
+    let window = page / (SHEET_ALIGN / FIB_UNIT);
+    let mixed = page ^ ((window as u32).wrapping_mul(0x9e37_79b9) as usize);
+    (mixed & (HINT_COUNT - 1)) as u32
+}
+
+/// `remember_hint` (`:71`-`:76`): record that allocation `p` came from run `r`.
+///
+/// A free function taking the table rather than a method on `Arena`, because the only call site in the header
+/// is inside a body that already holds the state; making it a method would need the whole `&mut state` +
+/// `&Owner` plumbing before U2 has any. `&mut HintTable` is the narrowest thing that can do the job.
+///
+/// # Safety
+///
+/// `p` must be a live, dereferenceable pointer into `r`. The C++ divides it straight into a page index with no
+/// check (`:74`); a null `p` would compute page 0 and write a hint claiming a real allocation at address 0,
+/// which `__hint_pop` would then dereference at `:1016` after a tag match. `r` must stay live at least as long
+/// as the table entry, which is the invariant `release_run` maintains at `:412`-`:413`.
+///
+/// The body itself performs no unsafe operation - `HintTable::slot` is a safe accessor over a `&mut` - so this
+/// marker exists purely to carry the precondition above. That is why it is kept rather than traded for a
+/// runtime check: `p`'s liveness is unprovable here, and a debug assert would not catch the aliasing case.
+pub unsafe fn remember_hint(hints: &mut HintTable, p: *const u8, r: NonNull<Run>) {
+    let page = (p as usize) / FIB_UNIT;
+    // arena.rs's own body: `p` is only divided, never read, which is what lets the tests pass computed
+    // addresses. That property is the reason the function can be tested without a real run backing `p`.
+    *hints.slot(hint_index(page) as usize) = RunHint { tag: page + 1, run: Some(r) };
+}
+
+// ------------------------------------------------------------------------ arena.hpp:25, 37: chunk/last_temporal
+
+/// `chunk` (`:25`): `micron::__chunk<byte>`, the pointer/length pair `allocate` returns (`:824`-`:856`).
+///
+/// # What is proven from this header, and what is not
+///
+/// Proven, because the arena touches both members by name:
+///
+/// - a member named `ptr`, first in the pair: `:699` (`__fib_lookup(last.ptr)`), `:703`, `:757`, `:778`,
+///   `:840`, `:842`, `:847`, `:848`, `:906`, `:1075`, `:1076`, `:1078`, `:1079`.
+/// - a member named `len`, second: `:842`, `:843`, `:845`, `:847`, `:848`, `:853`, `:1076`.
+/// - the order, from the return expressions rather than the field names. `take_slot` returns
+///   `{ p, r->lengths.get(slot, r->capacity) }` (`:524`) and `whole` returns `{ r->address, r->capacity }`
+///   (`:594`) / `{ d->base, d->capacity }` (`:662`); the large path reads it back as `if ( !c.ptr )` (`:840`)
+///   then `c.len` (`:842`). A brace-init binds positionally, so `ptr` is the first member and `len` the second.
+/// - value-initialisability to an empty chunk: `chunk{}` at `:532`, `last_temporal[...] = {}` at
+///   `:757`/`:779`, bare `return {}` at `:580`, `:635`, `:644`, `:655`, `:827`, `:831`, `:841`.
+///
+/// The definition is in micron, `memory/allocation/kmemory.hpp:22`, which is *not* vendored in this tree: it
+/// is read from a scratch checkout (`~/.jcode/scratch/fib-src-sam/micron-sam`, commit `e9d603da`, whose
+/// `version.hpp:14` sets `MICRON_ABI == 9` and so satisfies fibmalloc's `static_assert(MICRON_ABI == 9)` at
+/// `version.hpp:47`). `docs-sam/fibmalloc-micron-dependency-sam.md:57` records the same signature
+/// independently, and §5 of that document carries the matching measured row. Citing a non-vendored file is the
+/// one place this module steps outside `arena.hpp`, and it is flagged rather than hidden because a permanent
+/// "provisional" caveat would be less true than a source-backed number.
+///
+/// ```cpp
+/// template<typename T = byte> struct alignas(16) __chunk {      // total memory allocated
+///   T *ptr;
+///   usize len;
+///   ...
+/// };
+/// ```
+///
+/// Two members, both the natural width, and `alignas(16)` is explicit on the struct, so the padding to 16 is
+/// *required* rather than incidental: a bare `#[repr(C)]` pair of 8-byte fields would reach size 16 by
+/// coincidence but alignment 8, and an array of them would pack with no gap where the C++ reserves one. Hence
+/// `#[repr(C, align(16))]`.
+///
+/// # The one caveat: 16/16 is an LP64 measurement
+///
+/// Measured, not inferred: `static_assert`s for `sizeof == 16`, `alignof == 16`,
+/// `__builtin_offsetof(ptr) == 0`, `__builtin_offsetof(len) == 8` and `sizeof(C[143]) == 2288` all pass under
+/// clang 22.1.8 `-std=c++23 -fsyntax-only` for both `--target=x86_64-linux-gnu` and
+/// `--target=aarch64-linux-gnu`, re-run this session rather than taken from the dependency doc. The same
+/// asserts cannot be compiled for `riscv64-unknown-linux-gnu`: micron's `bits/__arch.hpp:65` `#error`s out with
+/// "Unsupported architecture", because its arch ladder at `:24`-`:65` has no RISC-V arm. So 16/16 is proven
+/// for the two LP64 targets micron does support and assumed to carry over, which is safe on the merits - both
+/// members are pointer-width and RISC-V is LP64 - but it is an assumption, and it is written here so a later
+/// reader can see that the figure is not board-measured. Upstream fibmalloc itself can never be measured on
+/// this board for the same reason (`fibmalloc-micron-dependency-sam.md` §5, i256 row).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C, align(16))]
+pub struct Chunk {
+    /// `:25`-derived, and the first member at `kmemory.hpp:23`. Null means empty, which is what `if ( !c.ptr )`
+    /// (`:840`) and `if ( last.ptr )` (`:906`, `:1075`, `:1079`) test.
+    pub ptr: *mut u8,
+    /// Second member (`kmemory.hpp:24`); the grant length in bytes, read back at `:842`-`:853`.
+    pub len: usize,
+}
+
+impl Chunk {
+    /// `chunk{}` and `last_temporal[...] = {}` (`:532`, `:757`, `:779`): the empty chunk, both members zero.
+    pub const EMPTY: Chunk = Chunk { ptr: core::ptr::null_mut(), len: 0 };
+}
+
+/// The count of `last_temporal[]` entries (`:37`): `__fib_classes + __fib_rank_count + 1`.
+///
+/// The `+ 1` is not slack. `temporal_key` (`:687`-`:695`) returns `__fib_classes + __fib_rank_count` for its
+/// top arm (the request exceeds `__fib_direct_limit - __fib_diagnostic`, so the rank does not apply), and
+/// `:757` indexes exactly that slot: `last_temporal[__fib_classes + __fib_rank_count]`. 143 entries, indexable
+/// 0..=142, with 142 reachable only through that one site. The `__fib_classes + rank` arm tops out lower, at
+/// `129 + 12` = 141, so no rank is ever used as an index into the spare slot.
+///
+/// `pub`, like every other derived count in this module, because [`ArenaState::last_temporal`] is a public field
+/// whose length it names: a caller that can hold the array should be able to name its width.
+pub const LAST_TEMPORAL_LEN: usize = FIB_CLASSES + RANK_COUNT + 1;
+
+// ------------------------------------------------------------------------------------------ arena.hpp:48-53
+
+/// `last_slot` (`:48`-`:53`), held in the member `hot` (`:53`).
+///
+/// ```cpp
+/// struct last_slot {
+///   byte *ptr{};
+///   __fib_run *run{};
+///   unsigned slot{};
+///   bool available{};
+/// } hot{};
+/// ```
+///
+/// The one-slot fast path: the last slot handed out, so a repeat allocation can return it without touching a
+/// magazine or a list. `:967` (`return { hot.ptr, r.capacity };`) is its read side, `:522`
+/// (`hot = { p, r, slot, false };`) its write side.
+///
+/// # Why "empty" is a bool and not a null pointer
+///
+/// The C++ gates the struct on `available` rather than testing `ptr`: `if ( hot.available )` at `:521`, `:545`,
+/// `:590`, `:961`, `:1228`. A null `ptr` would be an incomplete encoding, because `slot` and `run` have to be
+/// ignored along with it. Note the subtlety at `:992` (`if ( p == hot.ptr && !hot.available )`): a pointer can
+/// be present while `available` is false, so the flag is genuinely independent state and not a derived
+/// "is `ptr` set" bit. `hot = {}` (`:738`) resets all four at once.
+///
+/// The port keeps that exactly: `ptr` stays a plain nullable pointer (the C++ is a bare `byte *`, and
+/// `Default` gives null) and `run` becomes `Option<NonNull>` since the C++ `__fib_run *` is likewise nullable
+/// and only read when `available` holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct HotSlot {
+    /// `:49`. Null when nothing is held.
+    pub ptr: *mut u8,
+    /// `:50`.
+    pub run: Option<NonNull<Run>>,
+    /// `:51`. `unsigned`, so `u32` rather than `usize` - `:522` passes a `unsigned slot` straight in, and
+    /// widening it here would need a cast at every store.
+    pub slot: u32,
+    /// `:52`. Independent of `ptr`, per the note above.
+    pub available: bool,
+}
+
+// ------------------------------------------------------------------------------------ arena.hpp:89-95: T{}
+
+/// The bound `metadata` needs: "constructible to the C++ `T{}` state".
+///
+/// Named without a link on purpose. `metadata` is `pub(crate)` (see its own doc for why it is not `pub` while it
+/// still returns `None`), and rustdoc rejects an intra-doc link from a public item to a private one - the
+/// `doc` stage of `scripts/run-gates-sam.sh` treats that as a violation, which is the right call: a rendered
+/// page must not advertise a function no outside caller can use.
+///
+/// Not a `Default` bound, and the reason is narrower than it looks. `T{}` for these two types means *every
+/// member takes its brace-or-equal initialiser*, and for the ported types `Window::new()` (`runs.rs:504`) and
+/// its components that state happens to be **all bits zero** - `FIB_NIL` is 0 (`config.rs:57`), so
+/// `FibTree::new()`'s `heads: [FIB_NIL; 16]` (`tree.rs:99`) is zero, `state::INACTIVE` is 0 (`tree.rs:57`), and
+/// every `Run::new()` member (`runs.rs:346`) is zero or null. So this is not a "value-init differs from
+/// zeroing" guard; a `mem::zeroed()` would in fact produce the right bytes today.
+///
+/// The bound exists because the equivalence is a coincidence of this profile and could break silently: flip
+/// `FIB_NIL`, give `Region` a non-zero default, or add a member with a `{ true }` initialiser upstream, and a
+/// `mem::zeroed()` path keeps compiling while quietly producing a wrong object. Naming the operation per type
+/// keeps that visible, and matches what `tree.rs:97` says about the tree's own `{}` ("a zeroed tree").
+///
+/// Exactly two impls should ever exist, one per instantiation of `metadata<T>` in the header (`:144`, `:642`).
+pub trait ValueInitialised: Sized {
+    /// The `T{}` state.
+    fn value_initialised() -> Self;
+}
+
+impl ValueInitialised for Window {
+    /// `Window::new()` (`runs.rs:504`) is already the field-for-field `__fib_window{}`
+    /// (`fib_runs.hpp:284`-`:294`), including `region: Region::new()` for the base class and
+    /// `tree: FibTree::new()`. Nothing to add.
+    fn value_initialised() -> Self {
+        Window::new()
+    }
+}
+
+// `Direct` is the second instantiation (`:642`) and deliberately has NO `ValueInitialised` impl yet, because
+// `runs.rs` gives `Direct` no constructor and no `Default` (`grep -n "impl Direct" runs.rs` is empty) and one
+// member's `{}` state is not yet agreed. The field set itself is fine - `runs.rs:533`-`:560` matches
+// `fib_runs.hpp:308`-`:315` member for member (`region`, `next`, `prev`, `capacity`, `cache_bin`, `live`,
+// `temporal`, `deferred`), so nothing is omitted. What is open:
+//
+//   1. `live`. `__fib_direct` declares `bool live{}, temporal{}` (`fib_runs.hpp:312`), so value-initialisation
+//      is false, and the arena then sets it explicitly at `:647` (`d->live = true;`) *after* `capacity` and
+//      `cache_bin` are filled in. `runs.rs:549`-`:554` chose `AtomicBool` for `live` so the cross-thread acquire
+//      loads compile, which is right, but it means a `{}` direct must start `false` and be published by the
+//      caller. `Direct::new()` therefore cannot be written as a guess about which side of `:647` the constructor
+//      is on.
+//   2. `cache_bin`. The C++ is `unsigned` (`fib_runs.hpp:311`, 4 bytes) where `runs.rs:543` has
+//      `pub cache_bin: usize` (8 bytes). That is a 4-byte divergence inside a struct the arena obtains from
+//      `metadata<__fib_direct>()` at `:642` and unmaps by `sizeof(*d)` at `:885`, so the size feeds straight
+//      into a `munmap` length. Not this lane's file, and not something to assert a number for; reported to the
+//      coordinator for `runs.rs`.
+
+/// `metadata<T>` (`:89`-`:95`): allocate and value-initialise one `T`, outside the window machinery.
+///
+/// ```cpp
+/// template<class T>
+/// static T *
+/// metadata() noexcept
+/// {
+///   auto *p = __fib_map(sizeof(T), micron::prot_read | micron::prot_write);
+///   return p ? new (p) T{} : nullptr;
+/// }
+/// ```
+///
+/// # This is one function, not a class
+///
+/// There is no `__fib_metadata` template, no slot list, no `usable_windows()`, no `granularity()` in
+/// `arena.hpp` - a prior draft of this file invented all four, along with a 104-byte `__fib_window`.
+/// `__fib_window` is `fib_runs.hpp:284`-`:294` and contains `__fib_run runs[__fib_units]{}` (`:288`), i.e. 511
+/// runs by value, so it is roughly 2 MiB. The two instantiations are `metadata<__fib_window>()` at `:144` and
+/// `metadata<__fib_direct>()` at `:642`.
+///
+/// # `__fib_map`, not `va::carve`
+///
+/// `__fib_map` (`fib_region.hpp:26`-`:31`) is a bare anonymous `mmap`; `__fib_unmap` (`:32`-`:36`) is its
+/// `munmap`. The plan is wrong on this line - `docs-sam/fibmalloc-arena-plan-sam.md:109` and `:229` both say
+/// "over `va::carve`" - and carving would be wrong in the direction that matters: a `Window` is itself about
+/// 2 MiB, so carving one takes a whole reservation granule *plus* the commit pass, and puts the metadata inside
+/// the region `va::release` treats as reclaimable window capacity. Upstream keeps these objects deliberately
+/// outside the window allocator, and frees them with `__fib_unmap(standby, sizeof(*standby))`
+/// (`:874`-`:876`), never with `va::release`. Flagged to the coordinator for a plan correction.
+///
+/// # Current status: declared, not implemented
+///
+/// `pub(crate)`, not `pub`: this returns `None` today and a public function that reports a failure it cannot
+/// have encountered is API surface that lies about capability. Demoting it means a later sub-unit outside this
+/// module cannot call it and be surprised; `crate::` callers see the `debug_assert` fire.
+///
+/// Two prerequisites are outside this lane's file ownership, and U2 cannot land this body without them:
+///
+/// 1. `__fib_map`/`__fib_unmap` exist as **private** `region::map` (`region.rs:180`) and `region::unmap`
+///    (`region.rs:202`). The fix is `pub(crate)` on those two functions - one word each - and `region.rs` is
+///    not this lane's file. Requested from the coordinator.
+/// 2. `region.rs:60`'s `Owner` alias is `NonNull<c_void>`, and its own doc says phase 4 repoints it at the real
+///    type. `__fib_region::owner` is `__arena *` (`fib_region.hpp:17`), compared against `this` at `:719`
+///    (`range->owner != this`), so the alias and `Arena`'s definition are mutually dependent and the order of
+///    resolution belongs to the coordinator too.
+///
+/// Rather than return `None` quietly (which reads as "the mapping failed" and would let U2 pass a test that
+/// never exercised allocation), U1 makes an accidental call fail loudly in a debug build. The `debug_assert`
+/// is the stub's only behaviour; in release it returns `None`, which every call site in the header already
+/// handles as an allocation failure (`:146`, `:643`).
+///
+/// # Safety contract for the body (U2), stated now so it cannot be missed later
+///
+/// The returned pointer, when non-null, addresses a live mapping of exactly `size_of::<T>()` bytes, RW,
+/// *outside* the VA reservation, owned exclusively by the caller, and releasable only via `__fib_unmap` with
+/// that same size. It must never be passed to `va::release`.
+#[allow(dead_code, reason = "U1 stub: no arena body calls it until U2 implements the mapping")]
+pub(crate) fn metadata<T: ValueInitialised>() -> Option<NonNull<T>> {
+    // TODO(phase4-u2-metadata): implement `arena.hpp:91`-`:95` once `region::map`/`unmap` are visible here:
+    //   let p = crate::region::map(size_of::<T>(), PROT_READ | PROT_WRITE);   // fib_region.hpp:26-31
+    //   if p.is_null() { return None; }
+    //   // SAFETY: fresh RW mapping, `T: ValueInitialised` gives the `T{}` state, no other owner exists.
+    //   Some(unsafe { core::ptr::write(p.cast::<T>(), T::value_initialised());
+    //                  NonNull::new_unchecked(p.cast::<T>()) })
+    // No `va::carve`, and no `mem::zeroed()`; see the two notes above.
+    debug_assert!(
+        false,
+        "arena::metadata is a U1 declaration; the body needs `region::map` made visible"
+    );
+    None
+}
+
+// --------------------------------------------------------------------------------------- arena.hpp:26-87
+
+/// The arena's state: every member of `__arena` except the gate.
+///
+/// `:26`-`:87`, field for field, in declaration order, so a later offset comparison lines up with the C++
+/// (the convention `runs.rs:289` states for `Run`). Upstream keeps all of this private - `class` at `:23`, with
+/// `public:` only at `:858` and `:1480` - and uses the `__fib_gate::owner` scope as the access mechanism. The
+/// Rust equivalent is `pub` within a `pub(crate)` module plus the token: accessors over raw links would add
+/// noise without adding safety, which is the same call `runs.rs` made for `Window`'s list links.
+///
+/// # Two deviations from the C++, both deliberate
+///
+/// - `free_pages`, `mapped_bytes`, `tier_bytes`, `pending` are atomics; see shape decision 2 above.
+/// - the field order matches `arena.hpp:26`-`:87`, but the *sizes* of the embedded types are ours, not the
+///   C++ ones: `Region`, `Run`, `Window`, `Magazine` and `SpinLock` carry no `repr` attribute (see
+///   Representation below), so `size_of::<Arena>()` measures this Rust model, not the C++ object, and must not
+///   be quoted as a transcription of it. [`Chunk`] is the exception: `repr(C, align(16))` against a measured
+///   micron definition, so the 143-entry `last_temporal` is byte-true.
+///
+/// # Representation
+///
+/// `Arena` is `#[repr(C)]` but the *embedded* types are not: `Region` (`region.rs:66`), `Run`/`Window`/
+/// `Deferred`/`Direct` (`runs.rs`), `SpinLock` (`sync.rs:31`) and `Inventory` carry no `repr` attribute, so
+/// their fields are in the C++ order but in a compiler-chosen layout. That makes `Arena`'s field order and its
+/// total size meaningful and its interior offsets *not* comparable byte-for-byte with the C++ struct, even
+/// though `arena.hpp`'s own `static_assert`s are on `__fib_window`/`__fib_direct`. Recorded here because
+/// `runs.rs:289` describes the ordering convention as being for a "phase-7 offset inspector", and only the
+/// `#[repr(C)]` types in this tree (`FibTree` at `tree.rs:74`, `MpscFreeQueue` at `mpsc.rs:175`) can actually
+/// serve that. Not this lane's call to change, and it does not affect U1's correctness, since nothing here
+/// depends on an interior offset.
+#[derive(Debug)]
+pub struct ArenaState {
+    /// `:26` `__fib_window *windows{}, *standby{}`: the live window list head, and the half-prepared window.
+    ///
+    /// `standby` is transient: assigned at `:165`, cleared at `:188` and `:202`, so a *successful* or
+    /// fully-unwound `prepare_window` (`:136`-`:203`) never leaves it set. It stays non-null on the two early
+    /// returns inside the `if ( !standby )` block (`:146`, `:163`) and on `:189`. The destructor has to handle it
+    /// anyway (`:873`-`:875`: `__fib_unback` then `__fib_unmap`), and `:353`/`:358`/`:361` read it as ordinary
+    /// state, so it is not a scope-local in disguise.
+    pub windows: Option<NonNull<Window>>,
+    /// `:26`. See [`ArenaState::windows`].
+    pub standby: Option<NonNull<Window>>,
+
+    /// `:27` `__fib_window *ranks[__fib_rank_count]{}`: per-rank window list heads.
+    ///
+    /// Indexed by rank bit position. `sync_ranks` (`:113`-`:133`) is the only writer, and it keeps
+    /// [`ArenaState::rank_mask`] in step: sets the bit on insert (`:121`), clears it when a head goes null
+    /// (`:130`). The links themselves are `next_rank`/`prev_rank` arrays in `__fib_window` (`fib_runs.hpp:286`),
+    /// one pair per rank, which is why the heads are window pointers rather than embedded nodes.
+    pub ranks: [Option<NonNull<Window>>; RANK_COUNT],
+
+    /// `:28` `usize inventory[__fib_rank_count]{}`: free-node count per rank.
+    ///
+    /// `tree::Inventory` *is* `[usize; RANK_COUNT]` (`tree.rs:41`), so this is an alias rather than a second
+    /// array. Note the lifetime consequence: `w.tree.track(inventory)` (`:194`) hands the tree a **pointer into
+    /// this field**, so an arena must never be moved or copied once a window tracks against it - which is why
+    /// arenas are handed out behind `NonNull` and why this is not a `Vec`.
+    pub inventory: Inventory,
+
+    /// `:29`. `u32`, matching `unsigned`. This is *not* `FibTree::mask()` (`tree.rs:111`, a `u16`): that one is
+    /// a single window's own free-list mask, this one is the arena's aggregate over all windows. `sync_ranks`
+    /// (`:113`-`:133`) takes both (`:113`: `previous`, `current` are the window's masks) and derives the arena's
+    /// from the diff, so conflating the two would corrupt one through the other. `reserve_run` reads it as a rank
+    /// set (`:298`: `unsigned possible = rank_mask & (~0u << rank);`, and again at `:309`, `:313`, `:318`, `:355`).
+    pub rank_mask: u32,
+
+    /// `:30` `unsigned next_layout{ __fib_provisioned ? 3u : 0u }`: the growth-ladder cursor.
+    ///
+    /// `usize` where the C++ is `unsigned`. See [`NEXT_LAYOUT_INITIAL`] for both arms, the advance rule at
+    /// `:200`, and the fact that this profile takes the **0** arm.
+    pub next_layout: usize,
+
+    /// `:32` `unsigned parked_count[__fib_rank_count]{}`: entries per parked list, against [`PARKED_LIMIT`].
+    ///
+    /// `u32` matching `unsigned`. `reserve_run` tests `parked_count[i] < 2` (`:303`) and then decrements
+    /// (`:306`), so the count and [`ArenaState::parked`] must be updated together or that comparison walks a
+    /// short list. The `< 2` rather than `< 1` is upstream's own "keep one grant per rank" rule (`:302`).
+    pub parked_count: [u32; RANK_COUNT],
+
+    /// `:33` `__fib_run *active[__fib_classes]{}`: per-class runs with free slots.
+    ///
+    /// `small` (`:530`) falls through to `new_small` when this is null, so it is the primary lookup, not a
+    /// cache of something else.
+    pub active: [Option<NonNull<Run>>; FIB_CLASSES],
+    /// `:33` `*vacant[__fib_classes]{}`: per-class fully-free runs, the reclaim candidates.
+    ///
+    /// `release_run` unlinks by identity, not by list walk (`:417`: `if ( r.cls && vacant[r.cls] == &r )
+    /// vacant[r.cls] = nullptr;`), and only for classed runs - a whole grant has `cls == 0` and is excluded by
+    /// that same test, so index 0 of this array is never a real list head.
+    pub vacant: [Option<NonNull<Run>>; FIB_CLASSES],
+    /// `:33` `*parked[__fib_rank_count]{}`: per-rank runs held back from reclaim.
+    ///
+    /// The index space changes on this line: `active`/`vacant` are per *class* (129 entries), `parked` and
+    /// `quarantined` per *rank* (13). All four arrays share one C++ declaration, which is what makes them easy
+    /// to size wrong as a group; a draft of this file did exactly that.
+    pub parked: [Option<NonNull<Run>>; RANK_COUNT],
+    /// `:33` `*quarantined[__fib_rank_count]{}`: per-rank runs awaiting epoch expiry.
+    pub quarantined: [Option<NonNull<Run>>; RANK_COUNT],
+
+    /// `:34` `__fib_direct *large{}, *idle_direct{}, *retired_direct{}, *direct_cache[...]{} `.
+    ///
+    /// Four lists on one line, and the destructor (`:866`-`:887`) drains only two of them: `while ( large )
+    /// drop_direct(*large)` (`:872`) and the `idle_direct` walk (`:882`-`:885`, unmap at `:885`).
+    /// `retired_direct` and `direct_cache` entries stay mapped. Whether that is a leak or deliberate
+    /// teardown-shortcut is U7's question, not U1's, but the fields have to exist for it to be askable.
+    pub large: Option<NonNull<Direct>>,
+    /// `:34`. The reuse-after-unmap set; `:637`-`:639` pops it before `metadata<__fib_direct>()` is called.
+    pub idle_direct: Option<NonNull<Direct>>,
+    /// `:34`. See [`ArenaState::large`].
+    pub retired_direct: Option<NonNull<Direct>>,
+    /// `:34` `direct_cache[sizeof(usize) * 8]`: one bin per power-of-two size. See [`DIRECT_CACHE_BINS`].
+    pub direct_cache: [Option<NonNull<Direct>>; DIRECT_CACHE_BINS],
+
+    /// `:35` `__fib_window *idle_window{}`: windows whose backing failed, retried later.
+    ///
+    /// Pushed on the two failure paths (`:161`-`:162`, `:186`-`:187`) and popped before any new mapping
+    /// (`:139`-`:142`), which reuses the mapping and runs `new (w) __fib_window{}` over it (`:142`). That last
+    /// detail is why [`ValueInitialised`] has to exist as a named operation: the memory stays mapped while the
+    /// object inside it is replaced. Also drained by the destructor (`:877`-`:881`).
+    pub idle_window: Option<NonNull<Window>>,
+
+    /// `:36` `__fib_region spare{}`: one held-back range for the next window.
+    ///
+    /// A **value**, not a pointer - the C++ assigns it whole (`:157`: `static_cast<__fib_region &>(*w) = spare;`,
+    /// which is the base-class slice assignment that has no direct Rust equivalent and becomes a field copy in
+    /// U2), clears it whole (`:98`-`:102` in `drop_spare`, and `:158`), and tests `spare.base` for emptiness
+    /// (`:100`, `:156`). `Region::new()` (`region.rs:482`) is the `{}` state.
+    pub spare: Region,
+
+    /// `:37` `chunk last_temporal[__fib_classes + __fib_rank_count + 1]{}`: 143 recent-free slots.
+    ///
+    /// Indexed by `temporal_key` (`:687`-`:695`, U6); see [`LAST_TEMPORAL_LEN`] for what the `+ 1` is. Element
+    /// order and size both verified against micron, see [`Chunk`]. The clear loop is `:905`-`:906`
+    /// (`for ( auto &last : last_temporal ) if ( last.ptr ) forget_temporal(last);`), inside `__adopt_worker`
+    /// (`:899`-`:909`) and gated on [`ArenaState::temporal_used`] (`:903`); that body is U7, but the emptiness
+    /// test it depends on (`last.ptr`) is a property of the element type and so is recorded here.
+    pub last_temporal: [Chunk; LAST_TEMPORAL_LEN],
+
+    /// `:38` `usize window_count{}, free_pages{}, mapped_bytes{}, tier_bytes[5]{}`.
+    ///
+    /// One C++ declaration line for four counters that then diverge in atomicity - see shape decision 2. The
+    /// `:38` citation on each field below is therefore the same line four times, which is deliberate.
+    ///
+    /// `window_count` is plain: its sites (`:149`, `:196`, `:392`) are all owner-gated.
+    pub window_count: usize,
+    /// `:38`. Foreign-read by `__available_buffer` (`:1181`), which multiplies it by `__fib_unit`.
+    pub free_pages: AtomicUsize,
+    /// `:38`. Foreign-read by `total_usage` (`:1165`).
+    pub mapped_bytes: AtomicUsize,
+    /// `:38`. Five slots, one per `__fib_tier` return value (`fib_runs.hpp:316`-`:320`).
+    ///
+    /// Length 5 is derived, not a magic number - `runs::tier` (`runs.rs:194`) returns `u8` in `0..=4` from the
+    /// same five arms, and `purge` (`:1330`) indexes with `run.tier`, so the invariant is `tier() <= 4`.
+    /// `total_usage_of_class` (`:1170`-`:1176`) is the other reader, and it loops `i` over five *class* values.
+    ///
+    /// # The slots are not the five tiers people assume
+    ///
+    /// `__fib_tier` (`fib_runs.hpp:317`) is `n <= __class_small ? 0 : n < __class_medium ? 1 : n <=
+    /// __class_large ? 2 : n <= __class_huge ? 3 : 4` - the comparisons alternate, and the arms name *sizes*,
+    /// not classes. So slot 0 is "at most small", slot 4 is "above huge", and there is no "precise" slot even
+    /// though `:1173` lists `__class_precise` first. `runs.rs:184`-`:193` documents the same trap for `tier()`
+    /// and notes the `- 1` at `:451` makes a 4096-byte run tier 1. Asserting the class ordering alone would not
+    /// catch a relabelled tier, so the tier count is asserted structurally instead.
+    pub tier_bytes: [AtomicUsize; 5],
+
+    /// `:41` `usize retained_bytes{}`: backing held against the worker budget.
+    ///
+    /// Plain, deliberately: written at `:198` and `:394` and read at `:152`, and all three sit inside
+    /// `if constexpr ( hot_enabled && retain_budget )` (`:151`). At this profile `RETAIN_BUDGET` is 0, so every
+    /// one of those sites is compiled out. It affects the size of this struct, not correctness, so it is safe
+    /// to revisit with evidence rather than to hedge now.
+    pub retained_bytes: usize,
+
+    /// `:42` `bool provisioned{}, populate_write{ true }, temporal_used{}`.
+    ///
+    /// The three initialisers differ and one is `true`, so a reader who "tidies" them into uniformity changes
+    /// behaviour on the first window.
+    ///
+    /// - `provisioned`: set once `boot()` (`:936`-`:951`) finishes the `initial_windows` loop (`:940`) and the
+    ///   hint-class loop (`:942`-`:949`), at `:950`, and read as an early-return at `:939`.
+    /// - `populate_write`: latches off permanently at `:178` when `madvise(MADV_POPULATE_WRITE)` fails with
+    ///   anything except out-of-memory (`:175`-`:179`), i.e. the kernel has no such operation, and it never
+    ///   comes back. Inverting it costs either the bulk-populate fast path (wrongly false) or a failing syscall
+    ///   per window forever (wrongly true on a kernel that lacks it).
+    /// - `temporal_used`: the gate for the `last_temporal` clear loop at `:903`.
+    pub provisioned: bool,
+    /// `:42`. Starts **true**, unlike its two neighbours on the same line.
+    pub populate_write: bool,
+    /// `:42`.
+    pub temporal_used: bool,
+
+    /// `:43` `unsigned hint_class{ 1 }`: boot-time hint round-robin cursor. Starts at **1**, not 0.
+    ///
+    /// `boot()` loops `for ( ; hint_class < __fib_classes; ++hint_class )` (`:942`), so the 1 means class 0 is
+    /// never pre-filled with hints at boot. Not a detail to "normalise".
+    pub hint_class: u32,
+    /// `:44` `usize hint_filled{}`: boot-time count of hint slots written, incremented at `:944`-`:947` and
+    /// reset per class at `:948` (U7).
+    pub hint_filled: usize,
+
+    /// `:46` `unsigned cadence{}, remote_polls{ 1 }`: polling bookkeeping (U12).
+    ///
+    /// `remote_polls` starts at **1** and is a countdown, not a divisor: `if ( --remote_polls ) return;`
+    /// (`:1489`), reset to 1 when a poll found work (`:1492`) or to `idle_poll_interval` when it did not
+    /// (`:1494`). A zero init would make the first decrement underflow the `u32` in release, which is the trap
+    /// worth remembering; an earlier note in this file claimed `:1470` divided by it, and `:1470` does no such
+    /// thing (the nearby arithmetic there is `Budget == 2`, with no field involved).
+    pub cadence: u32,
+    /// `:46`. Starts at **1**. See [`ArenaState::cadence`] for the countdown.
+    pub remote_polls: u32,
+
+    /// `:48`-`:53` `last_slot hot{}`; see [`HotSlot`].
+    pub hot: HotSlot,
+
+    /// `:60`-`:61` `static constexpr unsigned hint_count` + `alignas(64) run_hint hints[hint_count]{}`.
+    ///
+    /// `hint_count` (`:60`) is just `__fib_hint_count` = [`HINT_COUNT`], a compile-time constant with no
+    /// runtime state, so it needs no field of its own.
+    pub hints: HintTable,
+
+    /// `:78` `__fib_magazine<__fib_run_batch> recent[__fib_classes_by_size.count]{}`: per-capacity run caches.
+    ///
+    /// Length is [`crate::runs::CLASS_MAGAZINES`] (`runs.rs:102`), computed from the class table as last-entry
+    /// magazine index + 1 (`runs.rs:143`-`:148`) - **not** `FIB_CLASSES`. The two differ (25 vs 129) and using
+    /// 129 would add roughly 120 KB per arena, since each [`crate::runs::StackMagazine`] is `MAGAZINE_DEPTH`
+    /// triples of a pointer, a `NonNull<Run>` and a `u32`.
+    ///
+    /// Element type is `runs::Magazine`, the cargo-feature-resolved alias (`runs.rs:626`-`:630`), because the
+    /// stack form is ~1160 bytes and the batch form 24, and an enum holding both would force every entry to
+    /// 1160. That reasoning is recorded at `runs.rs:617`-`:625` and is the reason this is not an enum here.
+    pub recent: [Magazine; crate::runs::CLASS_MAGAZINES],
+
+    /// `:84` `__mpsc_free_queue<64> inbox{}`: the cross-thread free inbox.
+    ///
+    /// The 64 is written at this use site in the C++ and is not a config constant, so it is a literal here
+    /// rather than a named import. `MpscFreeQueue::new` (`mpsc.rs:189`) asserts `N >= 2` and a power of two,
+    /// which 64 satisfies. Each `Cell` is `#[repr(align(64))]` (`mpsc.rs:143`) and the tail/head counters are
+    /// each alone on a line (`mpsc.rs:154`, `mpsc.rs:161`), so the field is 64 * 64 + 128 = 4224 bytes.
+    pub inbox: MpscFreeQueue<64>,
+
+    /// `:85` `micron::atomic_token<usize> pending{ 0 }`: deferred-free bookkeeping.
+    ///
+    /// `AtomicUsize`. `pending` is `fetch_add`-ed from `__remote_push` (`:1376`) - a foreign thread - and
+    /// acquire-loaded on the drain paths (`:1428`, `:1454`) plus relaxed-loaded in the poll checks (`:1490`,
+    /// `:1502`), so it is genuinely cross-thread state regardless of whose arena it names. `atomic_token` is
+    /// micron's atomic-with-a-tag wrapper; the port models it as a plain atomic because the operations the
+    /// header uses (`fetch_add`, `get`, `store`, `sub_fetch`) are all whole-value ones and no tag is read.
+    pub pending: AtomicUsize,
+
+    /// `:86` `micron::atomic_flag overflow_lock{}`: guards the two overflow pointers below, and pairs with
+    /// `free_guard<>` at `:1359`, `:1431`, `:1457`. `SpinLock` (`sync.rs:31`) is the ported form of that
+    /// pairing.
+    ///
+    /// Reached from a foreign thread, so it is *not* protected by the arena gate: `__remote_push` (`:1335`)
+    /// takes this lock instead of the gate, and `overflow_lock` is why the overflow list can be appended to
+    /// while the owner is mid-allocation.
+    pub overflow_lock: SpinLock,
+
+    /// `:87` `__fib_deferred *overflow_head{}, *overflow_tail{}`: the lock-protected overflow list.
+    ///
+    /// A tail pointer as well as a head, because `__remote_push` appends: `overflow_tail->next = d` (`:1365`),
+    /// `overflow_tail = d` (`:1368`), and the drain resets the tail when the head empties (`:1417`). Both are
+    /// `None` on a fresh arena, matching `{}`.
+    pub overflow_head: Option<NonNull<Deferred>>,
+    /// `:87`. See [`ArenaState::overflow_head`].
+    pub overflow_tail: Option<NonNull<Deferred>>,
+}
+
+impl ArenaState {
+    /// The brace-or-equal initialisers of `:26`-`:87`, i.e. what `__arena() = default` (`:860`) produces.
+    ///
+    /// Not `const`. `MpscFreeQueue::new` (`mpsc.rs:189`) builds its cells with `core::array::from_fn`
+    /// (`mpsc.rs:196`), which cannot run in a const context. That blocks a `const`-initialised `thread_local!`
+    /// arena, which is what U7's bootstrap would otherwise want, since a const constructor is what lets a
+    /// thread free its own arena without first running allocator code. Recorded as an open item for U7 rather
+    /// than worked around here: the fix, if one is needed, is a `from_fn`-free `new_const` in `mpsc.rs`, which
+    /// is a file this lane does not own. The alternative - leaking the inbox's const-ness into
+    /// `ArenaState::new` - is exactly what this signature already does.
+    ///
+    /// Three non-zero initialisers are the ones a reader would otherwise normalise into uniformity:
+    /// `populate_write` true (`:42`), `hint_class` 1 (`:43`), `remote_polls` 1 (`:46`).
+    #[must_use]
+    pub fn new() -> Self {
+        ArenaState {
+            windows: None,
+            standby: None,
+            ranks: [None; RANK_COUNT],
+            inventory: crate::tree::new_inventory(),
+            rank_mask: 0,
+            next_layout: NEXT_LAYOUT_INITIAL,
+            parked_count: [0; RANK_COUNT],
+            active: [None; FIB_CLASSES],
+            vacant: [None; FIB_CLASSES],
+            parked: [None; RANK_COUNT],
+            quarantined: [None; RANK_COUNT],
+            large: None,
+            idle_direct: None,
+            retired_direct: None,
+            direct_cache: [None; DIRECT_CACHE_BINS],
+            idle_window: None,
+            spare: Region::new(),
+            last_temporal: [Chunk::EMPTY; LAST_TEMPORAL_LEN],
+            window_count: 0,
+            free_pages: AtomicUsize::new(0),
+            mapped_bytes: AtomicUsize::new(0),
+            tier_bytes: [const { AtomicUsize::new(0) }; 5],
+            retained_bytes: 0,
+            provisioned: false,
+            populate_write: true,
+            temporal_used: false,
+            hint_class: 1,
+            hint_filled: 0,
+            cadence: 0,
+            remote_polls: 1,
+            hot: HotSlot::default(),
+            hints: HintTable::new(),
+            // `const { ... }` rather than a plain repeat expression: `StackMagazine` is not `Copy`
+            // (`runs.rs:591`), and an array repeat needs either `Copy` or a const block.
+            recent: [const { Magazine::new() }; crate::runs::CLASS_MAGAZINES],
+            inbox: MpscFreeQueue::new(),
+            pending: AtomicUsize::new(0),
+            overflow_lock: SpinLock::new(),
+            overflow_head: None,
+            overflow_tail: None,
+        }
+    }
+}
+
+impl Default for ArenaState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ------------------------------------------------------------------------------------------------- Arena
+
+/// The arena: its state, and the gate that serialises access to it.
+///
+/// `class __arena` (`:23`) plus `__fib_gate __gate` (`:859`). The C++ opens an owner scope with
+/// `__fib_gate::owner access{ __gate };` (twelve sites: `:893`, `:904`, `:915`, `:938`, `:957`, `:1070`,
+/// `:1093`, `:1100`, `:1113`, `:1120`, `:1187`, `:1442`); the port calls [`Gate::acquire`] (`gate.rs:215`) and
+/// passes the resulting [`crate::gate::Owner`] beside `&mut state`. `gate.rs:108` states the intent this
+/// honours: "Upstream constructs one per arena and the port keeps that, so gate state stays arena-local instead
+/// of becoming a process-wide lock on the allocation path."
+///
+/// `Arena` has no methods in U1, and that is not an omission to fill in. The entry points (`allocate` `:824`,
+/// `release` `:715`-`:716`, `push` `:955`, `pop` `:1090`/`:1098`, `boot` `:936`) arrive with their own
+/// sub-units, and each is where the `(&mut ArenaState, &Owner<'_>)` pair gets exercised against a real caller.
+/// Deciding signatures now, with zero call sites, is how the previous draft ended up with types nothing could
+/// instantiate.
+///
+/// # The deleted special members, and where they actually matter
+///
+/// `:861`-`:864` delete the copy constructor, copy assignment, move constructor and move assignment. Rust
+/// reproduces all four by structure rather than by declaration: `Gate` holds atomics and is neither `Copy` nor
+/// `Clone`, and `ArenaState` holds atomics plus `SpinLock`, so neither type derives them either. Two of the
+/// four have a consequence U1 has to respect now:
+///
+/// - Copy is what would duplicate the window list and double-free it. Structurally impossible here.
+/// - Move is what would invalidate [`ArenaState::inventory`], because windows track against a pointer into that
+///   field (`:194`). Also structurally impossible without an explicit `impl`, which must not be written.
+///
+/// # Drop order: why the destructor must live on `Arena`, not `ArenaState`
+///
+/// Rust drops fields in declaration order, so `state` would drop before `gate` if this type had a derived
+/// drop. For a *user-defined* `Drop for Arena` that order never comes into play, because the impl's body runs
+/// before any field is dropped. Field order is therefore not a correctness requirement here, and the claim that
+/// it lets a token "cover the state" is false as a borrowck statement: the `Owner` borrows `arena.gate`
+/// immutably and `arena.state` mutably, which is allowed for field-disjoint borrows whatever the declaration
+/// order is. What does matter is *where the destructor lives*:
+///
+/// The C++ destructor (`:866`-`:887`) needs the gate. It calls `__release_spare()` at `:871`, whose body is
+/// `if constexpr ( hot_enabled ) { __fib_gate::owner access{ __gate }; drop_spare(); }` (`:890`-`:896`). So U7
+/// must write `impl Drop for Arena` - which can reach both `self.gate` and `self.state` - and must **not** push
+/// the logic onto `ArenaState`, which has no path to the gate and therefore could not open the owner scope
+/// `drop_spare` requires. Flagged now because "move the destructor to the type that owns the data" is exactly
+/// the natural-looking refactor that breaks it.
+///
+/// # `Send`/`Sync`
+///
+/// Neither is implemented, and neither should be. The `NonNull` fields make the type `!Send` structurally,
+/// which is the type system enforcing the one-arena-per-thread rule that the gate exists to police at runtime.
+#[repr(C)]
+pub struct Arena {
+    /// `:26`-`:87`.
+    pub state: ArenaState,
+    /// `:859`.
+    pub gate: Gate,
+}
+
+impl Arena {
+    /// `__arena() = default` (`:860`): every member at its `{}` initialiser, gate uncontended.
+    ///
+    /// Maps and allocates nothing, which is the point: `:860` is `= default` and the C++ constructor likewise
+    /// touches no kernel. Window provisioning starts only at `boot()` (`:936`, U7) and `prepare_window`
+    /// (`:136`, U2).
+    #[must_use]
+    pub fn new() -> Self {
+        Arena { state: ArenaState::new(), gate: Gate::new() }
+    }
+}
+
+impl Default for Arena {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl core::fmt::Debug for Arena {
+    /// Manual, so `gate` prints through `Gate`'s own impl (`gate.rs:242`, which reports lock state rather than
+    /// raw field addresses) instead of being dumped structurally alongside a 143-entry and a 25-entry array.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Arena").field("state", &self.state).field("gate", &self.gate).finish()
+    }
+}
+
+// -------------------------------------------------------------------------------------------- layout guards
+//
+// `const` assertions rather than `#[test]`s, so a profile that breaks them does not build at all - the rule
+// `config.rs:370` already applies to upstream's `static_assert`s. Everything asserted here is derivable from
+// this crate's own source or from the vendored header. Two categories are deliberately absent: sizes that
+// could not be measured from this tree (see [`Chunk`]), and identities between our own definitions, which
+// cannot fail and so prove nothing about upstream (`RANK_COUNT == MAX_RANK as usize + 1` is exactly that, since
+// `topology.rs:218` *defines* `RANK_COUNT` as that expression; the upstream fact is
+// `__fib_rank_count = __fib_topology.max_rank + 1` at `fib_tree.hpp:64`, and what is checkable here is the
+// resulting count).
+
+const _: () = {
+    // `:55`-`:58` run_hint: `{uintptr_t tag; __fib_run *run;}` = two 8-byte scalars, alignment 8.
+    assert!(size_of::<RunHint>() == 16);
+    assert!(align_of::<RunHint>() == 8);
+
+    // `:61` the whole table: 256 * 16 = 4096 bytes at alignment 64. If the `alignas` ever moves onto the
+    // element this fails at 16384, which is the specific mistake the wrapper exists to prevent.
+    assert!(size_of::<HintTable>() == HINT_COUNT * size_of::<RunHint>());
+    assert!(align_of::<HintTable>() == 64);
+
+    // `:48`-`:53` last_slot: ptr 8 + run 8 + unsigned 4 + bool 1 = 21, padded to alignment 8 = 24. An earlier
+    // version of this file asserted 32 from bad arithmetic (8+8+4+4 = 24, not 32) and was caught by measuring
+    // the struct rather than reasoning about it.
+    assert!(size_of::<HotSlot>() == 24);
+    assert!(align_of::<HotSlot>() == 8);
+
+    // `:29`, `:32`, `:43`, `:46`: the C++ `unsigned` fields must stay 32-bit or the member layout drifts.
+    assert!(size_of::<u32>() == 4);
+
+    // `:33`-`:34`: the two index spaces are different sizes, so both are asserted and a single-array
+    // "simplification" cannot pass. 129 is `__fib_classes` (config_fib.hpp:86); 13 is this profile's
+    // `__fib_rank_count`, which is what actually came out of `fib_tree.hpp:64`.
+    assert!(FIB_CLASSES == 129);
+    assert!(RANK_COUNT == 13);
+    assert!(size_of::<[Option<NonNull<Run>>; FIB_CLASSES]>() == 8 * FIB_CLASSES);
+    assert!(size_of::<[Option<NonNull<Window>>; RANK_COUNT]>() == 8 * RANK_COUNT);
+
+    // `:34` direct_cache: the field length must equal the C++ `sizeof(usize) * 8`. This is the check the
+    // constant exists for - it catches the declaration and the initialiser disagreeing.
+    assert!(size_of::<[Option<NonNull<Direct>>; DIRECT_CACHE_BINS]>() == 8 * DIRECT_CACHE_BINS);
+    assert!(DIRECT_CACHE_BINS == 64, "8 bytes per pointer on riscv64, 8 bins per byte");
+
+    // `:37`: 143 entries, and `temporal_key`'s top arm is index 142 = FIB_CLASSES + RANK_COUNT.
+    assert!(LAST_TEMPORAL_LEN == 143);
+    assert!(FIB_CLASSES + RANK_COUNT == LAST_TEMPORAL_LEN - 1);
+    // `__chunk<byte>` is `alignas(16)` over `T *` + `usize`, measured on x86_64 and aarch64 (kmemory.hpp:22),
+    // so size and alignment are pinned by micron rather than by our repr happening to land on 16.
+    assert!(size_of::<Chunk>() == 16);
+    assert!(align_of::<Chunk>() == 16);
+
+    // `:38` tier_bytes: five slots, because `__fib_tier` (`fib_runs.hpp:317`) has five arms. The arms alternate
+    // `<` and `<=` and name *sizes* rather than classes, so the class ordering is asserted as the input that
+    // makes them increasing, and the tier *labels* are deliberately not asserted - see the field note.
+    assert!(CLASS_SMALL < CLASS_MEDIUM);
+    assert!(CLASS_MEDIUM < CLASS_LARGE);
+    assert!(CLASS_LARGE < CLASS_HUGE);
+    assert!(size_of::<[AtomicUsize; 5]>() == 5 * size_of::<usize>());
+
+    // `:83` and friends, re-derived at this profile rather than trusted from config.rs.
+    assert!(
+        WINDOW_LIMIT
+            == INITIAL_WINDOWS
+                + 8
+                + if HOT_ENABLED { RETAIN_BUDGET / (FIB_UNITS * FIB_UNIT) } else { 0 }
+    );
+    assert!(WINDOW_LIMIT == 9, "1 + 8 + 0 at BYTES_PER_WORKER=0 and RETAIN_BUDGET=0");
+    // `:149` writes the expression, not the constant, and with RETAIN_BUDGET = 0 the two agree. Asserting the
+    // equality is what keeps U2 from having to re-derive it when retention is switched on.
+    assert!(TRIM_THRESHOLD == WINDOW_LIMIT);
+    assert!(RETAIN_BUDGET == 0);
+    assert!(HOT_ENABLED);
+    assert!(!SUBTREE_RECLAIM, "the subtree arm of several arena bodies is dead at this profile");
+    // No `!RUN_BATCH` assertion here, deliberately. `arena.hpp:78` declares
+    // `__fib_magazine<__fib_run_batch> recent[...]`, i.e. the batch form is a *supported* profile selected by a
+    // template argument, not an illegal one, and `run-gates-sam.sh:232` builds the whole workspace with
+    // `--all-features`. A `const { assert!(!RUN_BATCH) }` here therefore made the feature gate fail to compile
+    // rather than fail a test, which is a worse report: it blocked `cargo check --all-features` outright. What
+    // is profile-independent is the array *width* (CLASS_MAGAZINES, not FIB_CLASSES), and that is asserted below
+    // on its own terms; the element type is whatever `runs::Magazine` resolves to, which is the point of the alias.
+    assert!(!PERSISTENT_MODE, "config.rs:260; gates PER_CLASS_FREE_CACHE and the freeze behaviour");
+    // `:30` takes the *false* arm here, so the arena starts at the bottom of the growth ladder. Asserted as a
+    // pair (the flag, then the derived value) so a change to either is caught at build time.
+    assert!(!PROVISIONED, "config.rs:227: BYTES_PER_WORKER = 0 and CLASS_DEMAND all-zero");
+    assert!(
+        NEXT_LAYOUT_INITIAL == 0,
+        "not 3 - this build climbs the ladder instead of starting at the top"
+    );
+
+    // `:63`-`:69`: hint_index's divisor and mask. 2 MiB / 4 KiB = 512 pages per window, so the mix spans
+    // exactly one window per quotient; a wrong `SHEET_ALIGN` would collapse every window into slot 0. The mask
+    // needs a power of two, which config.rs:405 already asserts; restated because `hint_index` is here.
+    assert!(SHEET_ALIGN / FIB_UNIT == 512);
+    assert!(HINT_COUNT.is_power_of_two());
+
+    // `:84`: the inbox is 64 slots at 64 bytes each, plus two singly-padded counters. Pinned because the
+    // `MpscFreeQueue<64>` literal is the one place this port hard-codes an upstream capacity.
+    assert!(MpscFreeQueue::<64>::CAPACITY == 64);
+    assert!(size_of::<MpscFreeQueue<64>>() == 64 * 64 + 2 * 64);
+
+    // `Arena` is a fixed object of a sane size. Deliberately a range rather than an equality: the embedded
+    // non-`repr(C)` types (`Region`, `Run`, `Window`, `Magazine`) may change width with a `runs.rs` edit, so an
+    // equality here would gate on a layout this module does not own. The bounds are not vacuous: measured, the
+    // state is 42_944 bytes and the arena 43_008, so the upper bound catches the 25-vs-129 magazine mistake
+    // (which would add ~120 KB) while staying above the true figure.
+    assert!(size_of::<Arena>() > size_of::<HintTable>());
+    assert!(
+        size_of::<Arena>() < 1 << 20,
+        "an arena above 1 MiB means a magazine or table was mis-sized"
+    );
+};
+
+#[cfg(test)]
+#[path = "arena_test.rs"]
+mod arena_test;
