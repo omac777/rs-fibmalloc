@@ -1519,28 +1519,29 @@ impl ArenaState {
     /// `:365` can validly replace the `standby` this function just read, so both values are copied to locals before
     /// the call rather than held across it.
     ///
-    /// # Wiring status, and the narrowing this owes
+    /// # Wiring status, and why the suppression is `cfg_attr(not(test), ...)`
     ///
-    /// Not yet reachable from production code: `reserve_run` (`:337`) is U3, and unlike [`Self::prepare_window`] it
-    /// has no test caller yet either, so `allow(dead_code)` has to be unconditional rather than the
-    /// `cfg_attr(not(test), ...)` shape used for lib-only gaps elsewhere in this file.
+    /// Not yet reachable from production code: `reserve_run` (`:337`) is U3. The tests in `arena_test.rs` do call
+    /// this, so the gap is test-only and the allow is narrowed to `cfg_attr(not(test), ...)`: on the lib test
+    /// target `test` is set, the attribute drops away, and the lint runs for real against the module's callers.
     ///
-    /// That was measured, not assumed: rewriting this attribute to `cfg_attr(not(test), ...)` and running
-    /// `cargo clippy -p fibmalloc-core --lib --all-targets` prints
-    /// `warning: method advance_window is never used` attributed to `fibmalloc-core (lib test)` - the target the
-    /// gate lints under `-D warnings`, so the narrower form fails the pipeline as this commit stands. A lib-only
-    /// clippy run does *not* show it, because `--lib` skips the test target; checking only that would have led to
-    /// the wrong conclusion.
+    /// The narrowing was measured both ways, because the shape is easy to get backwards. `arena_test` is mounted
+    /// `#[cfg(test)]` (`:2022`-`:2024`), so its six calls exist only on the test target; that is precisely what
+    /// makes the narrow form valid here and made it invalid when this attribute was first written, before those
+    /// tests landed, at which point `cfg_attr(not(test), ...)` failed under
+    /// `cargo clippy -p fibmalloc-core --lib --all-targets` with `warning: method advance_window is never used`
+    /// attributed to `fibmalloc-core (lib test)`. A lib-only clippy run cannot see either case because `--lib`
+    /// skips the test target; only `--all-targets` settles it.
     ///
-    /// Owed work, recorded here so the suppression cannot go quiet: once U2's `advance_window` tests land in
-    /// `arena_test.rs`, the function has a caller on the test target and this becomes
-    /// `cfg_attr(not(test), allow(dead_code, reason = "only caller is reserve_run (:337), which is U3"))`, which is
-    /// both accurate and narrower. An unconditional `allow(dead_code)` outlives its usefulness by hiding the
-    /// removal of a function's last caller - which is exactly how the three stale allowances described at
-    /// [`metadata`] and [`ArenaState::account`] survived until this revision.
-    #[allow(
-        dead_code,
-        reason = "no caller yet: reserve_run (:337) is U3; narrow to cfg_attr(not(test)) once U2's tests land"
+    /// Keeping it unconditional would have been the quieter error, which is how the three stale allowances
+    /// described at [`metadata`] and [`ArenaState::account`] survived until revision `65ddae0`: an unconditional
+    /// `allow(dead_code)` keeps silencing a function after its last caller is deleted.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "no production caller yet: reserve_run (:337) is U3; arena_test.rs is the only caller"
+        )
     )]
     fn advance_window(&mut self, w: &Window, rank: u8, units: usize) {
         debug_assert!(units != 0, "advance_window: units comes from sizes[rank], which is never 0");
