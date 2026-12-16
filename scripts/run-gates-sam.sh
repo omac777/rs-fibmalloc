@@ -452,10 +452,10 @@ done
 [ "$LOCKS_RAN" -eq 1 ] || { say "    coordination stage did not produce a board -> not a pass"; FAIL=1; }
 if [ "$FAIL" -ne 0 ]; then
   say "GATES: FAILED"
-  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES assertions=FAILED"
+  say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES assertions=FAILED"
   exit 1
 fi
 say "GATES: all passed (fmt drift is reported but not fatal)"
 # The success line previously omitted fmt and banner, so a log reading of the passing form could not
 # tell whether those stages had run at all. Both lines now carry the identical field set.
-echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES"
+say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES"
