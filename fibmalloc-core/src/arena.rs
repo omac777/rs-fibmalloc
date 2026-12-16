@@ -364,13 +364,15 @@ pub unsafe fn remember_hint(hints: &mut HintTable, p: *const u8, r: NonNull<Run>
 /// Measured, not inferred: `static_assert`s for `sizeof == 16`, `alignof == 16`,
 /// `__builtin_offsetof(ptr) == 0`, `__builtin_offsetof(len) == 8` and `sizeof(C[143]) == 2288` all pass under
 /// clang 22.1.8 `-std=c++23 -fsyntax-only` for both `--target=x86_64-linux-gnu` and
-/// `--target=aarch64-linux-gnu`, re-run this session rather than taken from the dependency doc. The same
-/// asserts cannot be compiled for `riscv64-unknown-linux-gnu`: micron's `bits/__arch.hpp:65` `#error`s out with
-/// "Unsupported architecture", because its arch ladder at `:24`-`:65` has no RISC-V arm. So 16/16 is proven
-/// for the two LP64 targets micron does support and assumed to carry over, which is safe on the merits - both
-/// members are pointer-width and RISC-V is LP64 - but it is an assumption, and it is written here so a later
-/// reader can see that the figure is not board-measured. Upstream fibmalloc itself can never be measured on
-/// this board for the same reason (`fibmalloc-micron-dependency-sam.md` §5, i256 row).
+/// `--target=aarch64-linux-gnu`, re-run this session rather than taken from the dependency doc. The repro is
+/// committed at `probes-sam/chunk-layout-sam.cpp` (inert, built by no target; the command line is in its
+/// header). The same asserts cannot be compiled for `riscv64-unknown-linux-gnu`: micron's
+/// `bits/__arch.hpp:65` `#error`s out with "Unsupported architecture", because its arch ladder at
+/// `:24`-`:65` has no RISC-V arm - verified, that target fails the probe with exactly that error. So 16/16 is
+/// proven for the two LP64 targets micron does support and assumed to carry over, which is safe on the merits -
+/// both members are pointer-width and RISC-V is LP64 - but it is an assumption, and it is written here so a
+/// later reader can see that the figure is not board-measured. Upstream fibmalloc itself can never be measured
+/// on this board for the same reason (`fibmalloc-micron-dependency-sam.md` §5, i256 row).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C, align(16))]
 pub struct Chunk {
