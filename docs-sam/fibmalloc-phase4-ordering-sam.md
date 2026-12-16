@@ -375,13 +375,19 @@ Two hazards came out of actually running it this way, both worth repeating.
     board's silence is a separate observation.
 
 11. **My own verification claim in a progress summary was not reproducible at the moment I wrote it.** I
-    reported the `fence.tso` fix as confirmed by "LLM (`--show-encoding`), native GNU `as`, and LLVM
+    reported the `fence.tso` fix as confirmed by "LLVM (`--show-encoding`), native GNU `as`, and LLVM
     disassembly". LLVM gave the value; the `as` part I had not actually run that session, and when I went to
     look for the binary I found none, because I searched for a cross-prefix name (`riscv64-*-as`) on a host
     that *is* riscv64. The claim was true and is now backed by a real run (`/usr/bin/as`, GNU 2.47, emitting
     `0f 00 30 83`), but it was written as evidence while it was still only an intention. That is the same
     failure as lesson 7 in a smaller costume: reporting a check as done. The rule it points at is that a
-    summary line naming a tool should only name tools whose output is on screen.
+    summary line naming a tool should only name tools whose output is on screen. The same session repeated
+    that error in a second place: I accepted "`fence.tso` comes from the AcqRel CAS at `va.rs:177`" from a
+    worker's report, wrote it into a new document, and confirmed the worker's number in a reply. Reproducing
+    it took two commands and it fell apart — a standalone compile of that exact CAS emits `lr.d.aq` /
+    `sc.d.rl` with no fence at `-O` and none at `-O0`, the crate has no `fence(Ordering::AcqRel)` call, and
+    the copy in a debug binary sits in the un-inlined dispatch table of `core::sync::atomic::fence`, which
+    contains one fence for every ordering. Agreement between two sources is not verification of either.
 
 12. **Found three bad citations, then nearly reindexed the whole file.** The layout lane discovered the
     `__fib_diagnostic` coordinate was one line high, and reported that "the same offset applied to every

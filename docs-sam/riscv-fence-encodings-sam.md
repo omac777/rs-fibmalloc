@@ -33,25 +33,42 @@ nibble is the predecessor set.
 | `fence.tso` | `0x8330000f` | `fm=8, pred=rw, succ=rw` |
 | `pause` | `0x0100000f` | `fm=0, pred=w, succ=0` — the Zihintpause hint, see below |
 
-How often each appears in a real build of this crate (census of `fence*` in the disassembled
-`fibmalloc-core` test binaries, 2026-12-16, from the gate-strength lane): 281 `fence r,rw`, 56
-`fence rw,w`, 34 `fence rw,rw`, 27 `0x0100000f` (`pause`, from `spin_loop`), and exactly one `fence.tso`,
-attributed there to the `compare_exchange_weak(.., AcqRel, ..)` at `fibmalloc-core/src/va.rs:177`. Note
+Counts of `fence*` in the disassembled `fibmalloc-core` test binaries, from the gate-strength lane:
+281 `fence r,rw`, 56 `fence rw,w`, 34 `fence rw,rw`, 27 `0x0100000f` (`pause`, from `spin_loop`), and one
+`fence.tso`. Re-measuring the same-named artifact on this tree gives 278 / 53 / 31 / 24, so treat every one
+of those as specific to a build, not a property of the source: they move with inlining and with what else
+gets linked. A census without its artifact path and profile is not a number anyone can check.
+
 `0x0100000f` counts as `pause`, not as a fence, despite sharing the opcode.
 
-The lowering rule behind that census was re-measured here rather than taken on trust. `rustc -O
---emit=asm --crate-type=cdylib` over the four `atomic::fence` calls gives, in order:
-`AcqRel` → `fence.tso`, `SeqCst` → `fence rw,rw`, `Acquire` → `fence r,rw`, `Release` → `fence rw,w`. So
-`fence.tso` is what **any** AcqRel fence becomes on this target, not an artefact of one CAS — which is why
-the single site in the binary is worth understanding rather than shrugging off. The emitted ELF's target
-attribute string (`rv64i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zifencei2p0_zmmul1p0_zaamo1p0_zalrsc1p0_zca1p0_zcd1p0`)
-lists no `ztso`, so LLVM is choosing a short encoding the declared target has not promised.
+### What actually emits `fence.tso` here: nothing
 
-`pause` decodes to predecessor set `W`, successor set **empty**, on every valid form. The spec is
-explicit that this is by design, not a reserved-bit trick (quote below), and an empty successor set is
-precisely why it grants no ordering.
+The lowering rule is real and was measured directly. `rustc -O --emit=asm --crate-type=cdylib` over the four
+`atomic::fence` calls gives `AcqRel` → `fence.tso`, `SeqCst` → `fence rw,rw`, `Acquire` → `fence r,rw`,
+`Release` → `fence rw,w`. An earlier revision of this document then stated that the single `fence.tso` in
+the test binary came from the `compare_exchange_weak(.., AcqRel, ..)` at `fibmalloc-core/src/va.rs:177`. That
+attribution was wrong in both directions, and it was copied from a worker's report instead of reproduced:
 
-## Correcting two earlier claims in our docs
+- A compare-and-swap does **not** lower to a fence on this target. The same `compare_exchange_weak(..,
+  AcqRel, ..)` call compiled standalone emits `lr.d.aq` / `sc.d.rl` at `-O` and `lr.d.aq` / `sc.d` at
+  `-C opt-level=0`: the ordering is carried in the LR/SC bit encoding, with no separate fence instruction.
+  `va.rs:177` is therefore not a fence site at all.
+- The crate contains no `fence(Ordering::AcqRel)` call. `grep` over `fibmalloc-core/src` finds exactly two
+  explicit fences, `gate.rs:303` and `gate.rs:440`, both `SeqCst` (`fence rw,rw`).
+- The `fence.tso` seen in debug test binaries is inside the un-specialised body of
+  `core::sync::atomic::fence` itself, which at `-C debug-assertions=on` is emitted as a four-way dispatch
+  containing one of each: `0x0310000f`, `0x0230000f`, `0x8330000f`, `0x0330000f`, each followed by a jump to
+  a common exit. It is present because a generic function was not inlined and its ordering argument was not
+  constant-folded, not because any allocator code asks for TSO ordering.
+- In the shipped artifact it is absent. Extracting every member of `target/release/libfibmalloc_core.rlib`
+  (3 members, 614,744 bytes) and scanning for the byte sequence `0f 00 30 83` gives **zero** matches.
+
+So the Ztso exposure in the code this crate ships is nil, and the portability worry below applies to a
+hypothetical future `fence(Ordering::AcqRel)`, not to the current build. That is the useful conclusion, and
+it is worth stating precisely rather than as "we emit one of these": the way to establish it is the byte
+scan of the release rlib plus the standalone CAS probe, both of which are short.
+
+## Correcting three earlier claims in our docs
 
 1. **`fence.tso` is `0x8330000f`, not `0x8340000f`.** The old text said `fm=8, pred=0011, succ=0100`.
    `succ=0100` sets bit 2 of the successor nibble, which is not a defined predecessor/successor bit at
@@ -71,7 +88,11 @@ precisely why it grants no ordering.
    > ordering—hence, it truly is a HINT.
 
    The operational conclusion both documents drew (hint costs retirement time, grants no ordering) was
-   right; only the bit-level story was wrong.
+   right; only the bit-level story was wrong. `pause` decodes to predecessor set `W`, successor set
+   **empty**, on every valid form, and an empty successor set is precisely why it grants no ordering.
+3. **The `fence.tso` in a debug test binary is not our fence**, contrary to the first revision of this
+   document, which repeated a worker's attribution to `va.rs:177` without reproducing it. See the section
+   above: a CAS carries its ordering in `lr`/`sc` bits and emits no fence here at all.
 
 ## What the fence no-op rule actually says
 
@@ -88,16 +109,18 @@ nibble pairs, the remaining seven have an empty predecessor and/or successor set
 those seven** (`pred=W, succ=0`), which is the formal reason it mandates no ordering — it is not a
 fence with weak effects, it is a no-op encoding carrying a retirement hint.
 
-## Portability caveat on `fence.tso`
+## Portability caveat on `fence.tso`, if we ever call one on purpose
 
 The board's advertised ISA (`/proc/cpuinfo`, recorded in `fibmalloc-micron-dependency-sam.md` §6)
 contains neither `ztso` nor `zihintpause`, yet both instructions execute without trapping. For
 `fence.tso` that silence is not permission: the Ztso chapter says the extension "adds no new
 instructions to the base integer and floating-point instruction sets" and that conforming software
-"will not run correctly on implementations not supporting ext:ztso[]". A `fence.tso` emitted into a
-AcqRel path is therefore a fence whose *semantics* the platform has not promised. Where this repo
-depends on AcqRel ordering, the ordering must come from the atomics' semantics as the toolchain
-implements them, and any hand-written fence must be `rw,rw` / `r,rw` / `rw,w`.
+"will not run correctly on implementations not supporting ext:ztso[]". Per the section above, the current
+shipped artifact emits no `fence.tso` at all, so this is a rule for future code rather than a live defect.
+If an AcqRel fence is ever needed explicitly, write `fence(Ordering::SeqCst)` (→ `rw,rw`) or split it into
+`Release` then `Acquire` (`rw,w`, `r,rw`), and let the ordering come from the atomics themselves rather
+than from a fence whose encoding the platform has not promised. The `fence.tso` that `fence(AcqRel)`
+produces is LLVM's choice, not ours, and it is a choice this board has not agreed to honour.
 
 ## How to re-verify
 
