@@ -177,7 +177,14 @@ static RADIX_LOCK: SpinLock = SpinLock::new();
 /// `prot` must be a `libc::PROT_*` combination and `len` nonzero. Neither is a soundness precondition - a bad
 /// value just makes the syscall fail, which this reports as null - but both are contract the callers rely on
 /// for the mapping to be usable.
-fn map(len: usize, prot: i32) -> *mut u8 {
+///
+/// Crate-visible rather than module-private, because upstream declares this `inline` in `fib_region.hpp` and
+/// `arena.hpp` calls it directly and not only through [`back`]: `:93` maps a standby, and `:875`, `:880` and
+/// `:885` unmap the standby, window and direct objects. Module privacy here was an accident of where the
+/// function happened to be written, not a boundary the C++ has. It stays `pub(crate)` and not `pub`: the
+/// contract on `prot` and `len` is enforced by callers in this crate, and an outside caller could not be
+/// trusted to pair `unmap` with a mapping it owns.
+pub(crate) fn map(len: usize, prot: i32) -> *mut u8 {
     // SAFETY: `mmap` is a syscall that changes kernel address-space state the compiler cannot see, so it needs
     // an unsafe block even though it is not memory-unsafe from Rust's side. The return value is checked against
     // MAP_FAILED before anything is derived from it, and it is never dereferenced here.
@@ -199,7 +206,10 @@ fn map(len: usize, prot: i32) -> *mut u8 {
 /// `p`/`bytes` must denote a mapping this process owns, exactly. A partial or mismatched range fragments the
 /// mapping rather than failing cleanly, which is a correctness contract on the caller, not a soundness one:
 /// nothing here dereferences `p`.
-fn unmap(p: *mut u8, bytes: usize) {
+///
+/// Crate-visible for the same reason as [`map`], and with the same limit: `arena.hpp:875`-`:885` unmap
+/// directly. Callers outside this crate would have no way to prove the range is one they own.
+pub(crate) fn unmap(p: *mut u8, bytes: usize) {
     if !p.is_null() && bytes != 0 {
         // SAFETY: syscall with no effect on Rust-owned memory. The null and zero guards above keep the call
         // away from the two argument shapes munmap is documented to reject rather than act on.
