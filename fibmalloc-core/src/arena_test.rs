@@ -3823,3 +3823,484 @@ fn reclaim_for_does_not_discard_the_window_it_releases() {
         reclaim_teardown_all(&mut st, &mut ws);
     }
 }
+
+// ====================================================================== reserve_run (U1a)
+//
+// Upstream arena.hpp:295-339 is the grant path. It has four arms, in this order:
+//
+//   1. `possible != 0` -> take from `ranks[countr_zero(possible)]` directly.
+//   2. `possible == 0`, some parked rank >= this one has >= 2 runs -> release ONE victim
+//      (the *second* element) and then unconditionally break to arm 1 again.
+//   3. `possible == 0` and HOT_ENABLED and sizes[rank] > 8 -> try reclaim_for(rank).
+//   4. Still `possible == 0` -> prepare_window(FIB_UNITS, rank), repeat.
+//
+// The tests below cover each arm and the field writes and counter effects on every exit.
+// The state is built two ways depending on the arm:
+//
+// - The direct path and the field writes use real `prepare_window` state, because what is
+//   under test is that the grant lands in a live, mapped, tracked window whose tree and
+//   rank-list membership actually update.
+// - The parked arm and the reclaim arm need `possible == 0` for a specific rank with a
+//   specific set of higher resources in a very particular shape (parked heads, a full
+//   window that `can_reclaim` passes, an idle list that has nowhere to go). That state is
+//   not reachable through the normal public path without also landing on other arms
+//   first, so those tests hand-build windows the way `release_setup` does.
+//
+// `TOPOLOGY.sizes = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377]` is measured at the
+// top of this file. Two rank facts drive every number below:
+//
+// - LAYOUTS = [pages=15/max=5, pages=63/max=8, pages=255/max=11, pages=511/max=12]
+//   with the mask bits recorded in `measured_layout`. So a `reserve_run(rank)` on a fresh
+//   arena maps layout 0 for ranks 0..5, layout 1 for ranks 6..8, layout 2 for ranks 9..11,
+//   and layout 3 for rank 12.
+// - `sizes[rank] > 8` holds exactly for ranks 4 and up (sizes[4] = 8 is not >8; sizes[5]=13
+//   is the first strict greater). The reclaim arm is therefore reachable at rank 5 and
+//   above, and *not* at rank 4 or lower. That is the discriminator the two reclaim tests
+//   pin.
+//
+// The `free` counter for a first grant from a real mapped window equals
+// `LAYOUTS[i].pages - sizes[rank]` (from probe A): 15-1=14 (rank 0, layout 0);
+// 15-8=7 (rank 4); 15-13=2 (rank 5); 63-55=8 (rank 8).
+
+/// The window a `reserve_run` grant lives on, plus the page it landed on and the units the
+/// granted extent covers. Every field the tests below read hangs off this triple.
+unsafe fn grant_of(r: NonNull<Run>) -> (*mut Window, usize, usize) {
+    // SAFETY: the caller passes a run returned by `reserve_run`, whose window pointer it
+    // just set. `node` is a valid id in `TOPOLOGY.nodes`.
+    unsafe {
+        let w = r.as_ref().window.expect("reserve_run fills .window").as_ptr();
+        let node = crate::topology::TOPOLOGY.nodes[usize::from(r.as_ref().node)];
+        (
+            w,
+            usize::from(node.start),
+            usize::from(crate::topology::TOPOLOGY.sizes[usize::from(node.rank)]),
+        )
+    }
+}
+
+#[test]
+fn reserve_run_from_scratch_maps_a_window_and_grants_the_rank() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Fresh arena: no windows, `possible == 0`, so the walk must fall through arms 1-3 and
+    // map a window at arm 4. rank 0 forces LAYOUTS[0] because its max_rank is 5.
+    let r = st.reserve_run(0).expect("a rank-0 grant on a fresh arena");
+    unsafe {
+        let (w, at, units) = grant_of(r);
+        assert_eq!(st.window_count, 1, "arm 4 mapped exactly one window");
+        assert_eq!(at, 14, "layout-0 rank-0 grant lands on unit 14 (probe A)");
+        assert_eq!(r.as_ref().rank, 0, ":330 stores the *requested* rank, not `chosen`=1");
+        assert_eq!(units, 1, "sizes[0]");
+        assert_eq!((*w).layout, 0);
+        assert_eq!((*w).runs_in_use, 1, ":333");
+        assert_eq!((*w).pages_in_use, 1, ":334 moves by units, not by 1");
+        assert_eq!(
+            st.free_pages.load(Ordering::Relaxed),
+            14,
+            ":335 credits 15 pages, -:334 debits 1"
+        );
+        assert_eq!(
+            core::ptr::addr_of!((*w).runs[at]),
+            r.as_ptr(),
+            ":338 returns the slot it filled"
+        );
+    }
+    // SAFETY: `r` points at a run on a real mapped window; drain_windows owns the unmap.
+    unsafe { drain_windows(&mut st) };
+}
+
+#[test]
+fn reserve_run_grant_fills_every_field_the_cxx_sets_and_no_others() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Layout 1 for rank 6 (max_rank=8), so the window carries trim=false (window_count<8)
+    // and the address is region.base + at*FIB_UNIT (non-null).
+    let r = st.reserve_run(6).expect("rank-6 grant");
+    unsafe {
+        let (w, at, units) = grant_of(r);
+        let run = r.as_ref();
+        // `:327`-`:331` in upstream order:
+        assert_eq!(run.window, NonNull::new(w), ":327 stores the window");
+        assert_eq!(run.trim, (*w).trim, ":328 copies w.trim");
+        assert_ne!(run.node, crate::config::FIB_NIL, ":329 records the taken node");
+        assert_eq!(run.rank, 6, ":330 records the *requested* rank, not node.rank");
+        assert_eq!(run.address, (*w).region.base.wrapping_add(at * FIB_UNIT), ":331");
+        // The reset at `:326` is `Run::new()`, so every other field is at its default.
+        assert!(run.next.is_none() && run.prev.is_none(), ":326 clears the links");
+        assert!(!run.listed && !run.parked && !run.temporal, ":326 clears every cached flag");
+        assert_eq!(run.used, 0);
+        assert_eq!(run.retired, 0);
+        assert_eq!(run.cls, 0);
+        assert_eq!(run.tier, 0);
+        // sizes[6]=21.
+        assert_eq!(units, 21);
+        assert_eq!((*w).pages_in_use, 21);
+    }
+    unsafe { drain_windows(&mut st) };
+}
+
+#[test]
+fn reserve_run_picks_the_lowest_adequate_rank_not_the_requested_one() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Real grant at rank 5. That consumes bit 5 (L0 mask 100010), but the sync also
+    // leaves other bits set.
+    let r5 = st.reserve_run(5).expect("rank-5");
+    // Measured (`--nocapture` probe): a rank-5 take on L0 removes bit 5 and leaves exactly
+    // bit 1. The descent from the rank-5 root to a rank-5 node is empty (`source == want`),
+    // so the only mask change is losing bit 5; bit 1 was already advertised by the shape.
+    // The point below is that the *grant* is taken from the lowest adequate bit, which after
+    // this is bit 1 - so requesting rank 1 must succeed and must produce a sizes[1] extent.
+    assert_eq!(st.rank_mask, 0b10, "only bit 1 survives the rank-5 take");
+    let _ = r5;
+    // Request rank 1: `possible = mask & (~0u << 1)`, so bit 1 or bit 3 must be set. If
+    // `ranks[trailing_zeros]` returns a valid grant then chosen was bit 1 (lowest). A
+    // different choice would land on bit 3. `countr_zero` selects the lowest, so the tree
+    // must be the one whose bit is the trailing one.
+    let r1 = st.reserve_run(1).expect("rank-1 from lower bit");
+    unsafe {
+        // Only bit 1 is set, so chosen = trailing_zeros = 1, and the grant has sizes[1]=2.
+        // A port that ignored `chosen` and used `ranks[rank]` for a rank the list lacked would
+        // mis-grant; a port that clamped the choice upward would still land on bit 1 here but
+        // `reserve_run_uses_reclaim_when_no_capacity_and_the_rank_is_big_enough` pins upward.
+        let (_w, _at, units) = grant_of(r1);
+        assert_eq!(units, 2, "sizes[1]: the lowest set bit was taken");
+        assert_eq!(r1.as_ref().rank, 1, "the field is the *requested* rank either way");
+    }
+    unsafe { drain_windows(&mut st) };
+}
+
+#[test]
+fn reserve_run_maps_a_second_window_when_the_first_rank_list_cannot_be_reused() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Two rank-4 grants on a fresh arena. The first maps layout 0 (max_rank=5, 15 pages),
+    // takes a rank-4 node (sizes[4]=8) by descending from the rank-5 root, and leaves bits
+    // {1,3} advertised. The second has `possible == 0` at rank 4 (bits 1 and 3 are both
+    // below 4), no parked runs, and reclaim is skipped because sizes[4] = 8 is not `> 8`, so
+    // arm 4 maps again. Rank 4 is chosen deliberately over a rank-8 test: rank 8 has sizes 55
+    // which *does* trigger reclaim, so an equivalent test there reuses the same window and
+    // would not prove what its name claims.
+    let r1 = st.reserve_run(4).expect("first rank-4");
+    // The ladder cursor advances to layout 1 after the first window (`:200` `++next_layout`),
+    // so the second window is 63 pages, not 15 - this is the number a stale comment here got
+    // wrong, which is why it is measured, not reasoned.
+    let r2 = st.reserve_run(4).expect("second rank-4");
+    unsafe {
+        let (w1, _a1, _u1) = grant_of(r1);
+        let (w2, _a2, _u2) = grant_of(r2);
+        assert_ne!(w1, w2, "two windows are linked; the second grant is not on the first");
+        assert_eq!(st.window_count, 2, "arm 4 ran twice");
+        assert_eq!((*w2).layout, 1, "the ladder walked up; the second window is layout 1");
+        // free = (15 - 8) from window 0 + (63 - 8) from window 1 = 7 + 55 = 62.
+        assert_eq!(st.free_pages.load(Ordering::Relaxed), 62);
+    }
+    unsafe { drain_windows(&mut st) };
+}
+
+#[test]
+fn reserve_run_uses_reclaim_when_no_capacity_and_the_rank_is_big_enough() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Hand-built window with a single rank-11 grant (sizes[11]=233 > 8), so reclaim_for
+    // is the arm that can lift `possible`. Force the mask to zero so no direct take is
+    // possible; the reclaim_for walks this window and, because it is the *only* one, the
+    // release returns the whole tree to bits {2,4,7,9,11}. Then `possible` regrows, so
+    // `prepare_window` is never reached and `window_count` stays 0.
+    unsafe {
+        let (w, _id, _page, units) = release_setup(&mut st, 11, 0, 0, true);
+        (*w).layout = 3;
+        (*w).region.bytes = units * FIB_UNIT;
+        reclaim_chain(&mut st, &[w]);
+        st.rank_mask = 0;
+        let r = st.reserve_run(11).expect("reclaim arm grants");
+        let (gw, _at, _u) = grant_of(r);
+        assert_eq!(gw, w, "the grant came from the reclaimed hand-built window, not a new one");
+        assert_eq!(st.window_count, 0, "no new window was mapped on this path");
+        reclaim_teardown_all(&mut st, &mut [w]);
+    }
+}
+
+#[test]
+fn reserve_run_skips_reclaim_when_the_size_is_exactly_eight() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // sizes[4]=8. Upstream's condition is `> 8`, so this rank must *not* trigger reclaim.
+    // With one hand-built window on layout 3, a single rank-4 grant parked in a way the
+    // reclaim arm would have found, and mask 0, the reclaim arm must be skipped, so
+    // `prepare_window` runs, `window_count` grows, and the grant lands on a *new* window.
+    unsafe {
+        let (w, _id, _page, units) = release_setup(&mut st, 4, 0, 0, true);
+        (*w).layout = 3;
+        (*w).region.bytes = units * FIB_UNIT;
+        reclaim_chain(&mut st, &[w]);
+        st.rank_mask = 0;
+        let r = st.reserve_run(4).expect("arm 4 grant, not arm 3");
+        let (gw, _at, _u) = grant_of(r);
+        assert_ne!(gw, w, "reclaim was skipped, so a fresh window provided the grant");
+        assert_eq!(st.window_count, 1, "prepare_window mapped one window");
+        // The hand-built window has no mapping (`Window::new` leaves `region` zeroed), so it
+        // must not go through `drain_windows`, whose `discard_window` calls `unmap`. Detach
+        // and drop it first, then drain the one real window the grant path mapped.
+        reclaim_teardown_all(&mut st, &mut [w]);
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn reserve_run_parked_releases_the_second_element_not_the_head() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Park three rank-5 grants in three separate hand-built windows. `park` is a push at
+    // the head, so the list is [ws2, ws1, ws0]. Upstream `:304` reads `parked[i]->next`,
+    // which is the SECOND element, and splices it out, keeping the head parked.
+    unsafe {
+        let mut ws = Vec::new();
+        let mut pages = Vec::new();
+        for _ in 0..3 {
+            let (w, _id, page, units) = release_setup(&mut st, 5, 0, 0, true);
+            (*w).layout = 3;
+            (*w).region.bytes = units * FIB_UNIT;
+            st.park(&mut (*w).runs[page]);
+            ws.push(w);
+            pages.push(page);
+        }
+        // Head of parked[5] is the last-pushed ws[2].
+        let head_run = NonNull::new(&mut (*ws[2]).runs[pages[2]]).unwrap();
+        reclaim_chain(&mut st, &ws);
+        st.rank_mask = 0;
+        assert_eq!(st.parked_count[5], 3);
+        let r = st.reserve_run(5).expect("parked arm granted");
+        let (gw, _at, _u) = grant_of(r);
+        // The released victim is ws[1] (the second parked element); head ws[2] is unchanged.
+        assert_eq!(gw, ws[1], "the *second* parked run is the victim, not the head");
+        assert_eq!(st.parked_count[5], 2, ":306 debits by 1");
+        assert_eq!(st.parked[5], Some(head_run), ":305 splices the victim out, head stays put");
+        assert!(!(*gw).runs[_at].parked, ":307 clears the victim's parked flag");
+        reclaim_teardown_all(&mut st, &mut ws);
+    }
+}
+
+#[test]
+fn reserve_run_parked_releases_at_most_one_victim_per_call() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Three parked rank-5 windows, mask forced to 0. One call to `reserve_run` must still
+    // release exactly ONE victim: upstream `:310` breaks out of the parked walk right after
+    // the first `release_run`, whatever the mask now says. The observable proof is
+    // `parked_count[5]` going 3 -> 2, not 3 -> 0 or 3 -> 1-then-continue. `window_count`
+    // stays 0 because the one release regrows the mask enough to grant.
+    unsafe {
+        let mut ws = Vec::new();
+        for _ in 0..3 {
+            let (w, _id, page, units) = release_setup(&mut st, 5, 0, 0, true);
+            (*w).layout = 3;
+            (*w).region.bytes = units * FIB_UNIT;
+            st.park(&mut (*w).runs[page]);
+            ws.push(w);
+        }
+        reclaim_chain(&mut st, &ws);
+        st.rank_mask = 0;
+        let _r = st.reserve_run(5).expect("first parked release grants");
+        assert_eq!(st.parked_count[5], 2, ":310 breaks after exactly one release");
+        assert_eq!(st.window_count, 0);
+        reclaim_teardown_all(&mut st, &mut ws);
+    }
+}
+
+#[test]
+fn reserve_run_parked_walk_starts_at_the_requested_rank_not_at_zero() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Park two runs on rank 3, park two runs on rank 7. Request rank 5: the walk starts at
+    // i=5, so it must skip rank 3 entirely, find rank 7, release a rank-7 victim, which
+    // puts bit 7 in the mask, so chosen=7 and the grant comes from the rank-7 window.
+    unsafe {
+        let (w3, _id3, page3, units3) = release_setup(&mut st, 3, 0, 0, true);
+        let (w3b, _id3b, page3b, _u3b) = release_setup(&mut st, 3, 0, 0, true);
+        (*w3).layout = 3;
+        (*w3).region.bytes = units3 * FIB_UNIT;
+        (*w3b).layout = 3;
+        (*w3b).region.bytes = units3 * FIB_UNIT;
+        st.park(&mut (*w3).runs[page3]);
+        st.park(&mut (*w3b).runs[page3b]);
+        let (w7, _id7, page7, units7) = release_setup(&mut st, 7, 0, 0, true);
+        let (w7b, _id7b, page7b, _u7b) = release_setup(&mut st, 7, 0, 0, true);
+        (*w7).layout = 3;
+        (*w7).region.bytes = units7 * FIB_UNIT;
+        (*w7b).layout = 3;
+        (*w7b).region.bytes = units7 * FIB_UNIT;
+        st.park(&mut (*w7).runs[page7]);
+        st.park(&mut (*w7b).runs[page7b]);
+        reclaim_chain(&mut st, &[w3, w3b, w7, w7b]);
+        st.rank_mask = 0;
+        let _ = st.reserve_run(5).expect("rank-5 grant, victim from rank-7 parked list");
+        // rank 3 was skipped: parked_count[3] is still 2.
+        assert_eq!(st.parked_count[3], 2, "the walk starts at `:302` i = rank, not 0");
+        assert_eq!(st.parked_count[7], 1, "and stopped after one release at rank 7");
+        reclaim_teardown_all(&mut st, &mut [w3, w3b, w7, w7b]);
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "exceeds MAX_RANK"))]
+#[cfg_attr(not(debug_assertions), should_panic(expected = "index out of bounds"))]
+fn reserve_run_rejects_a_rank_no_window_can_satisfy_in_debug() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // MAX_RANK=12, so rank 13 fails the debug_assert and in release would panic on the
+    // layout-ladder walk at `LAYOUTS[4]`. Same shape as the prepare_window version above:
+    // both profiles must reject, with different messages, and neither passes vacuously.
+    // Without `should_panic` an earlier draft of this test ran the debug assert *and*
+    // survived because the caller ignored the panic. Here the panic is the point: it is the
+    // proof that `debug_assert` at arena.rs:2809 actually fires for the grant entry too.
+    let _ = st.reserve_run(MAX_RANK + 1);
+    // Unreachable in both profiles; the drain keeps a hypothetical non-panicking profile
+    // from leaking the mapped window into the next test's `mapped_bytes` baseline.
+    unsafe { drain_windows(&mut st) };
+}
+
+#[test]
+fn reserve_run_advances_the_window_only_when_provisioned() {
+    let _s = serialise();
+    // `:336`-`:337` in the C++ is `if constexpr(!PERSISTENT_MODE) if (provisioned)`. Both
+    // the compile-time and the runtime half must agree to run. This profile has
+    // PERSISTENT_MODE=false (config.rs:260), so `provisioned` alone gates the call.
+    //
+    // Fresh state has `provisioned == false`, so the other fourteen tests never reach
+    // `advance_window` and could not tell its presence from its absence. This test is the
+    // discriminator, and the observable is the standby: measured (`--nocapture`), a run of
+    // six rank-0 grants leaves `standby` null on every grant when `provisioned` is false, but
+    // the fourth grant (free_pages 14->11) populates `standby` when `provisioned` is true.
+    // That difference is the whole `advance_window -> prepare_window(batch, 0)` pre-touch.
+    // So a port that dropped the `provisioned` guard (always advances) fails the control half
+    // below, and a port that dropped the call entirely fails the provisioned half.
+    //
+    // The window `advance_window` reads is `w` with `:334` already applied, which is the
+    // order the comment at `:3019`-`:3023` says matters; a call hoisted above `pages_in_use
+    // += units` would project the window as less committed and pre-touch a different amount.
+
+    // Control: four grants with the flag clear, then the standby must still be null.
+    let mut st = ArenaState::new();
+    for _ in 0..4 {
+        // `reserve_run` is a safe method; a fresh rank-0 grant always succeeds because arm 4
+        // maps a window whenever the mask is empty.
+        let _ = st.reserve_run(0).expect("control grant");
+    }
+    assert!(st.standby.is_none(), "not provisioned: advance_window never runs, no standby");
+    // SAFETY: these are only the windows `prepare_window` mapped; drain owns the unmapping.
+    unsafe { drain_windows(&mut st) };
+
+    // Provisioned: the same four grants, but now the standby has to appear by the fourth.
+    let mut st = ArenaState::new();
+    st.provisioned = true;
+    for _ in 0..4 {
+        let _ = st.reserve_run(0).expect("provisioned grant");
+    }
+    assert!(st.standby.is_some(), "provisioned: advance_window pre-touched a standby");
+    // A standby the advance left behind is not on any tracked list, so `drain_windows` (which
+    // walks `windows` and `idle_window`) would leak the mapping. Fill it first: `prepare_window`
+    // moves a full standby onto `windows`.
+    while st.standby.is_some() && st.prepare_window(FIB_UNITS, 0) {}
+    st.provisioned = false;
+    unsafe { drain_windows(&mut st) };
+    assert_eq!(
+        st.mapped_bytes.load(Ordering::Relaxed),
+        0,
+        "everything advance_window mapped came back"
+    );
+}
+
+#[test]
+fn reserve_run_debits_free_pages_by_the_granted_extent() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // sizes[5]=13 on a 15-page layout-0 window; free=2 after one grant (15-13=2, probe A).
+    let _r = st.reserve_run(5).expect("rank-5 grant");
+    assert_eq!(st.free_pages.load(Ordering::Relaxed), 2);
+    // Releasing the run restores the whole 13-page extent, and `prepare_window` originally
+    // credited 15 pages (region.bytes/FIB_UNIT at :199). So a grant+release cycle leaves
+    // free_pages back at 15.
+    unsafe {
+        let (w, at, units) = grant_of(_r);
+        st.release_run(&mut *w, at, false);
+        let _ = units;
+    }
+    assert_eq!(st.free_pages.load(Ordering::Relaxed), 15, "a grant+release pair nets to zero");
+    unsafe { drain_windows(&mut st) };
+}
+
+#[test]
+fn reserve_run_resets_a_recycled_page_so_no_stale_flag_survives() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // A slot that already carries a run must not leak that run's flags into the new grant.
+    // Upstream's `:327` is `w.runs[at] = {}`. A Rust `*r = Run::new()` at :2991 does the
+    // same. The observable half is: if a previous run on that slot had `parked`, `listed`,
+    // `temporal`, `retired`, `cls`, `tier`, or a `next`/`prev` link, the new grant has none
+    // of that. The way to force a collision is to release the first grant back into the
+    // tree, then take the same rank again so the tree hands the same node back, landing on
+    // the same slot.
+    let r1 = st.reserve_run(0).expect("first");
+    unsafe {
+        let (w, at1, _u) = grant_of(r1);
+        // Dirty the slot with flags a real release would leave behind.
+        (*w).runs[at1].parked = true;
+        (*w).runs[at1].listed = true;
+        (*w).runs[at1].temporal = true;
+        (*w).runs[at1].retired = 7;
+        (*w).runs[at1].cls = 9;
+        (*w).runs[at1].tier = 3;
+        st.release_run(&mut *w, at1, false);
+        let r2 = st.reserve_run(0).expect("second on same slot");
+        let (_w2, at2, _u2) = grant_of(r2);
+        assert_eq!(at1, at2, "same page came back (rank 0 is a single-unit block at :322)");
+        assert!(!r2.as_ref().parked, ":326 wipes the parked bit");
+        assert!(!r2.as_ref().listed, ":326 wipes the listed bit");
+        assert!(!r2.as_ref().temporal, ":326 wipes the temporal bit");
+        assert_eq!(r2.as_ref().retired, 0);
+        assert_eq!(r2.as_ref().cls, 0);
+        assert_eq!(r2.as_ref().tier, 0);
+        assert!(r2.as_ref().next.is_none() && r2.as_ref().prev.is_none());
+    }
+    unsafe { drain_windows(&mut st) };
+}
+
+#[test]
+fn reserve_run_sync_ranks_lifts_the_bit_only_if_the_taken_mask_changes() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // The `sync_ranks(before, after)` call at :322 is the whole reason rank_mask ever
+    // loses or gains a bit. Before the take, the tree's mask has some set; after, it may
+    // or may not. The invariant: `rank_mask` at bit `chosen` equals "any window in
+    // `ranks[chosen]` still advertises that bit." The simplest way to check: after a rank-5
+    // grant on a layout-0 window (mask 100010 = bits 1 and 5), bit 5 must be gone from
+    // `rank_mask` because the tree has no rank-5 block left to advertise.
+    let _ = st.reserve_run(5).expect("grant");
+    assert_eq!(st.rank_mask & (1 << 5), 0, ":323-:324 sync_ranks must have cleared bit 5");
+    // The bits that the split left behind must still be advertised, because the tree has
+    // them: rank_mask now has {bit 1, bit 3} from the descent's left siblings (probe A).
+    assert_ne!(st.rank_mask, 0, "split siblings are still advertised");
+    unsafe { drain_windows(&mut st) };
+}
+
+#[test]
+fn reserve_run_after_release_and_reserve_returns_the_page_to_the_tree() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Round-trip: grant, release, grant again. The second grant has to be able to succeed
+    // without mapping a new window, because release_run put the extent back. The observable
+    // consequence: window_count stays at 1 across the two grants, and `pages_in_use`
+    // returns to `units` after the second grant (not to `2 * units`).
+    let r1 = st.reserve_run(0).expect("first rank-0 grant");
+    unsafe {
+        let (w, at, units) = grant_of(r1);
+        st.release_run(&mut *w, at, false);
+        let r2 = st.reserve_run(0).expect("second rank-0 grant after release");
+        let (w2, at2, _u2) = grant_of(r2);
+        assert_eq!(w, w2, "same window; no new one was mapped");
+        assert_eq!(at, at2, "same page: the tree reused the node it just got back");
+        assert_eq!((*w2).pages_in_use, units as u16, "one grant on the window, not two");
+    }
+    unsafe { drain_windows(&mut st) };
+}
