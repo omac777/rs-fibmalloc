@@ -528,3 +528,76 @@ only past the `if ( r->cls )` block at `:788`-`:805`, which returns on every pat
 callers at `:995`, `:1018`, `:1032` each test `!r.cls` first), but `list_run` is *not* `cls != 0` only -
 `vacate_slot` at `:480` is unguarded and `spill_hot` (`:466`) can hand it a class-0 run - so the domains
 overlap and the obligation is real. Left for U3b because `arena.rs` is not the file claimed this turn.
+
+## 12. U3b landed, and the two claims in section 11 that measurement reversed
+
+U3b is closed by `8ac250f` (`take_parked` with its chain), tested by `b44fc31` and `8d9fe68`, and
+documented by `249d239`. Five functions now sit at `arena.rs:3061`-`:3315`: `release_run_for`,
+`store_slot`, `vacate_slot`, `spill_hot`, `take_parked`. The battery is 20 tests over four prefixes;
+`cargo test -p fibmalloc-core --lib` reports 227 passed in the default profile and 226 under
+`--all-features`, which is the expected one-test difference from the magazine shape.
+
+Section 2 item 4 predicted the shape correctly: `take_parked` could not be ported without pulling
+`spill_hot` -> `store_slot` -> `vacate_slot` up from U4, because `take_parked` calls `spill_hot` at
+`:545` and leaving it out would have been a `TODO(U4)` hole in the middle of the lane's own closing
+unit. The preferred branch was taken for the reason given there: `store_slot` bottoms out in
+`Magazine::put` (`runs.rs:655`), which shipped in U1, so the chain adds no new state. Only
+`release_run` and `evict` were already present from the promoted set, and `reclaim_subtree` stays
+where it was moved, not deferred - see the last paragraph here.
+
+**Section 11's `park` claim was wrong, and the correction landed.** That section recorded the
+suspicion that "`a run reaches here already detached by `unlink_run`" did not describe either upstream
+caller, and left it open rather than inheriting it into U3b. Checked against the vendored tree:
+`unlink_run` has exactly three call sites - `:418` in `release_run`, `:518` in `take_slot`, `:1240` in
+`evict` - and `park` is called at `:570` and `:812`, neither of which is reached through any of the
+three. So the sentence justified not writing `prev` with a fact that is false. `park`'s doc now states
+the real invariant instead: the parked list has no backward link, and `park` overwrites the same
+`next` the class list uses, so a caller that parks a listed run corrupts both lists and `park` cannot
+prevent that. The obligation belongs to callers, which is where upstream puts it.
+
+Two coordinates in that same paragraph needed re-deriving while checking it. `cache_whole`'s three
+callers are at `:997`, `:1018`, `:1034`, not `:995`/`:1018`/`:1032`; `:1018` was right and the other
+two were each two lines low. And the claim that `spill_hot` (`:466`) "can hand `list_run` a class-0
+run" is true only through `store_slot` -> `vacate_slot` -> `list_run`, i.e. when the magazine refuses
+the put - `spill_hot` itself calls neither `list_run` nor `release_run` directly. The conclusion is
+unaffected: `cls == 0` runs are listed, `new_small` links them at `:454` and `vacate_slot` relinks at
+`:480`, so the parked and listed domains do overlap and the caller obligation is real.
+
+**A `page` equivalence that was not an equivalence.** The chain harness (`scripts/mutate-take-parked-sam.py`)
+started with three mutants filed as profile-equivalent and expected to survive. One of them,
+`rr_for: page 0 not node.start`, was filed on the strength of a single measurement: the first
+`reserve_run(4)` grants at page 0. That measurement was correct and the inference from it was not. A
+*second* grant lands at page 55 of a fresh window, so hard-coding page 0 resolves the wrong run for
+every grant after the first, which is the common case. It is now an ordinary mutant and it dies, in
+`vacate_slot_releases_a_run_that_is_not_on_page_zero`. The general lesson is the one this lane keeps
+re-learning: one observed instance is not the profile, and an equivalence claim needs the enumeration
+behind it, not an example.
+
+Same story for two of the bitmap mutants. `vacate: word index hardcoded 0` and
+`vacate: shift by slot not slot%64` were filed as equivalents because no test in the original 14 used
+a slot at or past 64, which was true when written. Both are real gaps once
+`vacate_slot_sets_a_bit_in_the_second_word` vacates slot 70. They were moved out of the equivalence
+block rather than deleted, so the harness records that they were once invisible and are now not.
+
+**The harness, and what it took to get there.** First pass: `killed=30 survived=8`. Three of the eight
+were the documented equivalents; five were genuine gaps - `take: keep r.next` (the pop test checked the
+bucket and the survivor but never the popped run's own links), `vacate: always re-list` and
+`vacate: never re-list` (every existing test set `listed = true`, so the `:480` gate was unobserved in
+both directions), `vacate: drop class bound`, and `spill: store slot 0 not item.slot` (the flushed slot's
+*value* was never read back). `8d9fe68` closes them with six tests. Final pass: `killed=39 survived=1
+invalid=0 restored=yes`, the one survivor being `take: EMPTY -> null ptr/len 7`, unobservable because
+the rank-bound assert fires first under `debug_assertions`.
+
+One implementation detail worth carrying into U4: `vacate_slot_skips_an_out_of_range_class` sets
+`listed = false` deliberately. The class guard sits *inside* the empties-then-file arm, so after the
+guard skips the filing the run falls through to `:480`, where `list_run` has its own bound and returns
+without writing `active[129]`. A `listed = true` run instead reaches `release_run_for` -> `release_run`
+-> `unlink_run`, and `unlink_run` does not re-check `cls` on the head branch (`arena.rs:1815`), so the
+teardown would index `active` out of bounds and the test would fail for the wrong reason. The two
+guards in `vacate_slot` and `list_run` are load-bearing together.
+
+`reclaim_subtree` remains unported, and not as a deferral: `SUBTREE_RECLAIM` is `false` on the shipped
+riscv64 profile (`config.rs:316`, hard-asserted off at `config.rs:448`), so upstream's
+`if constexpr (__fib_subtree_reclaim)` at `:283`-`:284` is a compile-time no-op. It is represented by
+the comment at the `reclaim_for` call site (`arena.rs:2642`) rather than a dead call, so a future flip
+of the constant shows up as a missing symbol. U3b is complete with it absent.
