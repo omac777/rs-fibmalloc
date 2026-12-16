@@ -18,6 +18,13 @@ because it counts `atom::` calls only), then walk the callers to find the thread
 Rust field only when every access is on one thread, because in Rust a plain field reached by two threads is UB
 there is no volatile, and shared mutable needs unsafe plus the compiler is entitled to assume single-thread access.
 
+Two grep traps showed up while doing this, and both produced a wrong count at some point in this project. A search
+for `atom::` misses every *plain* access, which is how the arena counters nearly got declared plain. A search for
+the receiver name misses accesses through a cast: `__fib_direct::live` has eight sites, not seven, because
+`arena.hpp:1522` reaches it as `static_cast<__fib_direct *>(r)->live` and a pattern written as `d->live` or
+`direct->live` does not match it. Counting by field name alone rather than by lvalue is the general fix, and it is
+why the site lists below are given as explicit line numbers.
+
 ## Results
 
 | location | verdict | Rust declaration |
@@ -38,9 +45,12 @@ there is no volatile, and shared mutable needs unsafe plus the compiler is entit
 
 `bool live{}` in `__fib_direct`, reached at eight places, not the four an earlier draft claimed
 (`arena.hpp:627`, `:756` release stores; `:679`, `:1053`, `:1347` acquire loads; plain `:647`, `:725`, `:1522`).
-Foreign threads reach it through `__remote_push` and the static `__containing_block`, which has no owner check, so
-it must be genuinely atomic. Owner-thread sites use `Relaxed`: measured on this board a relaxed load/store emits
-bare `lb`/`sb`, identical to a plain bool, so the atomic type costs nothing there.
+The plain read at `:1522` is in `__is_cached` and is owner-guarded at `:1521`, and it is written as
+`static_cast<__fib_direct *>(r)->live`, which is why a grep keyed on the receiver name under-counts the field. It is
+re-checked here precisely because two earlier counts of this one field were wrong. Foreign threads reach it through
+`__remote_push` and the static `__containing_block`, which has no owner check, so it must be genuinely atomic.
+Owner-thread sites use `Relaxed`: measured on this board a relaxed load/store emits bare `lb`/`sb`, indistinguishable
+from a plain bool, so the atomic type costs nothing there.
 
 ### 2. `__mpsc_free_queue::__head` stays plain
 
