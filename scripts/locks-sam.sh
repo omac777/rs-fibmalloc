@@ -89,10 +89,22 @@ lease_live() {
 }
 
 with_mutex() {
-  local i=0
+  # The mutex is a mkdir lock with a RETURN/INT/TERM cleanup trap, which covers every normal and signalled
+  # exit - but NOT SIGKILL, and not a shell torn down with the trap still armed. My own backgrounded test run
+  # did exactly that and left .mutex behind, which then blocked EVERY locks call for the next two minutes with
+  # "mutex held too long". A lock with no timeout turns one dead worker into a stalled team: the same flaw I
+  # only just wrote a sentence about for the lease, present in the mutex the whole time and hit for real.
+  # No legitimate held section takes 30 seconds, so an older dir is provably abandoned and gets taken.
+  local i=0 nowts age
   while ! mkdir "$MU" 2>/dev/null; do
+    nowts=$(date -u +%s)
+    age=$(( nowts - $(stat -c %Y "$MU" 2>/dev/null || echo "$nowts") ))
+    if [ "$age" -gt 30 ]; then
+      rmdir "$MU" 2>/dev/null && printf '%s\tSTEAL-STALE-MUTEX\t%s\t-\tage=%ss\n' "$(now)" "$OWNER" "$age" >> "$HIST"
+      continue
+    fi
     i=$((i + 1))
-    if [ "$i" -gt 500 ]; then echo "locks: mutex held too long, refusing to spin" >&2; return 1; fi
+    if [ "$i" -gt 1500 ]; then echo "locks: mutex held too long (waited 30s, .mutex age=${age}s), refusing to spin" >&2; return 1; fi
     sleep 0.02
   done
   trap 'rmdir "$MU" 2>/dev/null' RETURN INT TERM
