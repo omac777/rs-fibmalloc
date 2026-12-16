@@ -19,7 +19,7 @@
 //! |---|---|---|---|
 //! | `__fib_run::live` | plain `u8[128]` | `atom::load` acquire `:161`, `atom::store` release `:299` | **yes** |
 //! | `__fib_window::start` | plain `u16[511]` | `atom::load` acquire `arena.hpp:670`, `atom::store` release `:347`, `:419` | **yes** |
-//! | `__fib_direct::live` | plain `bool` | `atom::store` release `arena.hpp:627`, `:756`; `atom::load` acquire `:1053`, `:1347` | deferred to phase 4 |
+//! | `__fib_direct::live` | plain `bool` | 8 accesses: `atom::store` release `arena.hpp:627`, `:756`; `atom::load` acquire `:679`, `:1053`, `:1347`; plain read/write `:647`, `:725`, `:1522` | **yes**, see below |
 //! | `__fib_run::window` | plain pointer | no atomic access | no |
 //! | `__fib_lengths::requested` | plain `u16[128]` | `atom::store`/`load` `:121`, `:127` | member erased, see below |
 //! | `__fib_deferred::claimed` | plain `usize[128]` | none | member erased, see below |
@@ -40,9 +40,25 @@
 //! arrays would add 256 and 1024 bytes per run to model branches that cannot execute. Revisit if a switch is
 //! turned on; each type says so at its definition.
 //!
-//! `__fib_direct::live` is the one field with real, reachable atomic access that stays plain. Deliberate: all
-//! four of its accesses are in arena, so the decision gets made once in phase 4 with the whole pattern in view,
-//! rather than half-here and half-there.
+//! `__fib_direct::live` is atomic, and the reason is a Rust constraint rather than a perf judgement. Upstream
+//! reaches the same `bool` through both plain and atomic access depending on the call site, which is a data race
+//! in C++ terms but harmless in practice for a byte that only ever goes 0/1. Rust cannot spell that: a field is
+//! either plain (so `&mut` access could be aliased against an atomic read) or atomic, so the mixed pattern
+//! forces the atomic spelling, and the plain sites become `Relaxed` accesses.
+//!
+//! That costs nothing on this target. Measured on riscv64 with the shipping toolchain, a `Relaxed` load/store of
+//! an `AtomicBool` compiles to bare `lb`/`sb`, identical to a plain bool access, while the two cross-thread
+//! sites need the acquire/release forms, which are one `fence r,rw` / `fence rw,w` each. So the owner-thread
+//! sites keep upstream's generated code and only the genuinely shared ones pay.
+//!
+//! Which sites are shared is what the call graph decides, and it is not all of them. `dedicated` (`:620`) and
+//! `__is_cached` (`:1518`) are behind an `owner == this` test, and `release` (`:716`) reaches the field only from
+//! `:725`/`:756` after its own guard at `:719`, so those run on the owning thread. Two do not:
+//! `__remote_push` (`:1335`), which `tapi.hpp:249` only calls when `owner != me`, making its acquire load a real
+//! cross-thread read; and `__containing_block` (`:1048`), which is `static` with no owner check anywhere in it,
+//! called from `malloc.hpp:376`, `:398` and `:662` on whatever thread happens to free. `extent` (`:675`) is
+//! itself unguarded but its two callers at `:1134` and `:1264` both test ownership first, so in the shipped
+//! configuration it is owner-thread too - worth rechecking if phase 4 adds a caller.
 //!
 //! # The size-class table is computed, not transcribed
 //!
@@ -67,7 +83,7 @@ use crate::config::{
 use crate::region::Region;
 use crate::tree::FibTree;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU8, AtomicU16, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicUsize, Ordering};
 
 /// `__fib_max_run`/`__fib_direct_limit` are already in `config` (`FIB_MAX_RUN`, `FIB_DIRECT_LIMIT`).
 pub use crate::config::{FIB_DIRECT_LIMIT, FIB_MAX_RUN};
@@ -525,11 +541,17 @@ pub struct Direct {
     pub capacity: usize,
     /// Which cache bin this was served from. `cache_bin`.
     pub cache_bin: usize,
-    /// Still live. Plain on purpose: arena accesses it atomically (`arena.hpp:627`, `:756` release-store;
-    /// `:1053`, `:1347` acquire-load), and that pattern is what the phase-4 pass over arena resolves field by
-    /// field with all four sites in view. Deciding it here would split one choice across two phases;
-    /// `Window::start` and `Run::live` are atomic in this file because those *are* this file's primitives.
-    pub live: bool,
+    /// Still live. Atomic, because `__remote_push` and `__containing_block` read it from a thread that is not
+    /// the owner while `dedicated` and `release` write it on the owning thread; the call-graph argument and the
+    /// measured cost are in the module docs. Upstream's three plain sites become `Relaxed`, which codegen shows
+    /// is the same instruction sequence, so fidelity here costs nothing.
+    ///
+    /// Ordering at each site, so phase 4 does not have to re-derive it: `dedicated` release-store on adoption
+    /// (`:627`) and plain write on fresh allocation (`:647`, Relaxed - no other thread can see the object yet);
+    /// `release` release-store (`:756`); `extent` acquire-load (`:679`), `__containing_block` acquire-load
+    /// (`:1053`, cross-thread), `__remote_push` acquire-load (`:1347`, cross-thread); `release` plain read
+    /// (`:725`) and `__is_cached` plain read (`:1522`), both owner-thread, so Relaxed.
+    pub live: AtomicBool,
     /// Temporal reuse eligible. `temporal`.
     pub temporal: bool,
     /// Retire bookkeeping. `deferred`.

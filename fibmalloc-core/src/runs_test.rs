@@ -663,3 +663,40 @@ fn window_footprint_is_in_the_expected_order_of_magnitude() {
     // a growth in that struct shows up as a failure with a name instead of as an unexplained footprint change.
     assert!(size_of::<Deferred>() <= size_of::<Run>(), "deferred must not dominate a run");
 }
+
+/// `Direct::live` was changed from `bool` to `AtomicBool` on the argument that it costs nothing. The load-bearing
+/// fact behind that is that the two types are interchangeable in any layout: same size, same alignment. Given
+/// that, substituting one for the other cannot change the size, alignment, or field order of a struct in any
+/// repr, so that is what gets checked.
+///
+/// An earlier version of this test compared `Direct` against a `#[repr(C)]` mirror with `live: bool`. That was
+/// invalid, and it failed loudly: `Direct` carries no repr attribute, so Rust is free to order its fields, and
+/// the `offset_of` comparison reported 128 against 72. Its size assertion had passed only by coincidence of
+/// padding. Comparing a default-repr struct field-by-field against a C-layout mirror tests the repr, not the
+/// change, so the same-repr pair below is the comparison that actually means something.
+#[test]
+fn atomic_bool_is_layout_interchangeable_with_bool() {
+    assert_eq!(size_of::<AtomicBool>(), size_of::<bool>());
+    assert_eq!(align_of::<AtomicBool>(), align_of::<bool>());
+    #[repr(C)]
+    struct WithBool {
+        region: Region,
+        capacity: usize,
+        live: bool,
+        temporal: bool,
+    }
+    #[repr(C)]
+    struct WithAtomic {
+        region: Region,
+        capacity: usize,
+        live: AtomicBool,
+        temporal: bool,
+    }
+    assert_eq!(size_of::<WithBool>(), size_of::<WithAtomic>());
+    assert_eq!(align_of::<WithBool>(), align_of::<WithAtomic>());
+    assert_eq!(
+        core::mem::offset_of!(WithBool, temporal),
+        core::mem::offset_of!(WithAtomic, temporal),
+        "the field following live must not move"
+    );
+}

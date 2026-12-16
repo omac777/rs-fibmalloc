@@ -392,7 +392,8 @@ From the owner, enforced per-project and never globally:
    windows, direct allocations, cached-slot magazines and the size-class table. Introduce `unsafe` here, one
    invariant comment per block.
    **Done (2026-12-15): `va.rs` + `region.rs` + `sync.rs` landed at `37aca96` (62 tests); `runs.rs` at `444da02`
-   brings the total to 93 default-feature tests, plus 92 under `--all-features`.** Every type and method in
+   took that to 93 default-feature tests (92 under `--all-features`), and the layout test added when
+   `Direct::live` was resolved brought it to 94 / 93.** Every type and method in
    `fib_runs.hpp` is represented, checked by comparing the header's function names against the module's: the only
    apparent gap, `inside`, is upstream's parameter name for the predicate `evict` takes, and it is a closure
    argument here rather than a method.
@@ -456,6 +457,20 @@ From the owner, enforced per-project and never globally:
    has landed (`docs-sam/fibmalloc-micron-dependency-sam.md`, 2026-12-15), and it changes the plan for this phase:
    44 live `atom::*` uses sit on **plain, non-atomic** fields across 11 distinct storage locations, so the
    porting work is making those fields actually atomic, not transliterating the access sites.
+   - First one resolved: `__fib_direct::live` is now `AtomicBool` (`runs.rs`). Upstream reads and writes the same
+     `bool` through both plain and atomic access, which Rust has no spelling for - a field is either plain or
+     atomic - so the mixed pattern forces atomic, and the plain sites become `Relaxed`. Deciding which sites
+     actually need ordering means reading the call graph rather than the access syntax: `__remote_push`
+     (`arena.hpp:1335`) is reached from `tapi.hpp:249` only when `owner != me`, and `__containing_block`
+     (`:1048`) is `static` with no owner test at all, so those two are genuinely cross-thread. `dedicated`,
+     `extent`, `release` and `__is_cached` are each behind an ownership check, directly or at their callers.
+     Cost was measured rather than assumed: on riscv64 an `AtomicBool` `Relaxed` load/store compiles to bare
+     `lb`/`sb`, indistinguishable from a plain bool, while acquire and release each add one `fence`.
+   - Recorded as a lesson: the Phase 3 write-up said `direct::live` had **four** atomic accesses and deferred the
+     decision on that basis. The real number is eight, three plain and one acquire load (`arena.hpp:679`) having
+     been missed. Same class of error as the `__fib_deferred::live` field above: a confident count derived from a
+     partial grep. Re-deriving the number in phase 4 is what changed the answer, so the deferral was the right
+     call even though its stated evidence was wrong.
 5. `fibmalloc` (`GlobalAlloc`) and `fibmalloc-abi` (C symbols).
 6. Tests from the invariant set, then soak/concurrency/RSS-reclaim.
 7. `inspect.rs` with generated offsets, last.

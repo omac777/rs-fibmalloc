@@ -17,8 +17,8 @@ in `docs-sam/fibmalloc-rust-port-design-sam.md` §12.
 |---|---|---|
 | 1 | `config.rs`, `topology.rs`: compile-time Fibonacci topology, riscv64 config profile | done, byte-parity with upstream confirmed, rlib footprint proven |
 | 2 | `tree.rs`: runtime Fibonacci buddy tree (`track`/`insert`/`erase_buddy`/`init`/`take`/`release`) | done, `no_std`, zero `unsafe` |
-| 3 | `va.rs`, `region.rs`, `sync.rs`, `runs.rs`: VA reservation, address translation, radix index, runs, windows, direct allocations, cached-slot magazines, size-class table | done: `37aca96` + `444da02`, 93 tests, first `unsafe` in the port |
-| 4 | `arena.rs`, `mpsc.rs`: guard pages, per-worker arenas, owner inbox, remote free path, reclaim | not started |
+| 3 | `va.rs`, `region.rs`, `sync.rs`, `runs.rs`: VA reservation, address translation, radix index, runs, windows, direct allocations, cached-slot magazines, size-class table | done: `37aca96` + `444da02`, first `unsafe` in the port |
+| 4 | `arena.rs`, `mpsc.rs`: guard pages, per-worker arenas, owner inbox, remote free path, reclaim | started: `Direct::live` atomicity resolved, `AtomicBool` |
 | 5 | `GlobalAlloc` and the `fibmalloc-abi` C symbols | not started |
 | 6 | Invariant test suite, then soak / concurrency / RSS-reclaim | not started |
 | 7 | `inspect.rs` with generated offsets | not started |
