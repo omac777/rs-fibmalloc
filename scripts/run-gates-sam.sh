@@ -338,6 +338,42 @@ else
   CITE_RC=1
 fi
 
+BARE_LOG=$SCRATCH/fib-bare-citations-sam.log
+say "--- bare citations: scripts/check-bare-citations-sam.sh (log: $BARE_LOG)"
+# Neither stage above can see a bare `:NNN`: check-cited-drift-sam.sh:80 collects only
+# `(rs|md|cpp):[0-9]+` and check-citations-sam.sh:201's cite_re requires a filename extension, so arena.rs's
+# 797 bare citations are in a form no gate parses (the same file has 168 qualified-with-line-number, the 169th
+# being on an ignore-marked line). This stage range-checks the bare ones. Existence only - it cannot say
+# whether the line still *says* what the prose claims, which is lesson 30a's point.
+"$PROJECT_DIR/scripts/check-bare-citations-sam.sh" > "$BARE_LOG" 2>&1
+BARE_RC=$?
+# Denominators, not just a verdict: `bare_citations=0` on its own cannot tell "42 files, 4242 citations,
+# none stale" from "the scanner matched nothing". Same reasoning as citations_checked above.
+BARE_CHECKED=$(tail -1 "$BARE_LOG" | grep -oE '[0-9]+ citation\(s\)' | grep -oE '[0-9]+' || true)
+BARE_CHECKED=${BARE_CHECKED:-0}
+BARE_FILES=$(tail -1 "$BARE_LOG" | grep -oE '[0-9]+ file\(s\) scanned' | grep -oE '[0-9]+' || true)
+BARE_FILES=${BARE_FILES:-0}
+if [ "$BARE_RC" -eq 0 ]; then
+  say "    bare citations -> ok $(tail -1 "$BARE_LOG")"
+elif [ "$BARE_RC" -eq 2 ]; then
+  # Exit 2 here means the environment or the scanner, not the code: upstream tree missing, no cite_re to
+  # read, or a sweep that opened files and found zero citations. Loud skip, same shape as citations above.
+  say "    bare citations -> SKIPPED, rc=2; NO bare citation was range-checked."
+  tail -2 "$BARE_LOG" | sed -e 's/^/      /'
+  printf '%s\n' "BARE CITATIONS SKIPPED: rc=2 with $BARE_FILES files scanned and $BARE_CHECKED citations" >> "$SUMMARY"
+  BARE_RC=0
+elif [ "$BARE_RC" -ge 128 ]; then
+  sig=$((BARE_RC - 128))
+  say "    bare citations -> ABORTED, the checker died on signal $sig (rc=$BARE_RC); NO conclusion."
+  printf '%s\n' "BARE CITATIONS ABORTED: signal $sig after $BARE_CHECKED citations" >> "$SUMMARY"
+  BARE_RC=1
+else
+  say "    bare citations -> VIOLATION, citation(s) pointing past every file they could mean"
+  grep -E "^RANGE_FAIL" "$BARE_LOG" | head -10 | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  tail -1 "$BARE_LOG" | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  BARE_RC=1
+fi
+
 # Module reachability: a file that no `mod` declaration names is a file rustc never opens, and a
 # "check passed" result says absolutely nothing about it. Phase 4 nearly shipped a 976-line arena.rs on
 # exactly that basis - the lane reported 0 errors in 3.08s and was telling the truth, while lib.rs had no
@@ -441,9 +477,9 @@ fi
 # verified, which is the state every lane was previously reporting as green. `cited_drift_compared` and
 # `cited_drift_nonself` do the same job for the drift stage, because a drift verdict with no comparison count
 # is the vacuity this stage was rewritten to remove.
-say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES ==="
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES ==="
 FAIL=0
-for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$CITEST_RC" "$DRIFT_RC" "$ORPHAN_RC" "$PINS_RC" "$LOCKS_RC"; do
+for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$CITEST_RC" "$DRIFT_RC" "$BARE_RC" "$ORPHAN_RC" "$PINS_RC" "$LOCKS_RC"; do
   [ "$rc" -eq 0 ] || FAIL=1
 done
 # A drift stage that compared nothing is not a pass even if it exited 0, same reasoning as cite_selftest_ran.
@@ -452,10 +488,10 @@ done
 [ "$LOCKS_RAN" -eq 1 ] || { say "    coordination stage did not produce a board -> not a pass"; FAIL=1; }
 if [ "$FAIL" -ne 0 ]; then
   say "GATES: FAILED"
-  say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES assertions=FAILED"
+  say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES assertions=FAILED"
   exit 1
 fi
 say "GATES: all passed (fmt drift is reported but not fatal)"
 # The success line previously omitted fmt and banner, so a log reading of the passing form could not
 # tell whether those stages had run at all. Both lines now carry the identical field set.
-say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES"
+say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES"
