@@ -32,7 +32,7 @@
 #   scripts/locks-sam.sh list
 #   scripts/locks-sam.sh acquire <path> [note]
 #   scripts/locks-sam.sh release [<path>]
-#   scripts/locks-sam.sh land <path>
+#   scripts/locks-sam.sh land <path> [--sweep "<why it cannot be split>"]
 #   scripts/locks-sam.sh sync [ref]
 #   scripts/locks-sam.sh check <path>
 #   scripts/locks-sam.sh conflicts
@@ -139,13 +139,45 @@ do_release() {
   echo "locks: $OWNER released $removed claim(s)"
 }
 
+# number of files a commit touches, counted from its own diff so a merge does not inflate it
+commit_files() { git show --pretty=format: --name-only "$1" 2>/dev/null | grep -cv '^$' || echo 0; }
+
 do_land() {
-  local path=${1:-}
+  local path="" reason=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --sweep) [ $# -ge 2 ] || { echo "locks land: --sweep needs a quoted reason" >&2; return 2; }; reason=$2; shift 2 ;;
+      *) [ -z "$path" ] && path=$1; shift ;;
+    esac
+  done
   [ -n "$path" ] || { echo "locks land: need <path>" >&2; return 2; }
+
+  # THE ACTUAL ENFORCEMENT. A claim only serialises lanes that claim; it does nothing about the size of a
+  # commit, and commit size is what the user kept having to shout about. So land refuses to release a claim
+  # over a wide commit. Measured distribution on this repo's history: 1 file is the mode, 2-3 is a normal
+  # feature+test+doc unit, and the only commits at 4+ files are the two the user called sweeping. So 3 is
+  # the ceiling and 4 is a sweep. An override exists because a rename refactor is legitimately wide, but it
+  # requires a reason and the reason goes into history, so an override is auditable rather than silent.
   local rev; rev=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+  local files; files=$(commit_files "$rev")
+  if [ "$files" -gt 3 ] && [ -z "$reason" ]; then
+    echo "locks: REFUSED - HEAD $(short "$rev") touches $files files, over the 3-file sweep ceiling." >&2
+    echo "  DENY MASSIVE SWEEPING CHANGES. Split it, or land one file per cycle:" >&2
+    for f in $(git show --pretty=format: --name-only "$rev" 2>/dev/null | grep -v '^$'); do echo "    $f" >&2; done
+    echo "  If a wide commit is genuinely right here, re-run with: land $path --sweep \"<why it cannot split>\"" >&2
+    echo "  The claim stays held either way; refusing to land is the point." >&2
+    return 5
+  fi
+  local tag=""
+  [ -n "$reason" ] && tag="  SWEEP-OVERRIDE($files files): $reason"
   do_release "$path" >/dev/null
-  printf '%s\tLAND\t%s\t%s\t%s\n' "$(now)" "$OWNER" "$path" "$rev" >> "$HIST"
-  echo "locks: $OWNER landed $path at $(short "$rev") - other lanes may now pull and continue"
+  printf '%s\tLAND\t%s\t%s\t%s\tfiles=%s%s\n' "$(now)" "$OWNER" "$path" "$rev" "$files" "$tag" >> "$HIST"
+  if [ -n "$reason" ]; then
+    echo "locks: $OWNER landed $path at $(short "$rev") WITH SWEEP OVERRIDE, $files files: $reason"
+    echo "  recorded in history so the next reviewer can ask why." >&2
+  else
+    echo "locks: $OWNER landed $path at $(short "$rev") ($files file in commit) - other lanes may now pull and continue"
+  fi
 }
 
 do_sync() {
