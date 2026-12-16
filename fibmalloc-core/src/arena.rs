@@ -610,11 +610,18 @@ impl ValueInitialised for Window {
 /// *outside* the VA reservation, owned exclusively by the caller, and releasable only via `region::unmap`
 /// with that same size. It must never be passed to `va::release`.
 ///
-/// Still `dead_code` for a non-test build: the body exists and is exercised by `arena_test`, but the first
-/// production caller is `prepare_window` (`arena.hpp:144`), which is later in this sub-unit. The attribute is
-/// scoped to this function and carries that reason rather than sitting on the module, so it cannot hide a
-/// genuinely orphaned item elsewhere.
-#[cfg_attr(not(test), allow(dead_code, reason = "no production caller until prepare_window lands"))]
+/// Called from `prepare_window`, in the branch that allocates a fresh window object (upstream's
+/// `w = metadata<__fib_window>()` is `:144`), which landed in this lane, so this needs no `dead_code` allowance.
+/// Verified rather than assumed: with the attribute removed, `cargo clippy -p fibmalloc-core --lib` reports no
+/// `never used` diagnostic for it. An earlier draft of this paragraph claimed the function was still `dead_code`
+/// pending `prepare_window` and carried a `cfg_attr(not(test), allow(dead_code, ...))` to match; that stopped being
+/// true the moment `prepare_window` landed, and a suppression whose stated reason is false is worse than none,
+/// because it advertises a freedom to delete the item that the compiler would now flag. The same correction applies
+/// to [`ArenaState::account`] and [`ArenaState::sync_ranks`].
+///
+/// These three notes deliberately name their callers rather than citing Rust line numbers: every one of them is a
+/// self-citation inside the file it annotates, so a doc edit elsewhere shifts the number and turns a true
+/// statement into a drift finding.
 pub(crate) fn metadata<T: ValueInitialised>() -> Option<NonNull<T>> {
     // Not a module-level assert: it has to see `T`. See the alignment note above for why this form is a real
     // check and when it fires.
@@ -992,10 +999,13 @@ impl ArenaState {
     /// `__available_buffer` (`:1181`) loads `free_pages` from another thread. A reader that sees the new
     /// `mapped_bytes` therefore also sees the new `free_pages`, because the stores are program-ordered and
     /// release gives that direction. The reverse is not provided and upstream does not ask for it.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "first production call is in prepare_window, later in U2")
-    )]
+    ///
+    /// No `dead_code` allowance: it has four production callers now - `untrack_window`, twice in `prepare_window`
+    /// (the `free_pages` credit and the `mapped_bytes` credit), and `discard_window` (the `mapped_bytes` debit).
+    /// An earlier revision carried `cfg_attr(not(test), allow(dead_code, reason = "first production call is in
+    /// prepare_window, later in U2"))`, which became false as soon as those landed - and a stale allowance is not
+    /// inert, it silently licenses deleting a live function. Removal was verified by building
+    /// `cargo clippy -p fibmalloc-core --lib` with the attribute gone: no `never used` diagnostic.
     fn account(counter: &AtomicUsize, value: usize) {
         counter.store(value, Ordering::Release);
     }
@@ -1024,10 +1034,12 @@ impl ArenaState {
     /// in rank `i`'s list if it is linked there, and a list has no self-loops because insert at head (`:119`)
     /// and unlink (`:124`-`:128`) both run only over bits that changed. U3's tests exercise the self-loop
     /// shape deliberately; see `sync_ranks_*` in `arena_test`.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "first production call is in prepare_window, later in U2")
-    )]
+    ///
+    /// No `dead_code` allowance: called from `prepare_window` (the insert direction) and from `untrack_window`
+    /// (the removal direction). Same history as [`Self::account`] above - the
+    /// `cfg_attr(not(test), allow(dead_code, ...))` that used to sit here named `prepare_window` as a *future*
+    /// caller after `prepare_window` had landed, and dropping it produced no `never used` warning under
+    /// `cargo clippy -p fibmalloc-core --lib`.
     fn sync_ranks(&mut self, w: &mut Window, previous: u32, current: u32) {
         let mut changed = previous ^ current;
         while changed != 0 {
@@ -1506,9 +1518,29 @@ impl ArenaState {
     /// `unsafe` dereference the borrow checker cannot check; the justification is at each read. `prepare_window` at
     /// `:365` can validly replace the `standby` this function just read, so both values are copied to locals before
     /// the call rather than held across it.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "only caller is reserve_run (:337), which is U3")
+    ///
+    /// # Wiring status, and the narrowing this owes
+    ///
+    /// Not yet reachable from production code: `reserve_run` (`:337`) is U3, and unlike [`Self::prepare_window`] it
+    /// has no test caller yet either, so `allow(dead_code)` has to be unconditional rather than the
+    /// `cfg_attr(not(test), ...)` shape used for lib-only gaps elsewhere in this file.
+    ///
+    /// That was measured, not assumed: rewriting this attribute to `cfg_attr(not(test), ...)` and running
+    /// `cargo clippy -p fibmalloc-core --lib --all-targets` prints
+    /// `warning: method advance_window is never used` attributed to `fibmalloc-core (lib test)` - the target the
+    /// gate lints under `-D warnings`, so the narrower form fails the pipeline as this commit stands. A lib-only
+    /// clippy run does *not* show it, because `--lib` skips the test target; checking only that would have led to
+    /// the wrong conclusion.
+    ///
+    /// Owed work, recorded here so the suppression cannot go quiet: once U2's `advance_window` tests land in
+    /// `arena_test.rs`, the function has a caller on the test target and this becomes
+    /// `cfg_attr(not(test), allow(dead_code, reason = "only caller is reserve_run (:337), which is U3"))`, which is
+    /// both accurate and narrower. An unconditional `allow(dead_code)` outlives its usefulness by hiding the
+    /// removal of a function's last caller - which is exactly how the three stale allowances described at
+    /// [`metadata`] and [`ArenaState::account`] survived until this revision.
+    #[allow(
+        dead_code,
+        reason = "no caller yet: reserve_run (:337) is U3; narrow to cfg_attr(not(test)) once U2's tests land"
     )]
     fn advance_window(&mut self, w: &Window, rank: u8, units: usize) {
         debug_assert!(units != 0, "advance_window: units comes from sizes[rank], which is never 0");
@@ -1610,7 +1642,7 @@ impl ArenaState {
     /// The statement order is the interesting part and is preserved exactly:
     ///
     /// 1. un-publish (`:379`) before anything else, because [`crate::region::unback`] requires it.
-    /// 2. [`Self::untrack_window`] (`:380`), gated on `!frozen`. This is what removes the window from every
+    /// 2. `untrack_window` (`:380`), gated on `!frozen`. This is what removes the window from every
     ///    `ranks[i]`, so it *must* precede the unmap: a rank head pointing at released address space is a live
     ///    use-after-free for the next `sync_ranks`, which writes through the head it finds there.
     /// 3. unlink from the `windows` list by identity (`:381`-`:385`).
@@ -1625,10 +1657,12 @@ impl ArenaState {
     /// # Safety
     ///
     /// `w` must be a live window currently linked in [`Self::windows`] - i.e. one `prepare_window` returned
-    /// `true` for and nothing has discarded. Anything else breaks [`Self::untrack_window`]'s precondition or
+    /// `true` for and nothing has discarded. Anything else breaks `untrack_window`'s precondition or
     /// corrupts the `windows` list through the identity unlink.
     ///
-    /// [`Self::untrack_window`]: Self::untrack_window
+    /// `untrack_window` is written as a code span rather than an intra-doc link because it is `pub(crate)` while
+    /// this method is `pub`: rustdoc warns on a public item linking to a private one, and the gate counts doc
+    /// warnings as a violation regardless of `cargo doc`'s exit code. A link definition does not suppress it.
     ///
     /// `unsafe` rather than a safe function with a doc comment, because the unlink step dereferences `w.prev` and
     /// `w.next` as they stand: if either link is stale the function writes through a dangling pointer, which would
