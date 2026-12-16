@@ -1,4 +1,4 @@
-# Phase 4 arena lane: U1-U3 build notes
+# Phase 4 arena lane: U1-U5 build notes
 
 Purpose: the decisions and corrections the arena implementation lane needs before it can
 transcribe `arena.hpp` into `arena.rs`. This document does not restate `fibmalloc-arena-plan-sam.md`;
@@ -760,3 +760,73 @@ landed, and it gave `take_parked` its first production caller, so `take_parked`'
 `cfg_attr(not(test), allow(dead_code, ...))` were both deleted, per section 13's measurement. Those 8
 removed attribute lines are what shifted every `arena.rs:3xxx` coordinate in this section up by 4 (and by
 8 past the old `new_small`), which the drift gate caught.
+
+## 15. U5 `whole` battery landed, and the four claims the harness corrected
+
+`whole` is `arena.hpp:576`-`:595`, ported in `d43d7b0` and now pinned by fourteen tests (`96b376a`) and a
+permanent harness (`scripts/mutate-whole-sam.py` at `804cc80`). Final sweep: **44 mutants, killed=39,
+survived=5, invalid=0, restored=yes**, and all five survivors are `[equiv]`-labelled with the measurement
+that makes each inert written inline, so none of them is an unexamined hole. The battery is `whole_*` and
+the harness filters on that, which over-matches fourteen further tests whose names merely contain the word
+(`evict_whole_*` and friends); libtest filters on substring, not prefix.
+
+The harness earned its keep by contradicting me four times, which is the reason for writing batteries
+against a mutant sweep rather than declaring coverage after the tests go green:
+
+1. **`sizes[12]` is 377, not 1597.** The first version of the boundary test asserted the rank-12 grant was
+   1597 units and failed with `left: 1544192, right: 6541312`. `sizes` is a 16-entry Fibonacci table ending
+   `..., 377, 610, 987, 1597` (`topology.rs:65`, `:72`-`:82`), but only its first `RANK_COUNT` = 13 entries
+   name a rank `whole` accepts (`topology.rs:218`: `RANK_COUNT = MAX_RANK + 1`). So the largest *reachable*
+   extent is 377 * 4096 = 1,544,192 bytes. The implementation comment had repeated the 1597 figure; fixed in
+   `71abc1b`, comment-only and the same line count, so no coordinate shifted.
+2. **The two tables disagree about the rank ceiling, which changes what the boundary test must pass.**
+   `sizes` is 16 wide but `parked` and `parked_count` are `RANK_COUNT` = 13 wide (`arena.rs:750`, `:768`).
+   Passing `0xFF` proves nothing there: it is refused by a guard bounded either way. The argument has to be
+   exactly `RANK_COUNT`, because a guard widened by one indexes `parked[13]` and aborts with a different
+   message. My first draft of that test said only "refuses a rank past the tables" and passed `0xFF`, which
+   is the version that cannot distinguish the two bounds; `arena.rs:3590`-`:3593` names both arrays in one
+   clause, which is where the habit of treating them as one bound came from.
+3. **A hint *count* is blind to hint *position*.** `whole_arms_hot_with_the_grant_and_one_hint` asserts
+   exactly one table slot names the run, which kills "write one hint per page" but not "write the one hint
+   at address + 4096": a misplaced hint still names the run and still counts as one. `wh: hint off by a
+   page` survived for exactly that reason. Closed by `whole_hints_the_base_page_of_the_grant`, which reads
+   the record's `tag`, because `remember_hint` stores `page + 1` for the page it was handed
+   (`arena.rs:360`).
+4. **`flush always` survived, so the existing flush test did not test the gate.** It arms hot with
+   `available: true`, which cannot distinguish "flush when available" from "flush unconditionally". Closed
+   by `whole_flushes_only_an_available_hot_owner` (`available: false`, magazine must stay empty, old owner's
+   `used` untouched). That test is also where I learned `reserve_run` recycles a just-handed-out run object:
+   building the prior owner from `reserve_run` made it *the same allocation* as the grant that followed, at
+   rank 7 and at rank 8, so the `used` read back as 1 for a reason unrelated to the gate. The prior owner is
+   a standalone boxed run instead.
+
+Two of the mutant labels were wrong in opposite directions and are worth naming, because both errors make a
+harness look better than it is. `capacity saturates to max` was labelled `[equiv]` and in fact killed 16
+tests. `take_parked gets rank+1` was a *non-mutation*: `ri.min(RANK_COUNT - 1)` is `ri` for every rank the
+guard admits, so the edit compiled to the original expression and could only ever have survived. Replaced by
+`take_parked gets rank 0`, which is real and kills.
+
+### 15.1 The five survivors, and why each is inert here
+
+All five are profile measurements rather than test gaps, and each is written so a config change flips it to
+killable:
+
+- `capacity ignores diagnostic`: `FIB_DIAGNOSTIC` measures 0 (`config.rs:120`), so `saturating_sub(0)` is
+  the identity. Live on a profile that sets a nonzero diagnostic reserve.
+- `tier index clamp dropped`: `tier()` returns 0..=4 (`runs.rs:194`-`:206`) and `tier_bytes` is
+  `[AtomicUsize; 5]` (`arena.rs:836`), so the `.min(len - 1)` cannot bind for any `u8` tier. It is
+  defensive against the *caller's* `size` argument, which is the one input here not bounded by a table.
+- `publish twice`: `publish_run` writes `start[at..at+units] = at + 1`, an idempotent marker store, and
+  nothing downstream counts calls. Live the day `publish_run` accumulates anything.
+- `len not capacity`: `r.capacity` was assigned `bytes` minus the diagnostic one statement earlier, so at
+  the return the two are the same integer while the diagnostic is 0.
+- `len fallback value`: the `unwrap_or` arm of deviation 5's `try_from` is unreachable while every reachable
+  extent fits `u32`, which measurement 1 above is exactly about (1,544,192 < 2^32).
+
+### 15.2 What is next, and the phase boundary
+
+`cache_slot` is still blocked on `purge` (planned U11), so `take_slot` and `small` remain blocked behind it.
+`whole` was U5's dependency-clean half and it is now landed, tested, and swept. The remaining phase-4 work
+is the units the plan sequences after this pair, and **phase 5 must not start until the user has done the
+kernel upgrade** (recorded as a standing preference, and restated here because a resume from section 14
+alone would not carry the gate forward).
