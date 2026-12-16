@@ -398,25 +398,64 @@ else
   say "    pins -> ok, no pins manifest (scripts/pins-sam.txt absent)"
 fi
 
+# Coordination: lanes work in separate git worktrees on one repo, so git cannot see that two of them are editing
+# the same file at the same time. That is not hypothetical: the arena lane reported fixing citations in a doc the
+# coordinator was editing at that moment, and reported line numbers that existed only in its own uncommitted copy.
+# A content gate cannot catch either, because the state is gone by the time any gate runs. So the state is made
+# durable in scripts/locks-sam.sh and pasted here, in the same literal line a lane must produce to be believed.
+LOCKS=$PROJECT_DIR/scripts/locks-sam.sh
+LOCKS_RC=0; COLLISIONS=0; STALE_LANES=0; LOCKS_RAN=0
+if [ -x "$LOCKS" ] || [ -f "$LOCKS" ]; then
+  say "--- coordination: scripts/locks-sam.sh board (one file per lane, land before next)"
+  BOARD_LOG=$SCRATCH/fib-board-sam.log
+  bash "$LOCKS" board > "$BOARD_LOG" 2>&1; BOARD_RC=$?
+  sed -e 's/^/      /' "$BOARD_LOG" | tail -8
+  # Absence of the summary line means the stage never measured anything, which is a failure rather than a pass:
+  # a coordination field of 0 taken from a board that errored is the checked-nothing bug wearing a new coat.
+  if grep -q 'collisions=' "$BOARD_LOG"; then
+    LOCKS_RAN=1
+    COLLISIONS=$(grep -oE 'collisions=[0-9]+' "$BOARD_LOG" | tail -1 | grep -oE '[0-9]+$' || true)
+    COLLISIONS=${COLLISIONS:-0}
+    STALE_LANES=$(grep -oE 'stale_lanes=[0-9]+' "$BOARD_LOG" | tail -1 | grep -oE '[0-9]+$' || true)
+    STALE_LANES=${STALE_LANES:-0}
+    if [ "$COLLISIONS" -ne 0 ]; then
+      say "    coordination -> VIOLATION, $COLLISIONS file(s) dirty in more than one lane at once"
+      grep -E '^(COLLISION|UNCLAIMED-COLLISION)' "$BOARD_LOG" | sed -e 's/^/      /' | tee -a "$SUMMARY"
+      LOCKS_RC=1
+    else
+      say "    coordination -> ok, no file claimed or dirtied by two lanes (stale_lanes=$STALE_LANES)"
+    fi
+  else
+    say "    coordination -> VIOLATION, board produced no summary line (rc=$BOARD_RC), collisions unknown"
+    tail -4 "$BOARD_LOG" | sed -e 's/^/      /' | tee -a "$SUMMARY"
+    LOCKS_RC=1
+  fi
+else
+  # A register that is not installed cannot enforce anything, so this must not read as clean.
+  say "    coordination -> VIOLATION, scripts/locks-sam.sh absent, no lane-claim information available"
+  LOCKS_RC=1
+fi
+
 # `citations` keeps its old meaning (the stage's return code) so anything already parsing it still works, and
 # `citations_checked` is the new field that makes a skip visible: 0 alongside citations=0 means nothing was
 # verified, which is the state every lane was previously reporting as green. `cited_drift_compared` and
 # `cited_drift_nonself` do the same job for the drift stage, because a drift verdict with no comparison count
 # is the vacuity this stage was rewritten to remove.
-say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC ==="
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES ==="
 FAIL=0
-for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$CITEST_RC" "$DRIFT_RC" "$ORPHAN_RC" "$PINS_RC"; do
+for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$CITEST_RC" "$DRIFT_RC" "$ORPHAN_RC" "$PINS_RC" "$LOCKS_RC"; do
   [ "$rc" -eq 0 ] || FAIL=1
 done
 # A drift stage that compared nothing is not a pass even if it exited 0, same reasoning as cite_selftest_ran.
 # The script guards this itself, so this catches the case where the guard or the log format regressed.
 [ "$DRIFT_COMPARED" -gt 0 ] || { say "    drift stage made 0 comparisons -> not a pass"; FAIL=1; }
+[ "$LOCKS_RAN" -eq 1 ] || { say "    coordination stage did not produce a board -> not a pass"; FAIL=1; }
 if [ "$FAIL" -ne 0 ]; then
   say "GATES: FAILED"
-  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC assertions=FAILED"
+  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES assertions=FAILED"
   exit 1
 fi
 say "GATES: all passed (fmt drift is reported but not fatal)"
 # The success line previously omitted fmt and banner, so a log reading of the passing form could not
 # tell whether those stages had run at all. Both lines now carry the identical field set.
-echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC"
+echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES"
