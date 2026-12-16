@@ -136,6 +136,15 @@ pub const REDZONE: bool = false;
 /// rather than a runtime option, and this constant simply reads it. See `runs::Magazine`.
 pub const RUN_BATCH: bool = cfg!(feature = "run-batch");
 
+/// Thread safety, `__default_multithread_safe` (`config_amd64.hpp:83-89`). The upstream switch is false only when
+/// the build is freestanding *and* `MICRON_ABC_MT` is undefined, and `config_amd64.hpp:24` defines `MICRON_ABC_MT`
+/// unconditionally, so the arm cannot fire in a hosted build. `fibmalloc-core` is a `no_std` *library* but it
+/// targets a hosted Linux process and links libc for mmap, so this is true. It is not a cargo feature the way
+/// `RUN_BATCH` is: `RUN_BATCH` changes struct layouts, whereas this only gates whether the spin loops and fences
+/// in `__fib_gate` are compiled at all, and turning it off would hand out unsynchronised arenas to a process that
+/// can have several threads. A const assertion below pins the consequence that matters.
+pub const MULTITHREAD_SAFE: bool = true;
+
 /// Small/medium/large/huge class boundaries, `__class_small` .. `__class_huge` (`config_amd64.hpp:44-54`).
 /// All three upstream profiles use the same shifts (9/12/15/18), so these carry over to riscv64 unchanged.
 /// `__fib_tier` (`fib_runs.hpp:317`) is the only consumer that reads all four.
@@ -187,6 +196,10 @@ const _: () =
     assert!(SHEET_ALIGN > FIB_GUARD, "fib_tree.hpp:19: the guard must not consume the window");
 const _: () =
     assert!(PAGE_SIZE == 4096, "the topology was derived for 4 KiB pages; re-derive if not");
+// `expedited` in `__fib_gate` is `__default_multithread_safe && membarrier(...) == 0`, so with threading off the
+// gate degenerates to nothing and every fence in it would be dead code. Asserting the pairing keeps the gate's
+// implementation honest about which arm it is writing for.
+const _: () = assert!(MULTITHREAD_SAFE, "arena hands out per-thread state; threading cannot be off");
 
 #[cfg(test)]
 mod tests {

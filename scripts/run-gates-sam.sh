@@ -28,6 +28,9 @@ MITTS=${MITTS:-/home/fedora/mitts/target/release/mitts}
 command -v "$MITTS" >/dev/null 2>&1 || { echo "error: MITTS='$MITTS' not found or not executable" >&2; exit 2; }
 export MITTS_CACHE_DIR=${MITTS_CACHE_DIR:-/home/fedora/.cache/mitts-sam}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/mnt/rust-ramdisk/target-fibmalloc-sam}
+# JOBS bounds cargo's parallelism. This board also runs the user's web server, so the default is 4 rather than
+# the 8 earlier revisions used. A definitive full pass is still `JOBS=8 scripts/run-gates-sam.sh`.
+JOBS=${JOBS:-4}
 
 SCRATCH=${SCRATCH:-/home/fedora/.jcode/scratch}
 SUMMARY=$SCRATCH/fib-gates-sam.log
@@ -73,7 +76,7 @@ run_stage() {
 # `--workspace` is explicit on every stage rather than left to the default. Today the workspace has one member
 # and no `default-members`, so a bare invocation happens to cover it; once `fibmalloc-abi` lands it would not,
 # and a gate that silently narrows its own scope is worse than one that fails.
-run_stage test test --workspace --all-targets -j 8 -- --test-threads=1
+run_stage test test --workspace --all-targets -j $JOBS -- --test-threads=1
 TEST_RC=$LAST_RC
 TESTS=$(sed -e 's/\x1b\[[0-9;]*m//g' "$SCRATCH/fib-test-sam.log" | grep -oE "[0-9]+ passed; [0-9]+ failed; [0-9]+ ignored" | head -1)
 say "    test counts: ${TESTS:-none parsed}"
@@ -81,10 +84,10 @@ say "    test counts: ${TESTS:-none parsed}"
 # `-D warnings` here too, not just in the cold pass below. Without it the stage happily prints `warnings=10` and
 # returns 0, so the count in the log reads like a metric rather than a verdict and a regression can go unnoticed
 # until an unrelated cold run happens. The cold pass is still needed: it is the one that proves the lint ran.
-run_stage clippy clippy --workspace --all-targets -j 8 -- -D warnings
+run_stage clippy clippy --workspace --all-targets -j $JOBS -- -D warnings
 CLIPPY_RC=$LAST_RC
 
-run_stage release build --workspace --release -j 8
+run_stage release build --workspace --release -j $JOBS
 RELEASE_RC=$LAST_RC
 
 # Clippy can report "nothing linted" when every unit is a cache hit, which is not evidence that the lint ran.
@@ -96,7 +99,7 @@ say "--- clippy-cold: cargo clippy in a fresh target dir so the lint provably ru
 rm -rf "$SCRATCH/fibclippy-cold-sam"
 # `--workspace` is load-bearing, not decoration: run without it and cargo lints only the current package, so a
 # lint failure in a member crate would leave this stage green while proving nothing about that member.
-CARGO_TARGET_DIR=$SCRATCH/fibclippy-cold-sam cargo clippy --workspace --all-targets -j 8 -- -D warnings > "$COLD_LOG" 2>&1
+CARGO_TARGET_DIR=$SCRATCH/fibclippy-cold-sam cargo clippy --workspace --all-targets -j $JOBS -- -D warnings > "$COLD_LOG" 2>&1
 COLD_RC=$?
 cold_linted=$(grep -cE "^ *Checking " "$COLD_LOG" || echo 0)
 say "    clippy-cold -> rc=$COLD_RC units_checked=$cold_linted"
@@ -150,7 +153,7 @@ say "--- linker-evidence: cold verbose cargo build so rustc's command line is pr
 # Same reason as clippy-cold: a stale dir yields a cache hit that prints no rustc argv at all, and then
 # clang_n=0 reads as a VIOLATION even when the real build is clang+wild. Wipe it so this stage always runs.
 rm -rf "$SCRATCH/fiblinker-sam"
-if CARGO_TARGET_DIR=$SCRATCH/fiblinker-sam cargo build --workspace --release -j 8 -v > "$LINK_LOG" 2>&1; then
+if CARGO_TARGET_DIR=$SCRATCH/fiblinker-sam cargo build --workspace --release -j $JOBS -v > "$LINK_LOG" 2>&1; then
   LINK_BUILD_RC=0
 else
   LINK_BUILD_RC=1
@@ -226,7 +229,7 @@ FEAT_LOG=$SCRATCH/fib-features-sam.log
 say "--- feature-run-batch: cargo test --all-features, which selects the batch magazine type (log: $FEAT_LOG)"
 rm -rf "$SCRATCH/fibfeatures-sam"
 FEAT_RC=0
-if CARGO_TARGET_DIR=$SCRATCH/fibfeatures-sam cargo test --workspace --offline --all-features -j 8 \
+if CARGO_TARGET_DIR=$SCRATCH/fibfeatures-sam cargo test --workspace --offline --all-features -j $JOBS \
     -- --test-threads=1 > "$FEAT_LOG" 2>&1; then
   feat_pass=$(grep -oE "[0-9]+ passed" "$FEAT_LOG" | head -1)
   say "    feature run-batch -> ok ${feat_pass:-}"
