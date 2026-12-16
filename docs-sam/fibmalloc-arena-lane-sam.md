@@ -1,0 +1,337 @@
+# Phase 4 arena lane: U1-U3 build notes
+
+Purpose: the decisions and corrections the arena implementation lane needs before it can
+transcribe `arena.hpp` into `arena.rs`. This document does not restate `fibmalloc-arena-plan-sam.md`;
+it records what changed since that plan was audited, and what the plan could not have seen because it
+was built from the §2.1 line ranges rather than from the call graph inside them.
+
+Every C++ coordinate here was re-read from `fibmalloc-upstream-sam/src/arena.hpp` (1565 lines,
+`wc -l` verified) in this session, not copied from a table. The lane rule in the plan §11 ("every
+line number quoted into `arena.rs` comments must be re-verified against the header") is applied to
+this document's own claims first.
+
+## 1. Blocker status, and what is settled
+
+U1 cannot compile until `config.rs` carries the §2.3 constants. That is the `phase4-arena-config`
+lane (`bug`), still uncommitted at `arena-config-sam` as of this writing (301 insertions to
+`config.rs`, plus an untracked `docs-sam/fibmalloc-arena-config-sam.md`, on branch tip `fe09da1`
+which is an ancestor of master `c23824c`, so the merge is a fast-forward). `phase4-arena` therefore
+branches from **that** commit, not from `c23824c`.
+
+`region.rs:55-57` anticipates exactly this lane: `region::Owner` is
+`NonNull<c_void>` with the comment "phase 4 repoints the alias at the real type and nothing else
+changes". So `Arena` is a planned name, and U1's `Arena` struct must be reachable by
+`region::Owner` without editing `region.rs`.
+
+## 2. Sub-unit order correction (U3 has a dependency cycle the plan's table does not show)
+
+Plan §8 claims the ordering property "sequenced so each sub-unit compiles and is testable before the
+next starts, and so no sub-unit needs a function from a later one". For U1 and U2 that holds. For U3
+it is false, and the evidence is three call sites:
+
+| caller (U3) | line | callee | planned sub-unit |
+|---|---|---|---|
+| `reclaim_subtree` | `arena.hpp:264` | `evict<false>(w, node.start, end)` | U10 |
+| `reclaim_for` | `arena.hpp:287` | `evict(*w)` | U10 |
+| `reclaim_subtree`, `reclaim_for`, `reserve_run` | `:266`, `:289`, `:308` | `release_run` | U4 |
+
+`release_run` (`:401-431`) is a second-order problem because it pulls in U1's own pure helpers
+(`unlink_run` `:417`, `hint_index`, `remember_hint`, both fine) but also
+`account(tier_bytes[r.tier], …)` at `:428`, which forces `tier_bytes: [AtomicUsize; 5]` to exist
+already. That part U1 satisfies.
+
+The real obstruction is `evict`. It is a template (`template <bool Whole>` — `:1221` is the body, the
+declaration with `Whole` sits just above it) and its body reaches **two fields U1 has but U3 has no
+business initialising**: the whole `recent[]` magazine array (`for ( auto &m : recent ) m.evict(inside);`
+at `:1237`) and every `hints[]` entry (`:1235` clears all of them when `hot_enabled && Whole`). It
+also consumes `hot` (`:1227-1233`) and `last_temporal` (`:1254-1256`).
+
+So U3 as scoped cannot build, and cannot be tested either: plan §9.2's list-invariant test drives
+`list_run`/`unlink_run`/`park`, which is fine, but `reserve_run`'s observable behaviour (it takes a
+run) requires `release_run`, and `reclaim_for` requires `evict`.
+
+**Recommended sequencing**, which keeps the plan's "each sub-unit compiles before the next" rule
+instead of breaking it:
+
+1. **U1** unchanged (types, layout, hint table, consts). Needs no function from any later sub-unit;
+   verified against the callee scan below.
+2. **U2** unchanged (accounting + window provisioning: `drop_spare`, `account`, `sync_ranks`,
+   `prepare_window`, `advance_window`, `untrack_window`, `discard_window`). Its internal closure holds:
+   `advance_window` → `prepare_window` (`:365`), and `discard_window` →
+   `untrack_window` (`:380`). Nothing in U2 reaches U3+.
+3. **U3a**: the four pure/leaf list operations `unlink_run`, `list_run`, `can_reclaim`, `park` —
+   plus the U1 fields they need. `parked[]`, `parked_count[]`, `active[]`, `r.listed`, `r.cls`,
+   `r.rank`. `can_reclaim` reads `quarantined[]` (`:232`) and calls `r.has(slot)` (`:241`), both U1
+   storage, no later functions. This is the set §9.2's test actually needs.
+4. **U3b**: `release_run`, `evict`, `take_parked` moved *up* from U4/U10 into this lane's scope, then
+   `reclaim_subtree`, `reclaim_for`, `reserve_run` close. `take_parked` (`:536`) has to come with
+   them because it is the only consumer of a parked run and it calls `r.set` (`:542`) and `spill_hot`
+   (`:545`).
+   - `spill_hot` (`:462-467`) is itself one line deep: it calls `store_slot` (`:466`), which is U4.
+     Two honest options: pull `store_slot`/`vacate_slot` too (they are 8 and 12 lines, closing the
+     chain since `vacate_slot` → `release_run` + `list_run`, both then present), or omit the
+     `if ( hot.available ) spill_hot();` arm at `:545` behind a named `TODO(U4)` that §9.11's marker
+     rule covers. The first is preferred: `store_slot` → `recent[magazine].put` and
+     `Magazine::put` is already shipped in `runs.rs:655`, so it is a call into existing code rather
+     than new state.
+
+That is the whole reordering. It keeps every later sub-unit's scope intact, and it means the merge
+order for this lane is U1, U2, U3(+the promoted `evict`/`release_run`/`take_parked`), U4…
+
+### 2.1 Callee scan that produced the table above
+
+The U3 ranges (`:207-339`, `:536-559`) call exactly these arena members, counted with
+`sed -n '207,339p;536,559p' arena.hpp | grep -oE "[a-z_][a-z_0-9]*\(" | sort | uniq -c`:
+
+`release_run` ×3, `can_reclaim` ×3, `reclaim_subtree` ×2, `reclaim_for` ×2, `evict` ×1,
+`unlink_run` ×1, `take_parked` ×1, `spill_hot` ×1, plus U2's `sync_ranks`, `prepare_window`,
+`advance_window`, `account`, and U1's `list_run`, `park`, `hint_index`, and `runs.rs`'s `has`, `set`,
+`take`. Nothing else. `usize(`, `take(` and `countr_zero(` are casts / `FibTree::take` / bit
+intrinsics, not arena members.
+
+## 3. U1 field decisions not settled by the plan
+
+Each row was checked against the header text and against our side's actual type.
+
+| field | decision | why |
+|---|---|---|
+| `windows`, `standby`, `ranks[]`, `idle_window` (`:26-27`, `:35`) | `Option<NonNull<runs::Window>>` | plan §2.2; `runs::Window` exists (`runs.rs:460`) and is `Debug`, not `Copy` |
+| `inventory[]` (`:28`) | reuse `tree::Inventory` (`tree.rs:41`) | it *is* `[usize; RANK_COUNT]`; re-declaring the array in arena.rs would fork the type `FibTree::track`/`take`/`release` take as an argument |
+| `rank_mask` (`:29`) | `u16` | `FibTree::mask()` returns `u16` (`tree.rs:111`). C++ declares `unsigned`, but `sync_ranks` only ever sets bits below `__fib_rank_count` = 13, so 16 bits is lossless and keeps the two types identical without a cast at every `tree.mask()` handoff |
+| `next_layout` (`:30`) | `usize`, seeded `PROVISIONED ? 3 : 0` | indexes `topology::LAYOUTS: [FibLayout; 4]` (`topology.rs:425`); `usize` avoids a cast at every index and matches `Window::layout: usize` (`runs.rs:491`) |
+| `parked_count[]` (`:32`) | `[usize; RANK_COUNT]` | `usize` to match `parked_count[rank]`'s decrement/compare against `2` and the §9.2 length assertion; C++ uses `unsigned` but the value is a list length |
+| run-head arrays (`:33`) | `active`/`vacant`: `[Option<NonNull<Run>>; FIB_CLASSES]`; `parked`/`quarantined`: `[Option<NonNull<Run>>; RANK_COUNT]` | `FIB_CLASSES` = 129 (`config.rs:158`), `RANK_COUNT` = 13 (`topology.rs:218`) |
+| direct lists (`:34`) | `Option<NonNull<runs::Direct>>` ×3 + `[Option<NonNull<Direct>>; usize::BITS as usize]` | `direct_cache` is 64 bins on riscv64 (`sizeof(usize)*8`, `:34`); `runs::Direct` exists (`runs.rs:533`) |
+| `spare` (`:36`) | `region::Region` | `runs::Window` embeds `region: Region`, so `static_cast<__fib_region &>(*w) = spare` at `:157`/`:389` becomes `w.region = spare` |
+| `last_temporal[]` (`:37`) | needs a `Chunk` type — **not yet defined anywhere in the crate** | see §3.1 |
+| counters (`:38`) | `mapped_bytes`/`free_pages`/`tier_bytes: [AtomicUsize; 5]` atomic, **`window_count` plain `usize`** | ordering audit §4 verdict, and it explicitly warns "the fields on line 38 is not the same set as the fields that need atomics" |
+| `initial_windows`, `retain_budget`, `hot_enabled`, `window_limit` (`:39`, `:40`, `:79-83`) | re-export of the config lane's consts, not arena-local consts | they are pure arithmetic over config values; duplicating the formula in arena.rs is how a `hot_enabled` edit gets missed |
+| `retained_bytes` (`:41`) | plain `usize` | ordering audit §4 / plan §10 item 4: the three sites `:152`, `:198`, `:394` are all owner-gated, no foreign reader |
+| `provisioned`, `populate_write`, `temporal_used` (`:42`) | plain `bool` | owner-only. `populate_write` starts `true` (`{ true }`, `:42`), not `false` |
+| `hint_class{1}`, `hint_filled{}` (`:43-44`) | `u32`/`usize` | boot-only (`:942-:948`), and `hint_class` is an index into `__fib_class_demand` |
+| `cadence`, `remote_polls{1}` (`:46`) | `u32` | U12 state; declared in U1 because the struct layout is U1's deliverable |
+| `hot` (`:48-53`) | `#[derive(Copy, Clone)] struct HotSlot { ptr: *mut u8, run: Option<NonNull<Run>>, slot: u32, available: bool }`, value-init | C++ assigns `hot = {}` at `:402` (in `release_run`, U3b) and `:544`, so it must be `Copy` or the reset becomes a field-by-field clear |
+| `hints[]` (`:55-61`) | `#[repr(align(64))] [RunHint; HINT_COUNT]`, `RunHint { tag: usize, run: Option<NonNull<Run>> }` | `alignas(64)` is upstream's; `tag` is `uintptr_t` (`:56`), and tag 0 marks empty. `remember_hint` stores `page + 1` (`:75`) so a real tag is never 0 |
+| `recent[]` (`:78`) | `[runs::Magazine; runs::CLASS_MAGAZINES]` | `CLASS_MAGAZINES` = 25 (`runs.rs:102`); `Magazine` is the feature-selected alias (`runs.rs:627`/`:630`), so the arena inherits `StackMagazine` in the shipped profile |
+| `inbox`, `pending`, `overflow_lock`, `overflow_head`/`tail` (`:84-87`) | `MpscFreeQueue<64>`, `AtomicUsize`, `sync::SpinLock`, `Option<NonNull<runs::Deferred>>` | plan §2.2; capacity 64 comes from `arena.hpp:84` itself |
+| `__gate` (`:859`) | `gate::Gate`, `Gate::new()` (`gate.rs:163`) | it is declared *after* the methods in C++; in Rust it belongs near the top of the field list, with the ordering decision recorded |
+
+### 3.1 `chunk` is missing and U1 owns it
+
+`arena.hpp:25` is `using chunk = micron::__chunk<byte>;` and `:37` declares
+`chunk last_temporal[__fib_classes + __fib_rank_count + 1]{} = [143]` entries. `grep -rn "struct __chunk"`
+finds nothing in the vendored tree (the definition lives in micron's `memory/allocation/kmemory.hpp:22`,
+which is not vendored), so the shape comes from the dependency audit: `fibmalloc-micron-dependency-sam.md`
+§row 20 gives `alignas(16) __chunk<T>{ptr,len}` and the measured size/align table at `:472` gives
+**`sizeof == 16`, `alignof == 16`**, with the porting recommendation "`(NonNull<u8>, usize)` or
+`#[repr(C,align(16))] struct Chunk`".
+
+No `Chunk` type exists in `fibmalloc-core` today (`grep -rnE "struct Chunk|pub type Chunk"` returns
+nothing). A tuple cannot carry the 16-byte alignment, and `last_temporal` is 143 entries where the
+alignment is part of the layout claim phase 7's inspector will check. So U1 defines
+
+```rust
+/// `micron::__chunk<byte>` (`kmemory.hpp:22`, 16 bytes / align 16; measured in
+/// `fibmalloc-micron-dependency-sam.md:472`). Aliased as `chunk` at `arena.hpp:25`.
+#[repr(C, align(16))]
+pub struct Chunk { pub ptr: *mut u8, pub len: usize }
+```
+
+and pins `size_of::<Chunk>() == 16` and `align_of::<Chunk>() == 16` in the layout test, so the claim
+is checked rather than asserted in a comment. Placement is a U1 decision to raise with the coordinator:
+`arena.rs` is where it is used, `va.rs` is where a chunk-shaped grant conceptually lives.
+
+### 3.2 Two config values U1 needs that are in neither §2.3 nor the config lane's list
+
+`prepare_window` reads `__fib_layouts[next_layout].max_rank` (`:147`) and `.pages` (`:150`), and
+`advance_window` reads `__fib_layouts[...].pages` (`:353`). Those exist as `topology::LAYOUTS`. The
+two that do not exist in `config.rs` at all, and are not in §2.3's fifteen:
+
+- `__default_persistent_mode` — `prepare_window:151` and `reserve_run:337` branch on it. It **is** in
+  the config lane's uncommitted diff as `PERSISTENT_MODE`, so this one is covered; recorded here only
+  so U1's reviewer sees it is a *use* site, not just a `hot_enabled` input.
+- `__system_pagesize` — `prepare_window:168-173` (the `madvise` granularity) and `:150`'s unit
+  arithmetic. Our side has `config::PAGE_SIZE` (`config.rs:22`, `FIB_UNIT = PAGE_SIZE`) and
+  `region`'s own page-size handling, so this resolves to `config::PAGE_SIZE`. Worth naming because
+  the micron audit (`:141`) says micron's `page_size` is a compile-time constant while the port reads
+  `sysconf`, and `prepare_window` is one of the two places that actually cares.
+
+## 4. §6 loop hazards that land in this lane (U1-U3)
+
+Plan §6 lists five progress hazards; three are in U1-U3's ranges, so they are this lane's problem:
+
+| line | loop | guard to write |
+|---|---|---|
+| `:147` | `while ( __fib_layouts[next_layout].max_rank < minimum_rank ) ++next_layout;` in `prepare_window` (U2) | `debug_assert!(usize::from(minimum_rank) <= topology::MAX_RANK)` at the top of the function, **not** a `min(next_layout, 3)` clamp. Plan §6's reasoning: `LAYOUTS` max_ranks are 5, 8, 11, 12 (`topology_test.rs:293`) and ranks cap at `MAX_RANK` = 12 (`topology.rs:212`), so index 3 always satisfies the test as long as the bound holds |
+| `:315` | `while ( !possible )` in `reserve_run` (U3b) | keep `sync_ranks` inside `prepare_window` (`:195`); it is what updates `rank_mask` and therefore `possible`. Test §9.10's `:315` case is the mutation catcher |
+| `:940`, `:943` | `boot`'s two loops | **not this lane** — `boot` is U7. Listed so nobody "fixes" it early |
+| `:254` | `reclaim_subtree`'s `while ( id < root_end )` (U3b) | plainly bounded by `id += 2 * units - 1` (`:269`) against `root_end` (`:257`); no hazard beyond overflow — `root_end` is `id + 2 * sizes - 1` on a `u16` (`:256`), so check the arithmetic width |
+| `:1244` | `evict`'s `while ( *link != &r ) link = &(*link)->next;` | **comes into this lane with `evict`** per §2 step 4, so the null-guard decision is ours, not U10's. Plan §9.10's corruption test is the corresponding case |
+
+`evict`'s walk is the worst of the five by the plan's own assessment and it is now in scope here. The
+recommended Rust shape: `while let Some(head) = link { if head == r { break } link = &head.next }`
+and treat "fell off the end" as a `debug_assert!` failure plus, in release, clearing `r.parked`
+without decrementing `parked_count` — with the invariant comment at `:1243` (`if ( r.parked )`)
+quoted, because that is the assumption the loop is really made against.
+
+## 5. `account()` shape
+
+Take plan §3's first option: `load(Relaxed)` then `store(Release)`, spelled once as a helper, with
+the module doc stating that these counters are owner-written and foreign-read so a torn value is a
+diagnostic wart and not a soundness bug. Do not use `fetch_add`: plan §7's measurement says sub-word
+and full-width atomics on this board cost an AMO, and the C++ costs a plain store.
+
+The 14 sites are `:199`, `:201`, `:335`, `:373`, `:395`, `:424`, `:428`, `:453`, `:585`, `:612`,
+`:613`, `:660`, `:661`, `:1330`. Of those, this lane (U1-U3 plus the §2 promotion) owns `:199`,
+`:201`, `:335`, `:373`, `:395`, `:424`, `:428` — seven. The plan's §9.1 counter-balance test is only
+meaningful once the other seven exist, so U2's test asserts the *window* subset balances
+(`mapped_bytes` returns to its start after a full provision/discard cycle; `free_pages` gains
+`units` on provision and loses them on `reserve_run`), and states in a comment which sites are still
+absent. Writing a test that silently passes because half the sites do not exist would be worse than
+no test.
+
+`tier_bytes` has exactly 5 entries (`:38`), and `:613`/`:661` hard-code index 4 as the top tier.
+Those are U5's sites; the literal is upstream's intent and must not be generalised (plan §3 note).
+
+## 6. `retain_budget`: four sites, not three, and the denominator rule
+
+Findings from verifying the coordinator's `WINDOW_LIMIT` report against the header. None changes the
+Q1 answer; all three change what the record claims.
+
+### 6.1 A fourth `retain_budget` site exists
+
+The plan's §2.3, the config lane's Q1 write-up, and the coordinator's consequence list each name
+three `if constexpr ( hot_enabled && retain_budget )` blocks at `arena.hpp:151`, `:197`, `:393`. There
+is a fourth at **`:918`**, inside `__release_worker_cache` (`:913-933`), nested one level under a
+separate `if constexpr ( hot_enabled )` at `:917`:
+
+```
+917      if constexpr ( hot_enabled ) {
+918        if constexpr ( retain_budget ) {
+919          for ( auto *w = windows; w; ) {
+921            if ( w->retained && !w->frozen && can_reclaim(*w, 0, __fib_layouts[w->layout].pages) ) purge(*w, false);
+925          if ( standby && standby->retained ) { __fib_unback(*standby); ... idle_window = standby; standby = nullptr; }
+```
+
+So `RETAIN_BYTES = 0` also compiles out the retained-window purge sweep **and** the standby-retention
+release. That widens Q1's blast radius from three sites to four, and it puts the difference in a
+sub-unit nobody flagged: `__release_worker_cache` is U7, not U2. The decision stands (0 is the
+faithful non-amd64 arm), but the justification written into `config.rs` should say four.
+
+### 6.2 `__fib_units * __fib_unit` and `__sheet_align` are different quantities, deliberately
+
+`fib_tree.hpp:16-17` defines `__fib_window_bytes = __sheet_align` and then
+`__fib_units = (__fib_window_bytes - __fib_guard) / __fib_unit`. So `__fib_units * __fib_unit`
+= 2093056 is *usable* bytes while `__sheet_align` = 2097152 is *mapped* bytes; they differ by exactly
+the guard page `FIB_GUARD` (`config.rs:36`, 4096 here, since `GUARD_PAGES` is true at `:42`).
+
+The rule for the port, stated once because the distinction is easy to erase: **the four sites that
+write `__fib_units * __fib_unit` (`arena.hpp:39`, `:83`, `:152`, `:388`) must all port as
+`FIB_UNITS * FIB_UNIT`, and none of them may be replaced by `SHEET_ALIGN`.** Two of the four are
+divisions, two are equality tests:
+
+| line | expression | kind | note |
+|---|---|---|---|
+| `:39` | `(bytes_per_worker - 1) / (__fib_units * __fib_unit)` | divisor | window count from a byte budget |
+| `:83` | `retain_budget / (__fib_units * __fib_unit)` | divisor | the one currently wrong in `config.rs` |
+| `:152` | `bytes == __fib_units * __fib_unit` | **equality** | `bytes` comes from `layout.pages * __fib_unit` (`:150`), i.e. it is a usable-byte count, so the comparison is usable-vs-usable |
+| `:388` | `w.bytes == __fib_units * __fib_unit` | **equality** | same quantity, tested before a window may become the `spare` |
+
+The hazard in fixing only the divisions: `SHEET_ALIGN` looks like the canonical name for "one window
+of bytes" (it literally is `__fib_window_bytes`), so a reviewer correcting `:83` could plausibly
+"simplify" `:152`/`:388` the same way. That would be a second transcription error, and a worse one:
+at `:388` it would mean the `spare` recycling test compares a usable `w.bytes` against a mapped size
+and never matches, silently disabling the whole `spare` fast path. It is also *not* invisible the way
+the `:83` slip is, because `spare` is reached from `prepare_window:156` on every provisioning window.
+
+Consequence for `config.rs`: the fix at `:83` needs `FIB_UNITS * FIB_UNIT` **and** a comment naming
+the usable-vs-mapped distinction, so the two equality sites get ported right in U2 rather than
+"corrected" later.
+
+### 6.3 `hot_enabled` has 22 use sites, not 21
+
+`grep -c hot_enabled arena.hpp` returns 23: one declaration (`:79`) and 22 uses. The `config.rs`
+doc comment in the uncommitted diff enumerates 21 coordinates and omits **`:892`**, which is
+`if constexpr ( hot_enabled )` wrapping the whole body of `__release_spare` (`:890-896`). The
+constant itself is computed correctly, so this is a comment inaccuracy rather than a defect, but the
+comment's entire stated purpose is to be the checklist that catches a dropped term, so an incomplete
+list defeats it.
+
+### 6.4 Minor coordinate slip in plan §2.3
+
+Plan §2.3 says `arena.hpp:942` references `__fib_class_demand`. It does not: `:942` is
+`for ( ; hint_class < __fib_classes; ++hint_class )`, which reads `__fib_classes` (already ported as
+`config::FIB_CLASSES`). The `__fib_class_demand` sites are `:236`, `:943` and `:946`. Recorded under
+plan §11's own re-verification rule.
+
+## 7. Q2 from the config lane, answered here rather than left open
+
+The config lane's write-up records `__fib_subtree_reclaim` as an open question because it is read at
+`arena.hpp:283`, inside `reclaim_for`, which is this lane. It is not an open decision. Upstream
+defaults it to 0:
+
+```
+config_fib.hpp:56-58   #ifndef FIBMALLOC_SUBTREE_RECLAIM
+                       #define FIBMALLOC_SUBTREE_RECLAIM 0
+                       #endif
+config_fib.hpp:67      static_assert(FIBMALLOC_SUBTREE_RECLAIM == 0 || == 1);
+config_fib.hpp:85      inline constexpr bool __fib_subtree_reclaim = FIBMALLOC_SUBTREE_RECLAIM;
+```
+
+and the port passes no `-D` for it, which the config lane's own header comment states as its rule for
+every other value. So `SUBTREE_RECLAIM: bool = false`, and at `:283` the `if constexpr` arm is dead
+code in the shipped profile.
+
+That has one consequence worth deciding deliberately rather than by default: with
+`SUBTREE_RECLAIM == false`, `reclaim_subtree` (`:247-273`) has **no caller** in the shipped build, and
+`reclaim_for` (`:276-293`) degrades to "only a window with no live runs at all can be reclaimed".
+Two options:
+
+1. Port `reclaim_subtree` anyway, gated on `config::SUBTREE_RECLAIM`, marked as the non-shipped arm,
+   with the §9.2 invariant test run under a cfg that enables it. Costs ~30 lines of code no default
+   build executes, and keeps the whole `Whole`/partial-window story reviewable.
+2. Skip the body and leave a §9.11-style marker naming `:247-273` and the guard at `:283`.
+
+**Not instantiated ≠ not written.** The coordinator's direction is that U3 must not *land*
+`reclaim_subtree` while `SUBTREE_RECLAIM` is false, and that is right: the function has no caller in
+the shipped build, so a Rust port would either sit behind `#[allow(dead_code)]` or be gated on a
+constant that never selects it. U3 therefore transcribes `reclaim_for` with the `:283` arm absent and
+names the omission in a comment, which is plan §9.11's marker rule applied to a `constexpr` arm
+rather than to a whole skipped body.
+
+What still belongs to this lane, and is not in conflict with that: `evict`'s `first`/`end` parameters
+exist **only** for `reclaim_subtree`'s ranged call at `:264`. `reclaim_for` calls the whole-window
+form (`evict(*w)` at `:287`), and so do `freeze:1272` and `purge:1327`. With the subtree arm unwritten,
+every reachable call passes the defaults, so the ranged half of `evict` has zero coverage until a
+later commit enables the switch. §9.10's `:1244` corruption test consequently only exercises the
+`Whole == true` arm in this lane, and should say so rather than implying both arms are checked. When
+`SUBTREE_RECLAIM` is enabled, `reclaim_subtree` plus that test's ranged variant land together.
+
+## 8. Our-side API the lane binds to (verified signatures)
+
+Recorded so the implementation reads the types rather than trusting this list, but this is what a
+first pass needs:
+
+| need | ours |
+|---|---|
+| metadata allocation (`metadata<T>`, `:91-95`) | `va::carve(bytes) -> *mut u8` (`va.rs:227`); `va::carve_reserved` (`:257`), `va::release(slot, bytes)` (`:288`, `unsafe`) |
+| region back/unback/publish | `region::back(&mut Region, Option<Owner>, bytes, direct) -> bool` (`region.rs:410`); `region::publish(&Region, active) -> bool` (`:299`) and `region::unback(&Region)` (`:511`), both **`unsafe fn`**, which the plan's audit already flagged: every call site needs a visible `unsafe` block naming the invariant |
+| tree | `FibTree::init(inv, shape)` (`tree.rs:298`), `take(inv, rank) -> u16` (`:334`), `release(inv, id)` (`:386`), `track(from, into)` (`:185`), `mask()` (`:111`), `state(id)` (`:129`); `state::{INACTIVE,AVAILABLE,SPLIT,OCCUPIED}` (`:54-64`) |
+| topology | `TOPOLOGY: FibShape` with `sizes`/`roots`/`nodes`/`count`/`max_rank` (`topology.rs:101-209`), `YIELDS: [[u16;13];13]` (`:242`), `LAYOUTS: [FibLayout;4]` (`:425`), `RANK_COUNT` (`:218`), `MAX_RANK` (`:212`) |
+| runs | `Run::has(slot)` (`runs.rs:398`), `Run::set(slot,on,&Window)` (`:415`), `Window::new()` (`:504`), `Magazine::put/take/refill/evict` (`:655`, `:669`, `:676`, `:693`), `tier(n)` (`:194`), `class_bytes(cls)` (`:180`) |
+| gate | `Gate::acquire() -> Owner` (`gate.rs:215`), `try_acquire_exclusive() -> Option<Exclusive>` (`:224`), `is_active()` (`:188`) |
+| mpsc | `MpscFreeQueue<N>` (`mpsc.rs:175`), `new()` (`:189`), `push(ptr,size)` (`:260`), `ready_at(distance)` (`:228`, `unsafe`), `pop`/`drain`/`drain_snapshot` (`:317`, `:357`, `:393`, all `unsafe`), `consumed()`/`reserved()` (`:431`, `:443`) |
+| sync | `SpinLock::new/acquire/release/locked` (`sync.rs:33-59`), `Guard` (`:79`) |
+
+## 9. Non-negotiables this lane inherits (from plan §11, restated as obligations)
+
+- `no_std`: the crate is `#![cfg_attr(not(test), no_std)]` (`lib.rs:29`). No `thread_local!`. Note
+  `plan §11`'s correction: `ts_pop` is *not* thread-local storage, it is the gate-taking variant.
+- Do not edit `runs.rs` to add `Send`/`Sync`; phase 4 owns that decision but must express it in
+  `arena.rs`.
+- Re-verify every line number against the header at the moment of writing, including the ones in
+  this document. Plan §10 item 5 is the cautionary example, and this document already caught one of
+  the plan's own ranges being wrong in kind (`evict`'s template declaration sits above `:1221`).
+- Build with `/mitts-build` and a lane-specific `CARGO_TARGET_DIR` + `MITTS_CACHE_DIR`; two lanes
+  sharing a target dir serialise on the lock.
+- Commit identity: `git -c user.name="David Marceau" -c user.email="uticdmarceau2007@yahoo.ca" commit`.
