@@ -1869,3 +1869,602 @@ fn can_reclaim_blocks_on_each_of_the_four_predicates() {
     }
     unsafe { drop(Box::from_raw(w)) };
 }
+
+// ---------------------------------------------------------------------- release_run (U3b)
+//
+// These use a hand-built window rather than `prepare_window`, because what is under test is the bookkeeping of
+// one release, not a real mapping. With `region.base` null the hint index of unit `u` collapses to `u & 255`
+// (`:63`-`:68` mixes in `page / (sheet_align / unit)`, which is 0 for the first window), so the slots the
+// function must clear are computable here instead of being recovered from a mapped address.
+//
+// `tracked` and `frozen` are driven independently below even though production keeps them exact inverses
+// (`arena.hpp:1272`-`:1275` and `:380`; deviation 4 on `release_run` gives the proof). Deliberate: that pair is
+// what the new `debug_assert` watches. A test that only ever set one of the two would pass whether the
+// inventory argument was keyed on `tracked` or on `!frozen`, which is the distinction the assert protects.
+
+/// One window holding a single rank-`rank` grant, marked live in `runs[page]`, with the accounting a real
+/// `reserve_run` would leave behind (`pages_in_use += units`, a matching `free_pages` debit, the tier charge).
+/// Returns the window, the node id, the page and the unit count.
+unsafe fn release_setup(
+    st: &mut ArenaState,
+    rank: u8,
+    cls: u8,
+    tier: u8,
+    tracked: bool,
+) -> (*mut Window, u16, usize, usize) {
+    // SAFETY: the caller takes ownership of `w` and releases it via `release_teardown`.
+    unsafe {
+        let w = Box::into_raw(Box::new(Window::new()));
+        // Upstream order (`arena.hpp:182`, `:194`): init untracked, then attach the inventory.
+        (*w).tree.init(None, 3);
+        if tracked {
+            (*w).tree.track(None, Some(&mut st.inventory));
+        }
+        let id = (*w).tree.take(if tracked { Some(&mut st.inventory) } else { None }, rank);
+        assert_ne!(id, crate::config::FIB_NIL, "a fresh window must have a rank-{rank} root");
+        let node = crate::topology::TOPOLOGY.nodes[usize::from(id)];
+        let units = usize::from(crate::topology::TOPOLOGY.sizes[usize::from(node.rank)]);
+        let page = usize::from(node.start);
+
+        let r = &mut (*w).runs[page];
+        r.node = id;
+        r.cls = cls;
+        r.rank = rank;
+        r.tier = tier;
+        r.used = 1;
+        r.slots = 4;
+        (*w).pages_in_use = units as u16;
+        (*w).runs_in_use = 1;
+        st.tier_bytes[usize::from(tier)].store(units * FIB_UNIT, Ordering::Relaxed);
+        // No `free_pages` debit here. `prepare_window` credits that counter at `:199`, and a hand-built window
+        // never ran it, so debiting would underflow. The tests assert the release's credit as a *delta* from
+        // whatever the counter held, which pins `:424` exactly without inventing a baseline.
+        for p in page..page + units {
+            (*w).start[p].store(id + 1, Ordering::Release);
+        }
+        (w, id, page, units)
+    }
+}
+
+/// Free a window built by [`release_setup`]. Only the `Box` is reclaimed; nothing here unmaps, because these
+/// windows never had a mapping (`Window::new()` leaves `region` zeroed).
+unsafe fn release_teardown(w: *mut Window) {
+    // SAFETY: `w` came from `Box::into_raw` in `release_setup` and no other owner can reach it.
+    unsafe { drop(Box::from_raw(w)) };
+}
+
+#[test]
+fn release_run_hands_the_span_back_and_voids_the_run() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: `w` is live and unshared for the whole block, and `st` outlives it.
+    unsafe {
+        let (w, id, page, units) = release_setup(&mut st, 4, 7, 2, true);
+        assert_eq!(units, 8, "rank 4 is eight units at this profile (fib 1,2,3,5,8)");
+        // The page just past the span, so an off-by-one in the retract loop cannot pass.
+        let outside = page + units;
+        (*w).start[outside].store(99, Ordering::Release);
+        let free_before = st.free_pages.load(Ordering::Acquire);
+        let free_units_before = (*w).tree.free_units();
+
+        st.release_run(&mut *w, page, false);
+
+        let r = &(*w).runs[page];
+        assert_eq!(r.node, 0, "`:429`: the run is void; this is what makes `evict` skip the page");
+        assert_eq!(r.cls, 7, "release clears the node, not the classification");
+        assert_eq!(
+            r.rank, 4,
+            "nor the rank: `take_parked` still indexes `parked[]` by it (`:538`-`:540`)"
+        );
+        assert_eq!(r.used, 1, "`used` belongs to the slot path (U4), not to releasing the grant");
+        for p in page..page + units {
+            assert_eq!(
+                (*w).start[p].load(Ordering::Acquire),
+                0,
+                "page {p} of the span must retract (`:419`)"
+            );
+        }
+        assert_eq!((*w).start[outside].load(Ordering::Acquire), 99, "and no page outside it");
+        assert_eq!((*w).pages_in_use, 0, "`:426`");
+        assert_eq!((*w).runs_in_use, 0, "`:427`");
+        assert_eq!(
+            st.free_pages.load(Ordering::Acquire),
+            free_before + units,
+            "`:424` credits exactly the span, no more"
+        );
+        assert_eq!(st.tier_bytes[2].load(Ordering::Acquire), 0, "`:428` debits the tier charge");
+        assert_eq!(st.tier_bytes[0].load(Ordering::Acquire), 0, "and touches no other tier");
+        // The block is back in the forest. `mask` bit r only says "free list r is non-empty" (`tree.rs:109`),
+        // and a coalesced buddy could satisfy that without this node being free, so the load-bearing claim is
+        // about **this node id**: `release` ends by inserting `id` at its own rank, hence `AVAILABLE`
+        // (`tree.rs:59`). `free_units` is kept alongside it as the span check - a release that handed back the
+        // wrong size would leave the state right and the total wrong.
+        assert_eq!(
+            (*w).tree.state(id),
+            crate::tree::state::AVAILABLE,
+            "the released node itself must be free again"
+        );
+        assert_eq!(
+            (*w).tree.free_units(),
+            free_units_before + units,
+            "and it contributes exactly its own span"
+        );
+        assert!((*w).tree.tracked(), "releasing one block does not untrack the window");
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn release_run_clears_every_hint_that_names_this_run_and_no_other() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window; the runs boxed by `boxed_runs` outlive the assertions below.
+    unsafe {
+        let (w, id, page, units) = release_setup(&mut st, 4, 7, 2, true);
+        let me = NonNull::new(&mut (*w).runs[page]).unwrap();
+        // A classified run covers `units` hint slots, one per page of the span (`:410`).
+        for i in 0..units {
+            st.hints.slot(hint_index(page + i) as usize).run = Some(me);
+        }
+        // A decoy the same run does not own: same table, different slot, different run.
+        let decoy = boxed_runs(1);
+        let other = NonNull::new(decoy[0]).unwrap();
+        st.hints.slot(hint_index(page + units) as usize).run = Some(other);
+        // `window` is constant across one sheet (`:67`), so within a window the map is just `page ^ k`
+        // masked: adjacent pages can never share a slot, which is what makes the loop below `units`
+        // distinct clears rather than `units` writes to one slot.
+        for i in 1..units {
+            assert_ne!(
+                hint_index(page + i),
+                hint_index(page),
+                "page {i} of the span has its own slot"
+            );
+        }
+
+        st.release_run(&mut *w, page, false);
+
+        for i in 0..units {
+            assert_eq!(
+                st.hints.peek(hint_index(page + i) as usize).run,
+                None,
+                "slot for page {i} of the span"
+            );
+        }
+        assert_eq!(
+            st.hints.peek(hint_index(page + units) as usize).run,
+            Some(other),
+            "a hint naming a different run must not be cleared by releasing this one"
+        );
+        assert!(id != 0);
+        free_runs(&decoy);
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn release_run_of_an_unclassified_run_clears_only_the_first_hint() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, unshared.
+    unsafe {
+        let (w, _id, page, units) = release_setup(&mut st, 4, 0, 1, true);
+        let me = NonNull::new(&mut (*w).runs[page]).unwrap();
+        // `cls == 0` is upstream's falsy unclassified, and `:410` then scans one page, not the span.
+        st.hints.slot(hint_index(page) as usize).run = Some(me);
+        st.hints.slot(hint_index(page + 1) as usize).run = Some(me);
+        // `vacant[0]` is a real slot, not a discard bucket, so an unclassified release must leave it alone.
+        st.vacant[0] = Some(me);
+
+        st.release_run(&mut *w, page, false);
+
+        assert_eq!(
+            st.hints.peek(hint_index(page) as usize).run,
+            None,
+            "the first page is in scope"
+        );
+        assert_eq!(
+            st.hints.peek(hint_index(page + 1) as usize).run,
+            Some(me),
+            "`:410` scans `r.cls ? units : 1`, so the rest of the span is not touched"
+        );
+        assert_eq!(
+            st.vacant[0],
+            Some(me),
+            "`:417` is guarded by `r.cls &&`: index 0 of `vacant` survives an unclassified release"
+        );
+        assert_eq!(units, 8, "the span was 8 pages and only one hint was cleared");
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn release_run_drops_hot_and_vacant_only_when_they_name_this_run() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window; `decoy` outlives the block.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 9, 3, true);
+        let decoy = boxed_runs(1);
+        let other = NonNull::new(decoy[0]).unwrap();
+
+        // Both slots name a different run first: neither may be disturbed.
+        st.hot = HotSlot { run: Some(other), available: true, ptr: core::ptr::null_mut(), slot: 0 };
+        st.vacant[9] = Some(other);
+        st.release_run(&mut *w, page, false);
+        assert_eq!(st.hot.run, Some(other), "hot holds another run: identity, not class, decides");
+        assert!(st.hot.available, "and the whole HotSlot is untouched, not just its pointer");
+        assert_eq!(st.vacant[9], Some(other), "same for the class's vacant pointer");
+        assert_eq!((*w).runs[page].node, 0, "the release itself still happened");
+
+        // Now point both at us and release a second run, so the clearing arms are the ones exercised.
+        let (w2, _id2, page2, _u2) = release_setup(&mut st, 4, 9, 3, true);
+        let me2 = NonNull::new(&mut (*w2).runs[page2]).unwrap();
+        st.hot = HotSlot { run: Some(me2), available: true, ptr: core::ptr::null_mut(), slot: 0 };
+        st.vacant[9] = Some(me2);
+        st.release_run(&mut *w2, page2, false);
+        assert_eq!(st.hot.run, None, "`:416`: `hot = {{}}` is a whole-slot reset");
+        assert!(!st.hot.available, "including the availability flag, not just the pointer");
+        assert_eq!(st.vacant[9], None, "`:417`: the class's vacant pointer is dropped");
+        release_teardown(w);
+        release_teardown(w2);
+        free_runs(&decoy);
+    }
+}
+
+#[test]
+fn release_run_unlinks_a_listed_run_and_leaves_an_unlisted_one_alone() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: both windows and their runs stay live to the end of the block.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 11, 2, true);
+        // An unlisted run: `:418` skips `unlink_run`, so the class anchor must not move.
+        st.release_run(&mut *w, page, false);
+        assert_eq!(st.active[11], None, "nothing was listed, so nothing was unlinked");
+
+        // A listed run: it must leave the class list.
+        let (w2, _id2, page2, _u2) = release_setup(&mut st, 4, 11, 2, true);
+        let head = NonNull::new(&mut (*w2).runs[page2]);
+        st.list_run(&mut (*w2).runs[page2]);
+        assert_eq!(st.active[11], head, "list_run pushes at the head (`:222`)");
+        assert!((*w2).runs[page2].listed, "and marks it");
+        st.release_run(&mut *w2, page2, false);
+        assert_eq!(st.active[11], None, "`:418` detached it");
+        assert!(!(*w2).runs[page2].listed, "and cleared the flag");
+        assert_eq!((*w2).runs[page2].next, None, "the link itself is broken by `unlink_run`");
+        release_teardown(w);
+        release_teardown(w2);
+    }
+}
+
+#[test]
+fn release_run_on_an_untracked_frozen_window_skips_the_sync_and_the_credit() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, unshared.
+    unsafe {
+        // Untracked from the start, which is the state a real `freeze` reaches via `untrack_window`
+        // (`arena.hpp:1272`-`:1273`) before it sets `frozen` (`:1275`).
+        let (w, _id, page, units) = release_setup(&mut st, 4, 7, 2, false);
+        (*w).region.frozen.store(true, Ordering::Relaxed);
+        // Put rank 4 on the arena's rank list as though this window were tracked, so the skipped
+        // `sync_ranks` has something observable to *not* remove.
+        st.ranks[4] = NonNull::new(w);
+        st.rank_mask |= 1 << 4;
+        let free_before = st.free_pages.load(Ordering::Relaxed);
+
+        // No panic: `release(None, ..)` is the argument `check_inv` (`tree.rs:216`) demands here.
+        st.release_run(&mut *w, page, false);
+
+        assert_eq!((*w).runs[page].node, 0, "the run is still voided");
+        assert_eq!(
+            (*w).start[page].load(Ordering::Acquire),
+            0,
+            "the publish array still retracts - that step is not gated on `frozen`"
+        );
+        assert_eq!(st.free_pages.load(Ordering::Acquire), free_before, "`:422` skips the credit");
+        assert_eq!(st.ranks[4], NonNull::new(w), "and `:423` skips the rank sync");
+        assert_ne!(st.rank_mask & (1 << 4), 0, "so the rank bit survives, deliberately");
+        assert_eq!((*w).pages_in_use, 0, "`:426` is NOT gated upstream, so it still runs");
+        assert_eq!(st.tier_bytes[2].load(Ordering::Acquire), 0, "`:428` is not gated either");
+        let _ = units;
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn release_run_sizes_the_span_from_the_topology_node_and_not_from_the_run() {
+    let _s = serialise();
+    // `:404`-`:405` is `nodes[r.node]` then `__fib_topology.sizes[node.rank]`, so the span comes from the
+    // *tree* node's rank. `Run` also carries a `rank` field (`runs.rs`) and `reserve_run` fills it in, which
+    // makes `w.runs[page].rank` a plausible-looking but wrong source: the two agree only while the run's
+    // cached rank has not drifted from the grant. A test that builds them equal cannot tell them apart, and
+    // every other test in this file does exactly that via `release_setup`, so this one breaks the equality
+    // deliberately. Mutant `units-from-r.rank` survived until it existed.
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, unshared, torn down at the end.
+    unsafe {
+        let (w, id, page, units) = release_setup(&mut st, 4, 0, 2, true);
+        let node_rank = usize::from(crate::topology::TOPOLOGY.nodes[usize::from(id)].rank);
+        let lie_rank = 2usize;
+        let units_true = units;
+        let units_lie = usize::from(crate::topology::TOPOLOGY.sizes[lie_rank]);
+        // The setup has to be capable of distinguishing the two sources at all, and the lie has to be
+        // shorter, or the tail assertions below would pass for the wrong reason.
+        assert_eq!(node_rank, 4, "a rank-4 grant is a rank-4 node");
+        assert!(units_lie < units_true && units_true > 1, "the two sources must disagree");
+        (*w).runs[page].rank = lie_rank as u8;
+
+        let free_before = st.free_pages.load(Ordering::Relaxed);
+        st.release_run(&mut *w, page, false);
+
+        // `:419` spans the whole grant, not the run's cached rank. The tail past `units_lie` is the part a
+        // wrong source leaves published, and a stale entry there is a page that reads as handed back while
+        // the tree already owns it.
+        for p in page..page + units_true {
+            assert_eq!(
+                (*w).start[p].load(Ordering::Acquire),
+                0,
+                "publish entry {p} of the {units_true}-unit span survives a rank-{lie_rank} lie"
+            );
+        }
+        assert_eq!((*w).pages_in_use, 0, "`:426` debits the true span");
+        assert_eq!(
+            st.free_pages.load(Ordering::Acquire),
+            free_before + units_true,
+            "`:424` credits the true span"
+        );
+        assert_eq!(st.tier_bytes[2].load(Ordering::Acquire), 0, "`:428` charges the true span");
+        release_teardown(w);
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "has no run (node 0)"))]
+fn release_run_refuses_a_page_that_holds_no_run() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, unshared for the block.
+    unsafe {
+        let w = Box::into_raw(Box::new(Window::new()));
+        (*w).tree.init(None, 3);
+        (*w).tree.track(None, Some(&mut st.inventory));
+        (*w).pages_in_use = 4;
+        (*w).runs_in_use = 1;
+        let free_before = st.free_pages.load(Ordering::Relaxed);
+        let mask = (*w).tree.mask();
+
+        // `node == 0` is the "no run here" marker (`runs.rs:313`) and every upstream caller filters on it
+        // before calling (`:266`, `:289`). Releasing node 0 would hand back the forest root's block, so the
+        // debug build names the caller and the release build must change nothing.
+        (*w).runs[3].node = 0;
+        st.release_run(&mut *w, 3, false);
+        // Release profile only: in a debug build the line above has already panicked.
+        assert_eq!((*w).pages_in_use, 4, "a refused release moves no accounting");
+        assert_eq!((*w).runs_in_use, 1);
+        assert_eq!(st.free_pages.load(Ordering::Acquire), free_before, "and credits nothing");
+        assert_eq!((*w).tree.mask(), mask, "the tree is untouched");
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn release_run_refuses_an_unknown_node_id_without_folding_it_into_range() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, unshared.
+    unsafe {
+        let (w, _id, page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        let free_before = st.free_pages.load(Ordering::Relaxed);
+        let mask = (*w).tree.mask();
+        let pages = (*w).pages_in_use;
+        // An id past the table. Upstream indexes `nodes[]` unconditionally (`:404`) and reads whatever is
+        // beyond it; this port returns. The load-bearing part of the test is *which* wrong behaviour is
+        // prevented: a `% nodes.len()` style fold would land on a plausible node and release a span that
+        // belongs to somebody else, so state must be bit-for-bit unchanged rather than merely unchanged
+        // in aggregate.
+        (*w).runs[page].node = crate::topology::TOPOLOGY.nodes.len() as u16 + 5;
+        st.release_run(&mut *w, page, false);
+        assert_eq!((*w).pages_in_use, pages, "no accounting moved");
+        assert_eq!((*w).runs_in_use, 1);
+        assert_eq!(st.free_pages.load(Ordering::Acquire), free_before, "nothing was credited");
+        assert_eq!((*w).tree.mask(), mask, "the tree was not touched");
+        assert_eq!(st.tier_bytes[2].load(Ordering::Acquire), FIB_UNIT * 8, "nor the tier debit");
+        assert_ne!((*w).runs[page].node, 0, "and the bogus node survives for the caller to notice");
+        release_teardown(w);
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "outside the 511-page window"))]
+fn release_run_refuses_a_page_outside_the_window() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, unshared.
+    unsafe {
+        let (w, _id, _page, _units) = release_setup(&mut st, 4, 7, 2, true);
+        let pages = (*w).pages_in_use;
+        // Out of range, not clamped: clamping onto page 510 would release a run that may be live there.
+        st.release_run(&mut *w, FIB_UNITS, false);
+        assert_eq!((*w).pages_in_use, pages, "release profile: refused, state untouched");
+        assert_eq!((*w).runs_in_use, 1);
+        release_teardown(w);
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "one of them has moved without the other"))]
+fn release_run_keys_the_inventory_argument_on_tracked_not_on_frozen() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, unshared.
+    unsafe {
+        // The state production cannot reach: tracked **and** frozen. Deviation 4 proves the two are exact
+        // inverses upstream, so the `debug_assert` at `:2192` rejects the pair - that is half of this test.
+        // The other half only runs in a release build, where the assert is compiled out: it is the only place
+        // the two candidate keys actually diverge, and therefore the only place a `!frozen`-driven
+        // implementation can be caught. Keyed on `tracked`, the inventory is still credited and the tree stays
+        // internally consistent. Keyed on `!frozen`, `release` would get `None` for a tracked tree and
+        // `check_inv` (`tree.rs:216`) would be silent in release, so the arena's counts would stop tracking the
+        // forest with no observable failure anywhere else in this file.
+        let (w, id, page, units) = release_setup(&mut st, 4, 7, 2, true);
+        (*w).region.frozen.store(true, Ordering::Relaxed);
+        assert!((*w).tree.tracked(), "tracked while frozen: the contradictory pair");
+        assert!(units > 0 && units < FIB_UNITS, "a rank-4 grant is a real, partial span");
+        st.ranks[4] = NonNull::new(w);
+        st.rank_mask |= 1 << 4;
+        let free_before = st.free_pages.load(Ordering::Relaxed);
+        let inv_before = st.inventory;
+
+        st.release_run(&mut *w, page, false);
+
+        // Debug build: the line above panicked. Everything below is the release profile's behaviour.
+        assert!(
+            st.inventory != inv_before,
+            "a tracked window must still credit the inventory, whatever `frozen` says"
+        );
+        assert_eq!((*w).tree.state(id), crate::tree::state::AVAILABLE, "the node is free again");
+        // `frozen` still governs the accounting, per `:422` and `:430`.
+        assert_eq!(
+            st.free_pages.load(Ordering::Acquire),
+            free_before,
+            "`:422` is gated on `frozen`"
+        );
+        assert_eq!(st.ranks[4], NonNull::new(w), "`:423` skipped `sync_ranks`");
+        assert_ne!(st.rank_mask & (1 << 4), 0, "so the rank bit survives");
+        assert_eq!(
+            (*w).pages_in_use,
+            0,
+            "`:426` is not gated upstream - it still debits the {units}-unit span"
+        );
+        assert_eq!(st.tier_bytes[2].load(Ordering::Acquire), 0, "nor is `:428`");
+        release_teardown(w);
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "one of them has moved without the other"))]
+fn release_run_keeps_an_unfrozen_untracked_window_on_the_untracked_path() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, unshared.
+    unsafe {
+        // The mirror image: untracked and *not* frozen, i.e. the transient a window passes through between
+        // `init` (`:182`) and `track` (`:194`). No `release_run` caller can see it - the window is not on
+        // `windows` or `ranks` yet - so the assert rejects it, and `prepare_window`'s own rollback path is what
+        // creates and destroys it. In a release build the behaviour must still be safe: `release(None)` is the
+        // only argument `check_inv` accepts for an untracked tree, so the inventory must not move.
+        let (w, id, page, units) = release_setup(&mut st, 4, 7, 2, false);
+        assert!(!(*w).tree.tracked(), "untracked while unfrozen");
+        let inv_before = st.inventory;
+        let free_before = st.free_pages.load(Ordering::Relaxed);
+
+        st.release_run(&mut *w, page, false);
+
+        assert_eq!(st.inventory, inv_before, "an untracked tree must not touch the arena's counts");
+        assert_eq!(
+            (*w).tree.state(id),
+            crate::tree::state::AVAILABLE,
+            "the block is back in the tree"
+        );
+        assert!(
+            (*w).tree.free_units() > 0,
+            "and it is reachable as free even with no inventory attached"
+        );
+        // `frozen` is false, so the accounting does run - the two keys are genuinely independent here.
+        assert_eq!(st.free_pages.load(Ordering::Acquire), free_before + units);
+        release_teardown(w);
+    }
+}
+
+#[test]
+fn release_run_discards_the_window_only_past_a_strict_count_limit() {
+    let _s = serialise();
+    // `:430`: `discard_idle && !w.runs_in_use && (w.frozen || window_count > window_limit)`. This needs a
+    // real window, because the discard is the whole of `discard_window` - publish, untrack, unlink, unback,
+    // debit. `window_count` is arena state rather than window state, so driving it directly tests the
+    // comparison; the same approach `prepare_window_sets_trim_only_after_eight_windows_over_the_initial_count`
+    // uses for `:149`.
+    //
+    // Nothing below reads through the window after a release that *can* discard it: `discard_window` unbacks
+    // the mapping (`:391`) and leaves the object on `idle_window`, so a post-discard field read would be a
+    // use-after-free the compiler cannot see. Post-discard assertions go through `st` only.
+    let mut st = ArenaState::new();
+    assert!(st.prepare_window(FIB_UNITS, MAX_RANK), "need a real provisioned window");
+    assert_eq!(st.window_count, 1);
+    let mut head = st.windows.expect("linked");
+    // SAFETY: the window `prepare_window` created and linked; `st` outlives every use here.
+    unsafe {
+        let w = head.as_mut();
+        // Model `reserve_run`, not just `take`: it does `sync_ranks` for the mask bits its `take` cleared
+        // along with the `pages_in_use` and `free_pages` updates. Skipping the sync is not a harmless
+        // simplification - an earlier draft of this test did exactly that and left `ranks[MAX_RANK]` naming a
+        // window whose rank list it had already joined, so the window self-looped on the list and the unlink
+        // in `sync_ranks` could not remove it. The bookkeeping being tested here is the coupling between the
+        // tree, the rank lists and the window counters, so it has to be set up the way the allocator sets it up.
+        let grant = |w: &mut Window, st: &mut ArenaState| {
+            let before = u32::from(w.tree.mask());
+            let id = w.tree.take(Some(&mut st.inventory), MAX_RANK);
+            let after = u32::from(w.tree.mask());
+            st.sync_ranks(w, before, after);
+            let node = crate::topology::TOPOLOGY.nodes[usize::from(id)];
+            let units = usize::from(crate::topology::TOPOLOGY.sizes[usize::from(node.rank)]);
+            let page = usize::from(node.start);
+            w.runs[page].node = id;
+            w.runs[page].cls = 0;
+            w.runs[page].rank = MAX_RANK;
+            w.runs[page].tier = 4;
+            w.pages_in_use += units as u16;
+            w.runs_in_use += 1;
+            let free = st.free_pages.load(Ordering::Relaxed);
+            ArenaState::account(&st.free_pages, free - units);
+            st.tier_bytes[4].store(
+                st.tier_bytes[4].load(Ordering::Relaxed) + units * FIB_UNIT,
+                Ordering::Relaxed,
+            );
+            (id, page, units)
+        };
+        let (id, page, units) = grant(w, &mut st);
+        assert!(units > 0, "MAX_RANK covers the whole sheet");
+        let mapped = st.mapped_bytes.load(Ordering::Acquire);
+        assert!(mapped > 0, "a provisioned window has backed something");
+
+        // Exactly at the limit: `>` is false, so the window survives. A `>=` mutation discards here, and every
+        // assertion in this block moves. The boundary is load-bearing: discarding early throws away a backing
+        // the allocator expected to keep.
+        st.window_count = WINDOW_LIMIT;
+        st.release_run(w, page, true);
+        assert_eq!(w.runs[page].node, 0, "the run went");
+        assert_eq!(w.runs_in_use, 0, "and this was the last run on it");
+        assert_eq!(st.window_count, WINDOW_LIMIT, "but the window stayed: `>`, not `>=`");
+        assert!(st.windows.is_some(), "still linked");
+        assert_eq!(st.mapped_bytes.load(Ordering::Acquire), mapped, "nothing was unbacked");
+        assert!(st.idle_window.is_none(), "and nothing was queued for reuse");
+
+        // Over the limit but with `discard_idle` clear: must survive. This is the arm `reclaim_for` relies on
+        // when it calls `release_run(r, false)` (`:266`, `:289`) while still walking the sheet.
+        let w = st.windows.expect("still linked").as_mut();
+        grant(w, &mut st);
+        st.window_count = WINDOW_LIMIT + 1;
+        st.release_run(w, page, false);
+        assert_eq!(st.window_count, WINDOW_LIMIT + 1, "`discard_idle` is honoured");
+        assert!(st.windows.is_some(), "and the window is still there");
+        assert_eq!(w.runs[page].node, 0, "the run still went");
+
+        // Over the limit with the flag set: the full discard runs.
+        let w = st.windows.expect("still linked").as_mut();
+        assert_eq!(grant(w, &mut st).0, id, "the same block, re-armed a third time");
+        let id_after = id;
+        st.release_run(w, page, true);
+        assert_eq!(st.window_count, WINDOW_LIMIT, "`:392` ran through `discard_window`");
+        assert!(st.windows.is_none(), "and the window left the list");
+        assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "`:395` debited the mapping");
+        assert!(st.idle_window.is_some(), "`:397` queued the object");
+        assert_eq!(st.ranks[usize::from(MAX_RANK)], None, "`untrack_window` cleared the rank head");
+        assert_eq!(st.rank_mask & (1 << MAX_RANK), 0, "and the mask bit with it");
+        assert_eq!(st.tier_bytes[4].load(Ordering::Acquire), 0, "and the tier debit ran");
+        assert!(id_after != 0, "sanity: the grant id was never the void marker");
+    }
+    unsafe { drain_windows(&mut st) };
+    assert_eq!(st.window_count, WINDOW_LIMIT, "the drain must not go negative");
+}
