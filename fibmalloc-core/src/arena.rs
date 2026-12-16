@@ -103,7 +103,7 @@
 // always reports failure lies about capability), so it gets a targeted allow at its own definition instead of
 // a blanket over the module.
 
-use core::mem::{align_of, size_of};
+use core::mem::{align_of, offset_of, size_of};
 use core::ptr::NonNull;
 use core::sync::atomic::AtomicUsize;
 
@@ -354,10 +354,15 @@ pub unsafe fn remember_hint(hints: &mut HintTable, p: *const u8, r: NonNull<Run>
 /// };
 /// ```
 ///
-/// Two members, both the natural width, and `alignas(16)` is explicit on the struct, so the padding to 16 is
-/// *required* rather than incidental: a bare `#[repr(C)]` pair of 8-byte fields would reach size 16 by
-/// coincidence but alignment 8, and an array of them would pack with no gap where the C++ reserves one. Hence
-/// `#[repr(C, align(16))]`.
+/// Two members, both the natural width, and `alignas(16)` is explicit on the struct, so the representation is
+/// `#[repr(C, align(16))]` rather than a bare `#[repr(C)]`. What that changes, and what it does not, was
+/// measured rather than assumed: the two forms give the *same* 16-byte element, the *same* 2288-byte
+/// `last_temporal`, and the same field offsets, because two 8-byte members pack identically at alignment 8
+/// and 16. Alignment only becomes load-bearing when a chunk is embedded after a smaller field: a probe here
+/// (`{char tag; chunk c;}`) gives 24 bytes / offset 8 without `alignas`, 32 bytes / offset 16 with it, and
+/// rustc reproduces both figures exactly. So this is declared for the C++ type's own property and for any
+/// future container, not because U1's arrays depend on it - and the assertion that would catch a regression is
+/// `align_of::<Chunk>() == 16`, not the size assertion next to it.
 ///
 /// # The one caveat: 16/16 is an LP64 measurement
 ///
@@ -1001,43 +1006,71 @@ impl core::fmt::Debug for Arena {
 
 const _: () = {
     // `:55`-`:58` run_hint: `{uintptr_t tag; __fib_run *run;}` = two 8-byte scalars, alignment 8.
+    // Offsets, not just the total: a field that silently changed width would keep size 16 (e.g. two u32s)
+    // while breaking every `reinterpret_cast` in `remember_hint`.
     assert!(size_of::<RunHint>() == 16);
     assert!(align_of::<RunHint>() == 8);
+    assert!(offset_of!(RunHint, tag) == 0);
+    assert!(offset_of!(RunHint, run) == 8);
 
-    // `:61` the whole table: 256 * 16 = 4096 bytes at alignment 64. If the `alignas` ever moves onto the
-    // element this fails at 16384, which is the specific mistake the wrapper exists to prevent.
-    assert!(size_of::<HintTable>() == HINT_COUNT * size_of::<RunHint>());
+    // `:61` the whole table is 4096 bytes at alignment 64. Written as a literal on purpose: an earlier
+    // version of this line read `size_of::<HintTable>() == HINT_COUNT * size_of::<RunHint>()`, which is
+    // true by construction because `HintTable`'s single field *is* `[RunHint; HINT_COUNT]` (see the
+    // `hints` member above). That assertion could
+    // not fail, so it was not a check. `HINT_COUNT == 256` is pinned separately from the upstream default
+    // `FIBMALLOC_RUN_HINT_COUNT 256u` (`config_fib.hpp:63`).
+    assert!(size_of::<HintTable>() == 4096, "256 entries of 16 bytes");
     assert!(align_of::<HintTable>() == 64);
+    assert!(HINT_COUNT == 256, "config_fib.hpp:63");
+    // If the `alignas` ever moves onto the element, size_of::<RunHint> becomes 64 and this fails at 16384 -
+    // the specific mistake the wrapper exists to prevent. Both halves are pinned, as the field doc claims.
+    assert!(size_of::<[RunHint; HINT_COUNT]>() == 4096, "stride stays 16, not 64");
 
     // `:48`-`:53` last_slot: ptr 8 + run 8 + unsigned 4 + bool 1 = 21, padded to alignment 8 = 24. An earlier
     // version of this file asserted 32 from bad arithmetic (8+8+4+4 = 24, not 32) and was caught by measuring
-    // the struct rather than reasoning about it.
+    // the struct rather than reasoning about it. Offsets are the real check here: `size_of::<u32>() == 4` was
+    // the previous form and it asserts a property of the language, not of this struct, so it could not fail.
     assert!(size_of::<HotSlot>() == 24);
     assert!(align_of::<HotSlot>() == 8);
-
-    // `:29`, `:32`, `:43`, `:46`: the C++ `unsigned` fields must stay 32-bit or the member layout drifts.
-    assert!(size_of::<u32>() == 4);
+    assert!(offset_of!(HotSlot, ptr) == 0);
+    assert!(offset_of!(HotSlot, run) == 8);
+    assert!(
+        offset_of!(HotSlot, slot) == 16,
+        "`unsigned`, so it must follow the two 8-byte members"
+    );
+    assert!(offset_of!(HotSlot, available) == 20, "`bool` after the u32, not the other way round");
 
     // `:33`-`:34`: the two index spaces are different sizes, so both are asserted and a single-array
     // "simplification" cannot pass. 129 is `__fib_classes` (config_fib.hpp:86); 13 is this profile's
-    // `__fib_rank_count`, which is what actually came out of `fib_tree.hpp:64`.
+    // `__fib_rank_count`, which is what actually came out of `fib_tree.hpp:64`. The byte widths are literals
+    // so they also pin the pointer size (8), which an `8 * FIB_CLASSES` right-hand side would not.
     assert!(FIB_CLASSES == 129);
-    assert!(RANK_COUNT == 13);
-    assert!(size_of::<[Option<NonNull<Run>>; FIB_CLASSES]>() == 8 * FIB_CLASSES);
-    assert!(size_of::<[Option<NonNull<Window>>; RANK_COUNT]>() == 8 * RANK_COUNT);
+    assert!(RANK_COUNT == 13, "this profile only; see fib_tree.hpp:64");
+    assert!(size_of::<[Option<NonNull<Run>>; FIB_CLASSES]>() == 1032, "129 * 8");
+    assert!(size_of::<[Option<NonNull<Window>>; RANK_COUNT]>() == 104, "13 * 8");
 
-    // `:34` direct_cache: the field length must equal the C++ `sizeof(usize) * 8`. This is the check the
-    // constant exists for - it catches the declaration and the initialiser disagreeing.
-    assert!(size_of::<[Option<NonNull<Direct>>; DIRECT_CACHE_BINS]>() == 8 * DIRECT_CACHE_BINS);
+    // `:34` direct_cache: 64 bins of one pointer each. The literal 512 is the point - it catches the
+    // declaration and the initialiser disagreeing *and* a 32-bit target where `usize::BITS` would drop the
+    // width to 256 while the C++ `sizeof(usize) * 8` dropped to 32 bins in lockstep.
+    assert!(size_of::<[Option<NonNull<Direct>>; DIRECT_CACHE_BINS]>() == 512, "64 * 8");
     assert!(DIRECT_CACHE_BINS == 64, "8 bytes per pointer on riscv64, 8 bins per byte");
 
     // `:37`: 143 entries, and `temporal_key`'s top arm is index 142 = FIB_CLASSES + RANK_COUNT.
     assert!(LAST_TEMPORAL_LEN == 143);
-    assert!(FIB_CLASSES + RANK_COUNT == LAST_TEMPORAL_LEN - 1);
+    assert!(FIB_CLASSES == 129 && RANK_COUNT == 13, "143 = 129 + 13 + 1");
     // `__chunk<byte>` is `alignas(16)` over `T *` + `usize`, measured on x86_64 and aarch64 (kmemory.hpp:22),
     // so size and alignment are pinned by micron rather than by our repr happening to land on 16.
     assert!(size_of::<Chunk>() == 16);
     assert!(align_of::<Chunk>() == 16);
+    // `sizeof(__chunk<byte>[143]) == 2288`, the exact figure from the C++ probe. Stated as a measured number
+    // rather than `16 * 143` so a stride change shows up as a literal mismatch. Note what this does *not* do:
+    // mutation-tested by dropping `align(16)` from `Chunk`, the array stays 2288 bytes (two 8-byte fields pack
+    // the same at alignment 8 as at 16), so this size assertion alone would NOT catch that mistake. The line
+    // above, `align_of::<Chunk>() == 16`, is the only thing in this file that does. Recording which assertion
+    // carries which risk is the point: an earlier draft claimed the size pinned the alignment and was wrong.
+    assert!(size_of::<[Chunk; LAST_TEMPORAL_LEN]>() == 2288, "probes-sam/chunk-layout-sam.cpp");
+    assert!(offset_of!(Chunk, ptr) == 0);
+    assert!(offset_of!(Chunk, len) == 8);
 
     // `:38` tier_bytes: five slots, because `__fib_tier` (`fib_runs.hpp:317`) has five arms. The arms alternate
     // `<` and `<=` and name *sizes* rather than classes, so the class ordering is asserted as the input that
@@ -1045,19 +1078,17 @@ const _: () = {
     assert!(CLASS_SMALL < CLASS_MEDIUM);
     assert!(CLASS_MEDIUM < CLASS_LARGE);
     assert!(CLASS_LARGE < CLASS_HUGE);
-    assert!(size_of::<[AtomicUsize; 5]>() == 5 * size_of::<usize>());
+    // 5 * 8, as a literal: `5 * size_of::<usize>()` would restate the array-size law and could not fail.
+    assert!(size_of::<[AtomicUsize; 5]>() == 40, "arena.hpp:38 tier_bytes[5] on a 64-bit target");
 
-    // `:83` and friends, re-derived at this profile rather than trusted from config.rs.
-    assert!(
-        WINDOW_LIMIT
-            == INITIAL_WINDOWS
-                + 8
-                + if HOT_ENABLED { RETAIN_BUDGET / (FIB_UNITS * FIB_UNIT) } else { 0 }
-    );
+    // `:83` and friends, re-derived at this profile rather than trusted from config.rs. The *literal* 9 is the
+    // check; the earlier form here compared WINDOW_LIMIT against its own defining expression (`config.rs:367`
+    // `INITIAL_WINDOWS + 8 + if HOT_ENABLED {...}`), which is true by construction on every profile and so
+    // could never fail. `TRIM_THRESHOLD` is a separate definition of that same expression (`arena.rs:173`), so
+    // this line is retained as a divergence detector between the two, not as a value check.
     assert!(WINDOW_LIMIT == 9, "1 + 8 + 0 at BYTES_PER_WORKER=0 and RETAIN_BUDGET=0");
-    // `:149` writes the expression, not the constant, and with RETAIN_BUDGET = 0 the two agree. Asserting the
-    // equality is what keeps U2 from having to re-derive it when retention is switched on.
-    assert!(TRIM_THRESHOLD == WINDOW_LIMIT);
+    assert!(TRIM_THRESHOLD == 9);
+    assert!(TRIM_THRESHOLD == WINDOW_LIMIT, "two independent definitions of one expression");
     assert!(RETAIN_BUDGET == 0);
     assert!(HOT_ENABLED);
     assert!(!SUBTREE_RECLAIM, "the subtree arm of several arena bodies is dead at this profile");
@@ -1083,17 +1114,19 @@ const _: () = {
     assert!(SHEET_ALIGN / FIB_UNIT == 512);
     assert!(HINT_COUNT.is_power_of_two());
 
-    // `:84`: the inbox is 64 slots at 64 bytes each, plus two singly-padded counters. Pinned because the
-    // `MpscFreeQueue<64>` literal is the one place this port hard-codes an upstream capacity.
-    assert!(MpscFreeQueue::<64>::CAPACITY == 64);
-    assert!(size_of::<MpscFreeQueue<64>>() == 64 * 64 + 2 * 64);
+    // `:84`: the inbox is 64 slots at 64 bytes each, plus two singly-padded counters = 4224 measured. The
+    // literal is the check: `MpscFreeQueue::<64>::CAPACITY == 64` could not fail, because `CAPACITY` is
+    // defined as the const generic `N` (`mpsc.rs:183`) and the generic argument here is the literal 64. What
+    // is worth pinning is that the 64-byte slot padding survived, i.e. the size, not the alias.
+    assert!(size_of::<MpscFreeQueue<64>>() == 4224, "64 slots * 64 + two padded counters");
+    assert!(size_of::<MpscFreeQueue<64>>() > size_of::<[usize; 64]>(), "counters are padded apart");
 
     // `Arena` is a fixed object of a sane size. Deliberately a range rather than an equality: the embedded
     // non-`repr(C)` types (`Region`, `Run`, `Window`, `Magazine`) may change width with a `runs.rs` edit, so an
     // equality here would gate on a layout this module does not own. The bounds are not vacuous: measured, the
     // state is 42_944 bytes and the arena 43_008, so the upper bound catches the 25-vs-129 magazine mistake
     // (which would add ~120 KB) while staying above the true figure.
-    assert!(size_of::<Arena>() > size_of::<HintTable>());
+    assert!(size_of::<Arena>() > 4096, "must contain the hint table");
     assert!(
         size_of::<Arena>() < 1 << 20,
         "an arena above 1 MiB means a magazine or table was mis-sized"

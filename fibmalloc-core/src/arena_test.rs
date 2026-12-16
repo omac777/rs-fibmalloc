@@ -48,12 +48,19 @@ fn measured_layout() {
         16,
         "alignas(16) on the micron struct, not a padding coincidence"
     );
-    // The array element must not compress: 143 entries is the C++ footprint only at stride 16.
-    assert_eq!(size_of::<[Chunk; LAST_TEMPORAL_LEN]>(), 143 * 16);
+    // Literal, and deliberately not `143 * 16`: the product form restates the array-size law against the two
+    // assertions above and so cannot fail. 2288 is the figure the C++ probe produced. Caveat recorded in
+    // `Chunk`'s doc: dropping `align(16)` leaves this array at 2288 anyway, so the alignment assertion above is
+    // the one that actually guards that mistake.
+    assert_eq!(size_of::<[Chunk; LAST_TEMPORAL_LEN]>(), 2288);
+    assert_eq!(core::mem::offset_of!(Chunk, ptr), 0);
+    assert_eq!(core::mem::offset_of!(Chunk, len), 8);
 
     // The whole arena. A range, not an equality: the embedded non-repr(C) types can move with a runs.rs edit.
+    // The lower bound is a literal 4096 rather than `size_of::<HintTable>()`, because `Arena` embeds a
+    // `HintTable` by value (the `hints` field), so the comparison against it holds by construction.
     let arena = size_of::<Arena>();
-    assert!(arena > size_of::<HintTable>());
+    assert!(arena > 4096, "must exceed the hint table it embeds");
     assert!(arena < (1 << 20));
     println!(
         "size_of Arena = {arena}  state = {}  hints = {}  inbox = {}",
