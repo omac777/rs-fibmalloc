@@ -7,32 +7,49 @@ here was written from memory. Every C++ coordinate comes from a `grep`/`sed`/`aw
 this session against `arena.hpp`, and every Rust coordinate comes from a `grep` against the real
 committed source in the worktree named beside it.
 
+> **Coordinator citation audit (2026-12-16, at master `f288603`).** Two gate/mpsc documents this
+> phase turned out to contain coordinates that were false against the tree they described, so the
+> whole plan was re-checked mechanically before any implementation was committed to it. Result:
+> **the plan holds.** Every `arena.hpp` field-table row (24 of 24 sampled: 26, 27, 28, 29, 30, 31,
+> 32, 33, 34, 35, 36, 37, 38, 39, 40–41, 42, 43–44, 45, 46, 48–53, 55–58, 61, 78, 79–83, 84, 85,
+> 86, 87, 89–95) matches the header on disk; §2.3's config-gap claims are exact (34 `pub` items in
+> `config.rs`, zero matches for `PROVISIONED`/`BYTES_PER_WORKER`/`RETAIN_BYTES`/`HINT_COUNT`/
+> `CLASS_DEMAND`, and 10 of the 12 `hot_enabled` switches absent — only `DOCTOR` and `REDZONE`
+> exist); the §4 counter verdict agrees with the ordering audit (three `AtomicUsize`, `window_count`
+> plain). All 23 our-side `file.rs:NNN` citations were checked against the merged tree: 22 exact,
+> 1 two-line drift (`mpsc.rs:173` for the queue struct, corrected to `:175` in §2.2 row 84). No
+> out-of-range citation exists in this document. The only staleness found was in this reading list
+> itself (items 3–4, fixed above); it pointed at lane worktrees that merge then containment removed.
+
 Read these first, in this order:
 
 1. `docs-sam/fibmalloc-rust-port-design-sam.md` §7.1, §7.2 (measured riscv64 atomic costs and
    toolchain limits), §9 (de-unsafe order), §12 (phasing).
 2. `docs-sam/fibmalloc-micron-dependency-sam.md` §4 (hazards H1–H9; H1–H5 bind this lane).
-3. `docs-sam/fibmalloc-phase4-ordering-sam.md` §197–236 ("What this changes for the arena phase"
-   and "Lane process notes"). Note the filename: it is `fibmalloc-phase4-ordering-sam.md`, not
-   `...-ordering-audit-sam.md`. It exists only at master `3b02671`, not in this worktree.
-4. The two sibling lane briefs, which are now finished code plus their own write-ups:
-   `gate-lane-sam/docs-sam/fibmalloc-gate-lane-sam.md`,
-   `mpsc-lane-sam/docs-sam/fibmalloc-mpsc-lane-sam.md`.
+3. `docs-sam/fibmalloc-phase4-ordering-sam.md` §"What this changes for the arena phase" and
+   §"Lane process notes". It is on `master` here at `docs-sam/fibmalloc-phase4-ordering-sam.md`.
+4. The two sibling lane write-ups, now merged into this tree: `docs-sam/fibmalloc-gate-lane-sam.md`
+   and `docs-sam/fibmalloc-mpsc-lane-sam.md`. (Their old worktrees `gate-lane-sam/` and
+   `mpsc-lane-sam/` were removed after merge; the branches `phase4-gate` and `phase4-mpsc` remain.)
 
-Working tree state at the time of writing (all re-checked this session):
+Working tree state (updated at the citation audit; the original table listed the three lane worktrees, which
+containment has since removed):
 
-| worktree | branch | HEAD | relevance |
+| path | branch | HEAD | relevance |
 |---|---|---|---|
-| `davidmarceau-projects-sam/rs-fibmalloc-sam` | `master` | `bc22a73` | **all three lanes merged; this is the arena lane's base** |
-| `gate-lane-sam` | `phase4-gate` | `f1411f6` | merged: `gate.rs`, 515 lines, **fence decision applied** |
-| `mpsc-lane-sam` | `phase4-mpsc` | `d216dde` | merged: `mpsc.rs`, 594 lines at that commit, 596 on master after doc fixes |
-| `arena-plan-sam` | `phase4-arena-plan` | `9267d5f` | this plan; merged at `bc22a73` |
+| `davidmarceau-projects-sam/rs-fibmalloc-sam` | `master` | `f288603` | **all three lanes merged; this is the arena lane's base and the only remaining worktree** |
+| — removed — | `phase4-gate` | `f1411f6` | merged: `gate.rs`, 515 lines, **fence decision applied** |
+| — removed — | `phase4-mpsc` | `d216dde` | merged: `mpsc.rs`, 594 lines at that commit, 596 on master after doc fixes |
+| — removed — | `phase4-arena-plan` | `9267d5f` | this plan; merged at `bc22a73` |
+
+Branches `phase4-gate`, `phase4-mpsc`, `phase4-arena-plan` still exist; only their mutable worktrees were deleted,
+so no stopped worker can write into a merged lane. Branch tips remain the authority for lane provenance.
 
 **Written before the merges; the following supersedes the plan's own next two paragraphs.** Both siblings landed on
 master and the full gate pipeline passed on the merge (`102` lib + `11` gate + `11` mpsc tests, `--all-features`
 `101`, cold clippy 0, `cargo doc` 0 warnings, rustfmt clean, clang-driver/wild-backend evidence, footprint ok). The
 lane worktrees are now stale relative to master and should not be used as bases; branch `phase4-arena` from
-`bc22a73` in the main repo or a fresh worktree.
+`f288603` (or later master) in the main repo or a fresh worktree.
 
 One thing that changed under this plan while it was being written, and it affects section 4: the borrower no longer
 issues `membarrier` in production. See `PRODUCTION_MEMBARRIER` in `gate.rs` and section 10 of
@@ -205,7 +222,7 @@ doctor-only bodies that get skipped. Net port targets: **80**.
 | 61 | `alignas(64) hints[hint_count]` | aligned array field | sites `:75`, `:412`, `:1014` |
 | 78 | `recent[__fib_classes_by_size.count]` | `[Magazine; CLASS_MAGAZINES]` | `runs::CLASS_MAGAZINES` (`runs.rs:102`), `runs::Magazine` alias (`runs.rs:627`/`:630`) |
 | 79–83 | `hot_enabled`, `window_limit` | `const bool` / `const usize` | needs 10 new config switches, §2.3 |
-| 84 | `__mpsc_free_queue<64> inbox` | `MpscFreeQueue<64>` | `mpsc.rs:173`; the lane doc notes capacity 64 comes from here |
+| 84 | `__mpsc_free_queue<64> inbox` | `MpscFreeQueue<64>` | `mpsc.rs:175`; the lane doc notes capacity 64 comes from here |
 | 85 | `atomic_token<usize> pending` | `AtomicUsize` | §5 thread-role table |
 | 86 | `atomic_flag overflow_lock` | `sync::SpinLock` | `sync.rs:29`; pairs with `free_guard<>` at `:1359`, `:1431`, `:1457` |
 | 87 | `overflow_head`, `overflow_tail` | `Option<NonNull<Deferred>>` | `runs::Deferred` (`runs.rs:236`); lock-protected |
