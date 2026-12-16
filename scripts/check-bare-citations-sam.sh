@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# Range-check and *display* the bare `:NNN` citations the other two citation gates cannot see.
+#
+# Why this exists. `check-cited-drift-sam.sh:80` collects with
+#   grep -rnoE '[A-Za-z_][A-Za-z0-9_-]*\.(rs|md|cpp):[0-9]+'
+# and `check-citations-sam.sh:201` (used at `:243`) with a regex that also requires a filename extension.
+# Neither gate can see a bare `:NNN`. Measured on `fibmalloc-core/src/arena.rs` as landed: 797 bare `:NNN`
+# against 207 filename-qualified citations, so 79% of that file's citations are in a form no gate parses.
+# Drift additionally cannot collect `.hpp` even qualified, because its extension set is `rs|md|cpp`, which
+# excludes 60 of `arena.rs`'s `.hpp` citations and 11 of its `.h`. Verified by injection rather than by
+# reading: in a synthetic tree, `probe.rs:61` citing `arena.hpp:99999` produced `OUT_OF_RANGE` while
+# `probe.rs:62` citing a bare `:99999` produced nothing at all and was excluded from the citation count.
+# The drift script admits both limits in its own header (`check-cited-drift-sam.sh:25-27`). See lesson 30a,
+# `docs-sam/fibmalloc-phase4-ordering-sam.md`.
+#
+# What it checks and what it does not. Existence only: does some file exist that could hold the cited line.
+# Whether that line *says* what the prose claims is a judgement, which is what --show is for: it prints the
+# citing text beside the target text so the comparison happens from evidence in one pass instead of from
+# recall. A clean run means "no citation points outside every file this document could mean", not "the
+# citations are correct".
+#
+# Bare resolution. A bare `:NNN` inherits the most recent filename at or before it, which is the convention
+# `arena.rs` states for itself at `:31`. That inheritance is a guess, so a bare cite that misses its anchor is
+# not called an error: it is retried against every file the document cites by name, and reported as
+# ANCHOR_MISS (not fatal) when another cited file holds it. Only a line number no cited file can hold is a
+# RANGE_FAIL. Reporting anchor misses as failures produced 61 spurious rows in an earlier draft of this
+# script, which is the crying-wolf failure `check-citations-sam.sh:38` warns about.
+#
+# Limits, stated because a gate that hides its own coverage is worse than no gate:
+#   - a `:NNN` before any filename appears in the file is UNANCHORED (counted, not silently skipped);
+#   - `HH:MM` is skipped by requiring the colon not to follow a digit;
+#   - ANCHOR_MISS recovery can mask a citation that is in range somewhere but meant for a different file,
+#     which is why --show prints both the anchor and the file that actually holds the line;
+#   - existence only, as above.
+#
+# Usage:
+#   scripts/check-bare-citations-sam.sh                        # arena.rs: summary + every problem
+#   scripts/check-bare-citations-sam.sh --from 2118 --to 2140   # one block, with resolved target text
+#   scripts/check-bare-citations-sam.sh --show                 # every citation in the file
+# Exit: 0 clean, 1 problems found, 2 usage or environment error.
+
+set -u
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+# Same discovery order as check-citations-sam.sh:101, so the two tools cannot resolve different trees.
+find_upstream() {
+  local d=$1 c
+  while [ -n "$d" ] && [ "$d" != "/" ]; do
+    for c in "$d/fibmalloc-upstream-sam" "$d/../fibmalloc-upstream-sam"; do
+      [ -d "$c" ] && { printf '%s\n' "$(readlink -f -- "$c")"; return 0; }
+    done
+    d=${d%/*}
+  done
+  return 1
+}
+up=${UPSTREAM:-$(find_upstream "$root" || true)}
+if [ -z "$up" ] || [ ! -d "$up" ]; then
+  echo "check-bare-citations: upstream tree not found from $root (set UPSTREAM=...)" >&2
+  exit 2
+fi
+
+exts=" hpp h hh cpp cc cxx rs md toml txt sh py yml yaml json "
+# The existing gate's own regex, read from that file rather than retyped, so the two tools cannot drift apart
+# on what counts as a qualified citation.
+CITE_RE=$(sed -n "s/^cite_re='\(.*\)'$/\1/p" "$root/scripts/check-citations-sam.sh")
+[ -n "${CITE_RE:-}" ] || { echo "check-bare-citations: no cite_re in check-citations-sam.sh" >&2; exit 2; }
+# Token pattern: a dotted name optionally followed by :NNN, or a bare :NNN. Kept as a string, not an awk
+# literal - gawk 5.4.1 mis-parses an anchored alternation regex embedded in a program that also has a bracket
+# class containing `/`, which is why the pattern arrives through -v.
+tok_re='[A-Za-z0-9_+-]*\.[A-Za-z]+(:[0-9]+)?|:[0-9]+'
+
+show=0; lo=1; hi=0; files=(); ranged=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --show|-s) show=1; shift ;;
+    --from) [ $# -ge 2 ] || { echo "--from needs a value" >&2; exit 2; }; lo=$2; ranged=1; shift 2 ;;
+    --to)   [ $# -ge 2 ] || { echo "--to needs a value" >&2; exit 2; }; hi=$2; ranged=1; shift 2 ;;
+    --file) shift; [ $# -ge 1 ] || { echo "--file needs a value" >&2; exit 2; }; files+=("$1"); shift ;;
+    -h|--help) sed -n '1,50p' "$0"; exit 0 ;;
+    *) files+=("$1"); shift ;;
+  esac
+done
+[ ${#files[@]} -gt 0 ] || files=("$root/fibmalloc-core/src/arena.rs")
+[ "$hi" -gt 0 ] || hi=2147483647
+# A whole-file dump of every resolved citation is 965 rows nobody reads, so --show is opt-in there. When the
+# caller has named a range they are looking at a specific block, which is the intended workflow: write a block,
+# run --from/--to over it, read the rows. So a range implies showing.
+[ "$ranged" = 1 ] && show=1
+
+declare -A LINES=() BEST=()   # basename -> longest line count, and the path that gave it (parent shell only)
+
+# Longest line count over EVERY path a citation could mean, upstream first then ours - the candidate order of
+# check-citations-sam.sh:151. Taking only the first match was a bug in an earlier draft: a basename that
+# exists twice is valid against the longer copy, and the existing gate likewise accepts a citation if any
+# candidate is in range. Also returns the longest candidate path for --show. Prints `<name>\t<len>\t<path>`,
+# or nothing when no candidate resolves.
+# It used to cache by assigning to associative arrays, but callers need it in a command substitution to
+# capture its output, and a subshell's assignments are discarded: every later lookup then saw the name as
+# unresolved, which made all 797 bare citations report ANCHOR_MISS and 168 qualified ones report UNVENDORED
+# on a tree where both gates were green. Caching therefore happens in the caller, once per name.
+resolve_name() {
+  local f=$1 base rel=${1#fibmalloc-upstream-sam/} m=0 l best="" p
+  local -a cands=()
+  case "$rel" in */*)
+    [ -f "$root/$rel" ] && cands+=("$root/$rel")
+    [ -f "$up/$rel" ] && cands+=("$up/$rel")
+    [ -f "$rel" ] && cands+=("$rel")
+    f=${rel##*/}
+    ;;&
+  *)
+    for base in "$up" "$up/src" "$up/tests" "$up/benches" "$up/scripts" "$up/external" \
+                "$root/fibmalloc-core/src" "$root/fibmalloc-core/tests" "$root/probes-sam" "$root"; do
+      [ -f "$base/$f" ] && cands+=("$base/$f")
+    done
+    ;;
+  esac
+  for p in "${cands[@]:-}"; do
+    [ -n "$p" ] && [ -f "$p" ] || continue
+    l=$(wc -l < "$p")
+    if [ "$l" -gt "$m" ]; then m=$l; best=$p; fi
+  done
+  [ "$m" -gt 0 ] || return 0
+  printf '%s\t%s\t%s\n' "$f" "$m" "$best"
+}
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/bare-cite-sam.XXXXXX") || exit 2
+trap 'rm -rf "$tmp"' EXIT
+
+for src in "${files[@]}"; do
+  [ -f "$src" ] || { echo "check-bare-citations: no such file: $src" >&2; exit 2; }
+  name=${src#"$root/"}
+
+  : > "$tmp/cited_len"   # per-file: it is the recovery set, and a leftover name from a previous file would
+                          # let a bad citation in this one be "recovered" against a file that one cites
+  # Pass 1: every dotted name the file contains (cited or merely mentioned), resolved once each, in THIS shell
+  # so the tables survive. ~40 names per file, so the cost is bounded and the subshell trap is avoided.
+  awk -v exts="$exts" -v tokre='[A-Za-z0-9_+-]*[.][A-Za-z]+(:[0-9]+)?' '
+    { rest = $0
+      while (match(rest, tokre)) {
+        tok = substr(rest, RSTART, RLENGTH); f = tok; sub(/:.*/, "", f)
+        dot = index(f, "."); ext = substr(f, dot + 1)
+        if ((" " exts " ") ~ (" " ext " ")) print f
+        rest = substr(rest, RSTART + RLENGTH)
+      } }' "$src" | sort -u > "$tmp/names"
+  while IFS=$'\t' read -r f m p; do
+    [ -n "${f:-}" ] || continue
+    LINES[$f]=$m; BEST[$f]=$p
+    printf '%s\t%s\n' "$f" "$m" >> "$tmp/cited_len"
+  done < <(while IFS= read -r f; do resolve_name "$f"; done < "$tmp/names")
+
+  # Pass 2: emit every citation-shaped token in document order, one per line, prefixed with its line number.
+  # A single awk invocation (rather than a pipeline per line) keeps this fast enough to run before every land.
+  # Time-of-day strings are blanked first so `07:36` is not read as a citation for line 36.
+  awk -v lo="$lo" -v hi="$hi" -v tokre='[A-Za-z0-9_+-]*[.][A-Za-z]+(:[0-9]+)?|:[0-9]+' '
+    /citation-check:ignore/ { next }        # prose *about* a bad citation is not a citation to check
+    {
+      gsub(/[0-9][0-9]?:[0-9][0-9](:[0-9][0-9])?/, " ")     # HH:MM and HH:MM:SS
+      line = $0
+      rest = line
+      off = 0
+      while (match(rest, tokre)) {
+        tok = substr(rest, RSTART, RLENGTH)
+        prev = (RSTART == 1) ? (off == 0 ? " " : substr(line, off, 1)) : substr(rest, RSTART - 1, 1)
+        if (NR >= lo && NR <= hi) printf "%d\t%s\t%s\n", NR, tok, (prev ~ /[0-9]/ ? "PREDIGIT" : "")
+        off = off + RSTART + RLENGTH - 1
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+    }
+  ' "$src" > "$tmp/tokens" || exit 2
+
+  total=0; bad=0; unanch=0; novend=0; recovered=0; ctx=""
+  while IFS=$'\t' read -r lineno tok predigit; do
+    [ -n "${tok:-}" ] || continue
+    # A token containing a dot is a filename (qualified or a bare mention); one without is a bare :NNN.
+    # Written as a case pattern rather than `[ "$tok" = "${tok#.}" ]`, because in glob context `.` matches any
+    # single character, so that test is true for every token and would route bare cites into the file branch.
+    case "$tok" in
+      *.*)
+        ;;
+      *)
+        # bare :NNN
+        [ -z "$predigit" ] || continue          # preceded by a digit: not a citation
+        num=${tok#:}
+        case "$num" in ""|*[!0-9]*) continue ;; esac
+        total=$((total + 1))
+        if [ -z "$ctx" ]; then
+          unanch=$((unanch + 1))
+          printf 'UNANCHORED %s:%s bare :%s (no filename earlier in the file)\n' "$name" "$lineno" "$num"
+          continue
+        fi
+        # Table lookup in this shell: pass 1 already resolved every dotted name the file contains.
+        if [ -n "${LINES[$ctx]+x}" ] && [ "$num" -le "${LINES[$ctx]}" ] && [ "$num" -gt 0 ]; then
+          if [ "$show" = 1 ]; then
+            p=${BEST[$ctx]}
+            printf '%5s  BARE %-16s -> %-28s | %s\n' "$lineno" "$ctx:$num" "${p#"$root/"}" "$(sed -n "${num}p" "$p")"
+          fi
+          continue
+        fi
+        # Anchor misses it. Retry against every file this document cites by name.
+        hit=$(awk -F'\t' -v n="$num" '$2+0 >= n {print $1; exit}' "$tmp/cited_len")
+        if [ -n "${hit:-}" ]; then
+          recovered=$((recovered + 1))
+          if [ "$show" = 1 ]; then
+            p=${BEST[$hit]}
+            printf '%5s  BARE %-16s -> %-28s | %s   [ANCHOR_MISS: %s holds %s lines]\n' \
+              "$lineno" "$ctx:$num" "${p#"$root/"}" "$(sed -n "${num}p" "$p" 2>/dev/null)" \
+              "$ctx" "${LINES[$ctx]:-0}"
+          fi
+          continue
+        fi
+        if [ -z "${LINES[$ctx]+x}" ]; then
+          novend=$((novend + 1))
+          [ "$show" = 1 ] && printf 'UNVENDORED %s:%s bare :%s (anchor %s unresolvable)\n' "$name" "$lineno" "$num" "$ctx"
+          continue
+        fi
+        bad=$((bad + 1))
+        printf 'RANGE_FAIL %s:%s BARE :%s (anchor %s and no other cited file holds it)\n' "$name" "$lineno" "$num" "$ctx"
+        continue
+        ;;
+    esac
+    # Dotted: a filename, optionally qualified with :NNN.
+    f=${tok%%:*}
+    ext=" ${f##*.} "
+    # An unrecognised extension is C++ member syntax (`r.capacity`, `w.tree`), not a file. Treating it as one
+    # silently re-anchors every later bare cite, which produced 537 bogus unvendored rows in an earlier draft.
+    case "$exts" in *"$ext"*) ;; *) continue ;; esac
+    ctx=$f
+    [ "$tok" != "$f" ] || continue              # named but not cited: re-anchor only, does not count
+    num=${tok##*:}
+    total=$((total + 1))
+    if [ -z "${LINES[$f]+x}" ]; then
+      novend=$((novend + 1))
+      [ "$show" = 1 ] && printf 'UNVENDORED %s:%s cites %s:%s\n' "$name" "$lineno" "$f" "$num"
+    elif [ "$num" -gt "${LINES[$f]}" ] || [ "$num" -le 0 ]; then
+      bad=$((bad + 1))
+      printf 'RANGE_FAIL %s:%s QUAL %s:%s (max candidate length %s)\n' "$name" "$lineno" "$f" "$num" "${LINES[$f]}"
+    elif [ "$show" = 1 ]; then
+      p=${BEST[$f]}
+      printf '%5s  QUAL %-16s -> %-28s | %s\n' "$lineno" "$f:$num" "${p#"$root/"}" "$(sed -n "${num}p" "$p")"
+    fi
+  done < "$tmp/tokens"
+  printf 'check-bare-citations: %s in %s; range_fail=%d unanchored=%d unvendored=%d anchor_miss=%d\n' \
+    "$total" "$name" "$bad" "$unanch" "$novend" "$recovered"
+  printf '  existence only, not correctness\n'
+  # A scan that found nothing is a broken scan, not a clean file. This is the exit-0-having-examined-nothing
+  # failure the other gates had (lesson 20) and this script must not reproduce: an awk or regex regression would
+  # otherwise look like success.
+  if [ "$total" -eq 0 ]; then
+    printf 'check-bare-citations: ZERO citations in %s, the scanner is not working\n' "$name" >&2
+    exit 2
+  fi
+  [ "$bad" -eq 0 ] || exit 1
+done
+exit 0
