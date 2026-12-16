@@ -482,9 +482,10 @@ From the owner, enforced per-project and never globally:
      the test is that no producer-side code path can reach it. `__tail`, `seq` and `pending` are already
      `micron::atomic_token`, so they port as real atomics and are not part of this audit.
    - Ordering audit **complete** for all 11 locations, written up in `fibmalloc-phase4-ordering-sam.md`. Every line
-     number in that file was re-derived from the local clone, and three claims in its first draft turned out to be
-     wrong when checked (`requested[]` conflated with `__fib_claims::sizes[]`, the claims accessors' line numbers, and
-     `seq`/`__tail` widths). The headline result: reachability, not ordering, decides each case. `__head` and
+     number in that file was re-derived from the local clone, and several claims in its first draft turned out to be
+     wrong when checked (see the "Lane process notes" section there for the list: the `__fib_claims::sizes[]`
+     conflation, specialisation and accessor line numbers, the `seq`/`__tail` widths, and a `-Z build-std`
+     attribution). The headline result: reachability, not ordering, decides each case. `__head` and
      `window_count` need no atomic; the arena counters do, because `musage()` reads every arena through
      `__for_each_live_arena` (`tapi.hpp:290`) rather than only the caller's own thread-local arena, so a foreign
      thread can read an owner's `mapped_bytes` while the owner writes it.

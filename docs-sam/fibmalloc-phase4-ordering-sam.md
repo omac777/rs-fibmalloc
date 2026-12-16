@@ -191,3 +191,31 @@ roles matter for `arena.rs`: `fetch_add(release)` at `:1376` runs on the **forei
 while `get(acquire)` at `:1428`, `:1454` and `get(relaxed)` at `:1490`, `:1502` are owner-side, and the store(0)
 at `:1433` and `sub_fetch` at `:1461` are owner-side too. It is a second genuine cross-thread counter, alongside the
 inbox, and unlike the counters it is reached from a foreign thread on the *write* side.
+
+## Lane process notes
+
+Two of these gates are being ported by workers in separate worktrees off the same repo (`phase4-gate`,
+`phase4-mpsc`), each with its own `CARGO_TARGET_DIR` and `MITTS_CACHE_DIR`. The reason is that cargo takes a
+lock on the whole target directory, so two agents building the same workspace serialise on it regardless of
+`-j`, and two of them editing `lib.rs` at once is a lost update waiting to happen. Both module files and their
+`pub mod` lines were created and committed by the coordinator *before* branching, so neither worker touches a
+shared file.
+
+Two hazards came out of actually running it this way, both worth repeating.
+
+1. A `swarm` spawn with an unsupported `workers` array returns success, silently drops the prompt, and starts a
+   worker with only the lane label. That worker then does plausible-looking work with no brief. Check the roster
+   after every spawn, and stop and respawn rather than messaging a corrected brief into a session whose context is
+   already wrong. The follow-on risk is worse than the mis-brief: a stopped session can keep running long enough to
+   edit files, and the roster will not list it, so its writes look like an unattributed third party. Provenance here
+   came from content plus the cache directory only one brief named, not from the roster.
+
+2. Every coordinate in this audit is worth re-deriving before it is quoted, including by the coordinator. The
+   claims I wrote first and then had to correct: `requested[]` conflated with `__fib_claims::sizes[]`; the
+   `<false>` specialisation described as accessing `sizes` plainly when it has no array at all; the claims accessor
+   line numbers; the `seq` width sent to a worker as `u64` when `seq` is `atomic_token<usize>` and only `__tail` is
+   `u64`; the `__cells` and `seq` line references; and a `-Z build-std` attribution in this very section, which this
+   project does not use at all. The last one was written immediately after the sentence warning about exactly this
+   error, which is the strongest argument for checking rather than reasoning from what a build is supposed to do.
+   A worker told to trust coordinator prose inherits all of it. Both the worker briefs and the follow-up messages
+   explicitly invite correction on evidence, and that is the intended failure mode, not a problem with the lanes.
