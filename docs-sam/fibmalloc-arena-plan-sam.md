@@ -25,7 +25,7 @@ Working tree state at the time of writing (all re-checked this session):
 |---|---|---|---|
 | `davidmarceau-projects-sam/rs-fibmalloc-sam` | `master` | `3b02671` | coordinator; has the phase 4 ordering doc |
 | `arena-plan-sam` | `phase4-arena-plan` | `75ce0d4` | this plan; `gate.rs`/`mpsc.rs` are 1-line stubs |
-| `gate-lane-sam` | `phase4-gate` | `d8c1e2c` | `gate.rs`, 479 lines, done |
+| `gate-lane-sam` | `phase4-gate` | `f1411f6` | `gate.rs`, 515 lines, done, **fence decision applied** |
 | `mpsc-lane-sam` | `phase4-mpsc` | `d216dde` | `mpsc.rs`, 594 lines, done |
 
 The arena lane branches from the merge of the two sibling branches, not from `75ce0d4`. The
@@ -370,7 +370,7 @@ Upstream's `owner` constructor returns early when `active` is already set, leavi
 false so `~owner` performs no store. The shipped `gate.rs` reproduces this exactly: `Owner::new`
 does a `Relaxed` load of `active`, and on re-entry returns `Self { gate, outer: false }` with *no
 store at all*, and `Drop` stores only `if self.outer`. Its own test `owner_reentry_performs_no_store`
-(`gate.rs:447`) pins that. So the chains above are legal and cheap, and the Rust port must not try
+(`gate.rs:483`) pins that. So the chains above are legal and cheap, and the Rust port must not try
 to "optimise" them away with an `is_outer()` check at call sites — the token already does it.
 
 **(ii) Most of the arena takes no gate, so "caller must hold the gate" is an untyped invariant.**
@@ -407,7 +407,7 @@ module doc as "requires the caller to hold the owner gate", because a future con
 call path that does not.
 
 **(iii) `&mut self` vs. `&self` is the central design decision of this file, and the plan is to
-take the honest route.** The gate API is all `&self` (`gate.rs:182` `pub fn acquire(&self) ->
+take the honest route.** The gate API is all `&self` (`gate.rs:215` `pub fn acquire(&self) ->
 Owner<'_>`), and a foreign thread legitimately calls into an arena. But `Owner<'g>` borrows the
 gate for `'g`, so with `&self` fields you cannot mutate arena state while holding it: every list
 splice would need `UnsafeCell<...>`, which is a wall of unsafe that hides the parts that genuinely
@@ -430,10 +430,10 @@ the gate early. Keep the token at the top of the function and return normally.
 **(v) `exclusive` failure is now `Option`.** Upstream's `exclusive` has `operator bool` and the
 caller writes `if ( e )`; `freeze` (`:1259`) and `reset_page` (`:1297`) both depend on the failure
 path still clearing `requested`, which the gate lane handled by having the early exit perform the
-destructor's store itself (`gate.rs`, `Exclusive::new`, the `if !ok` arm). So the arena code must
+destructor's store itself (`gate.rs:420` `Exclusive::new`, the `if !ok` arm). So the arena code must
 use `try_acquire_exclusive()` and handle `None`; it must never assume success. Do not call the
-`#[doc(hidden)]` `exclusive_with_barrier_result` seam from `arena.rs` — it skips the real
-`membarrier` and the gate module doc says so explicitly.
+`#[doc(hidden)]` `exclusive_with_barrier_result` seam from `arena.rs` — it asserts an outcome the gate did not
+produce, and the gate module doc says so explicitly.
 
 **(vi) Owner-then-exclusive on one thread self-deadlocks, in C++ and in Rust alike.** This is not a
 porting bug, it is an existing constraint the Rust port must not accidentally make reachable. If a
@@ -453,7 +453,7 @@ any `Owner` or `Exclusive` is held on this thread". In Rust with `&mut self` tha
 partly enforceable, and worth enforcing: `freeze`/`reset_page` should take `&mut self` and no
 `_owner` parameter, so calling them from inside a gated function is a double borrow. Add a
 debug-only `debug_assert!(!self.gate.is_active(), "exclusive while owner")` at the top of both,
-since `is_active()` (`gate.rs:159`) is a cheap `Acquire` load and the failure mode is otherwise a
+since `is_active()` (`gate.rs:188`) is a cheap `Acquire` load and the failure mode is otherwise a
 hang that `test_lock` will not save it from. Say in the module doc that the assertion is a belt for
 a constraint upstream leaves implicit.
 
@@ -741,7 +741,7 @@ from the outermost `acquire()` until the outermost token drops, (c) after that d
 `is_active()` is false. Add the `__default_launder` variant, which is the other way to nest
 (`push` at `:958` → `launder` at `:1070`). Then the negative test: an inner-only acquisition must
 leave the gate held by the outer, i.e. dropping the inner token must **not** clear `active` — this
-is `gate.rs:447` `owner_reentry_performs_no_store` restated through the arena rather than through
+is `gate.rs:483` `owner_reentry_performs_no_store` restated through the arena rather than through
 `Gate` directly, and it catches a port that hand-rolls its own refcount instead of using the
 shipped token.
 
