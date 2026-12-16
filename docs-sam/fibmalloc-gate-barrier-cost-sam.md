@@ -125,6 +125,15 @@ expedited arm for upstream fidelity, the finding still stands: on this hardware 
 10.9x slower than plain fencing, and upstream's comment at `fib_gate.hpp:13-15` describes an x86-shaped trade that
 does not transfer to RVWMA.
 
+### 4.4 Outcome: variant A adopted (2026-12-15)
+
+The coordinator applied exactly this patch. `Exclusive::new` now reads
+`if injected_barrier.is_some() && gate.resolve_expedited() {`, byte-identical to
+`probes-sam/variantA-skip-prod-membarrier.patch`. Re-verified on the board after
+adoption: 98 unit + 11 integration pass, `clippy --all-targets -- -D warnings` exit 0,
+so the patch needs no companion test edits. The two section 4.2 doc-comment tweaks
+remain optional editorial.
+
 ## 5. Test strength, and the trap I hit
 
 The canonical `fibmalloc-gate-lane-sam.md` mutation table reports two mutations caught. Both were, and they stay
