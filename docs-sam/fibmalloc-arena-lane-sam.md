@@ -472,3 +472,59 @@ One injection survived and is provably unkillable, so it is recorded instead of 
 `& (u32::MAX << rank)` from the supply walk is an *equivalent mutant*. `YIELDS[s][r]` = 0 for all
 `s < r`, so the unmasked walk adds the same zero over more iterations and touches no observable. The
 mask is a speed guard, not semantics.
+
+## 11. U3a landed, and what the battery could not see in one profile
+
+U3a is in `arena.rs` at `9bdc11c` (the four bodies: `unlink_run`, `list_run`, `can_reclaim`, `park`),
+tested at `7559390`, fmt-corrected at `c7c93da`, and strengthened at `2359a4c`. All four are on
+`origin/master`, which is at `2085826` as of this section. `cargo test -p fibmalloc-core --lib` reports
+144 passed, 0 failed in debug and the same 144 in release; clippy `--all-features` is clean; `cargo fmt
+--check` is clean; `check-cited-drift-sam.sh` reports `drifted=0` over 156 cited lines.
+
+`c7c93da` exists because `9bdc11c` landed unformatted: four hunks, all inside the U3a block. The gate
+scores fmt as drift rather than failure, so the defect was invisible to a green `PIPELINE_COMPLETE`, and
+the rule that a reformat is its own commit is the reason it did not ride along on a test commit.
+
+**The mutation battery, and the one hole it found.** `probes-sam/mutate-u3a-sam.py` holds the 30-mutant
+battery, run against the landed tree in both profiles: `caught=27`, `survived=[M12, E01, E02]`. `E01`
+and `E02` are equivalent by construction, which is what makes the 27 meaningful - the harness
+distinguishes a real mutant from a harmless rewrite. The one genuine gap was **M20**
+(`for slot in 0..slots` → `1..slots`), invisible to a test that marked slot 1 live and nothing else. It
+is closed by `2359a4c`, which probes slots 0, 2 and 3 as separate assertions; re-applied, M20 now fails
+in debug and release, both named by
+`can_reclaim_blocks_on_each_of_the_four_predicates`.
+
+**M12 survives debug, and that is correct.** It deletes `list_run`'s release early return while leaving the
+`debug_assert!`. In debug the assert fires with the expected message and satisfies
+`list_run_names_a_corrupt_class_instead_of_writing_out_of_bounds` whether or not the return exists, so
+the mutant is profile-equivalent, not untested. In release the same test kills it. To confirm the early
+return is load-bearing rather than decorative I ran the stronger mutant, **M12b**, which deletes both
+halves: debug fails (`143 passed; 1 failed`) with `index out of bounds: the len is 129 but the index is
+129` at the `r.next = self.active[...]` write, and release fails the same way. The guard's two halves
+cover two profiles, and neither half alone is redundant in the profile where the other is compiled out.
+
+**A harness blind spot this exposed, worth carrying forward.** `mutate-u3a-sam.py:118` names killers with
+the pattern `test arena::arena_test::NAME ... FAILED`. libtest prints a `should_panic` test that fails as
+`test NAME - should panic ... FAILED`, and that ` - should panic` infix sits where the pattern expects the
+ellipsis, so those kills report as *caught with an empty test list*. That is what "M27 caught, by nothing"
+looked like in the first pass: M27 and M12b both fail exactly one test in debug, both attributed to the
+`should_panic` form, and neither is nameable by that pattern. Any battery whose guards include
+`debug_assert` + `should_panic` pairs needs an optional ` - should panic` group in its attribution pattern,
+and a `failed=1, names=[]` row means "harness cannot name it", not "the mutant was silent". The mutants
+were fine; the reporting was not. Same lesson as §10's SIGSEGV note, from the other side: crashing and
+unattributable are both cases where the harness stopped answering the question that was asked.
+
+**Open for U3b, in `arena.rs`'s prose, not its code.** The `park` doc justifies not writing `prev` with
+"a run reaches here already detached by `unlink_run`, which nulls both links". That is not true of either
+upstream caller: `cache_whole` (`arena.hpp:561`-`:573`, parking at `:570`) and the whole-range free path
+(`:807`-`:812`) both park without unlinking, and `unlink_run`'s only call sites are `:418` (inside
+`release_run`), `:518` and `:1240`. The behaviour the paragraph defends is right and the next paragraph
+says so correctly (`park` does not unlink, does not clear `listed`, and a run can therefore be both
+`listed` and `parked`), but the causal claim should be dropped rather than inherited: `park` uses `r.next`
+as the singly-linked spine while `list_run` uses the same `r.next` for the doubly-linked class list, so a
+caller that parks without unlinking corrupts both, and that is a caller obligation upstream enforces at the
+call sites and this function cannot. `park`'s two upstream sites are both `cls == 0` (`:812` is reachable
+only past the `if ( r->cls )` block at `:788`-`:805`, which returns on every path; `cache_whole`'s three
+callers at `:995`, `:1018`, `:1032` each test `!r.cls` first), but `list_run` is *not* `cls != 0` only -
+`vacate_slot` at `:480` is unguarded and `spill_hot` (`:466`) can hand it a class-0 run - so the domains
+overlap and the obligation is real. Left for U3b because `arena.rs` is not the file claimed this turn.
