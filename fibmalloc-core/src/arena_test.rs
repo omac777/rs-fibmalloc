@@ -5833,3 +5833,427 @@ fn publish_run_window_arm_cannot_be_inverted() {
         drain_windows(&mut st);
     }
 }
+
+// ====================================================================== whole (U5)
+//
+// `whole` (`arena.hpp:576`-`:595`) grants a rank as a single-slot run. Expected values below come from
+// two independent sources, per the U4 discipline: the C++ formulas re-implemented in `whole_oracle`
+// (tier boundaries 512/4096/32768/262144, `bytes = sizes[rank] * __fib_unit`, `__fib_diagnostic` = 0 in
+// this profile), and a measurement probe over all 13 ranks that was removed before landing. Both agree.
+
+/// How many hint slots in the table currently name `r`. `whole` must write exactly one (at the base
+/// page), where `new_small` writes one per page of its extent, so this count is the discriminator.
+unsafe fn hint_slots_naming(st: &ArenaState, r: *const Run) -> usize {
+    let table = &st.hints;
+    (0..HINT_COUNT)
+        .filter(|&i| table.peek(i).run.map(|p| p.as_ptr()) == Some(r as *mut Run))
+        .count()
+}
+
+/// The grant `whole` handed back: its window, page, and the run, re-derived from the returned pointer
+/// rather than from a run handle (`whole` returns a `Chunk`, not a run).
+unsafe fn whole_grant(st: &ArenaState, c: &Chunk) -> (*mut Window, usize, *mut Run) {
+    let mut wp = st.windows;
+    unsafe {
+        while let Some(mut wpp) = wp {
+            let w = wpp.as_mut();
+            let base = w.region.base as usize;
+            if (c.ptr as usize) >= base && (c.ptr as usize) < base + FIB_UNITS * FIB_UNIT {
+                let at = ((c.ptr as usize) - base) / FIB_UNIT;
+                return (w as *mut Window, at, core::ptr::addr_of_mut!(w.runs[at]));
+            }
+            wp = w.next;
+        }
+    }
+    panic!("whole returned a pointer into no tracked window");
+}
+
+#[test]
+fn whole_grants_the_requested_rank_for_every_rank() {
+    // Kills `wh: units/sizes read the wrong table`. Upstream takes `bytes` from `sizes[rank]` for the
+    // *requested* rank (`:581`) and returns `r->capacity` (`:594`). Across all 13 ranks the returned
+    // length must equal the oracle's `sizes[rank] * __fib_unit`, which is the whole Fibonacci extent
+    // table exercised against an independent transcription, not against the Rust port.
+    let _s = serialise();
+    let sizes = &crate::topology::TOPOLOGY.sizes[..];
+    for rank in 0..RANK_COUNT as u8 {
+        let mut st = ArenaState::new();
+        // size arg is deliberately constant and far from every extent, so a `tier`-from-extent or a
+        // `bytes`-from-size mutant cannot hide behind a coincidental match.
+        let c = st.whole(rank, 700_000);
+        unsafe {
+            assert!(!c.ptr.is_null(), "rank {rank} must grant");
+            let oracle_bytes = usize::from(sizes[usize::from(rank)]) * FIB_UNIT;
+            assert_eq!(c.len, oracle_bytes, "rank {rank}: len is the Fibonacci extent in bytes");
+            let (_w, _at, rp) = whole_grant(&st, &c);
+            assert_eq!(
+                (*rp).capacity as usize,
+                oracle_bytes,
+                "rank {rank}: capacity == bytes (diagnostic 0)"
+            );
+            assert_eq!(
+                (*rp).rank,
+                rank,
+                ":330 keeps the requested rank, which is what makes sizes[rank] the true extent"
+            );
+            drain_windows(&mut st);
+        }
+    }
+}
+
+#[test]
+fn whole_marks_the_run_a_single_slot() {
+    // `:583` `r->slots = 1`. A whole grant is one slot covering the extent, which is why slot 0 is the
+    // only address that resolves. Kills a dropped or wrong-valued `slots = 1`.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let c = st.whole(3, 700_000);
+    unsafe {
+        let (_w, _at, rp) = whole_grant(&st, &c);
+        assert_eq!((*rp).slots, 1, ":583 one slot");
+        assert_eq!((*rp).index(c.ptr as *const u8), 0, "the grant address is slot 0");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn whole_tiers_from_the_size_argument_not_the_extent() {
+    // `:584` `r->tier = __fib_tier(size)`. The tier comes from the caller's requested size, not the
+    // granted extent. rank 0 spans 4096 bytes; `tier(4096)` is 2 but `tier(512)` is 0. So size=512 on a
+    // 4096-byte extent must yield tier 0. The reverse pairing (size 700000 -> tier 4 on the same
+    // 4096-byte extent) rules out "tier is always the extent's".
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let c = st.whole(0, 512);
+    unsafe {
+        let (_w, _at, rp) = whole_grant(&st, &c);
+        assert_eq!((*rp).capacity as usize, 4096, "setup: rank 0 spans one unit");
+        assert_eq!((*rp).tier, 0, "tier(512)=0, from the argument");
+        drain_windows(&mut st);
+    }
+    let mut st = ArenaState::new();
+    let c = st.whole(0, 700_000);
+    unsafe {
+        let (_w, _at, rp) = whole_grant(&st, &c);
+        assert_eq!((*rp).capacity as usize, 4096, "setup: same extent");
+        assert_eq!(
+            (*rp).tier,
+            4,
+            "tier(700000)=4: the extent is unchanged, only the argument moved"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn whole_credits_tier_bytes_by_the_extent_not_the_size() {
+    // `:585` credits `bytes` (the Fibonacci extent) to `tier_bytes[tier]`, not the requested `size`.
+    // rank 3 spans 5 units = 20480 bytes; with size=700000 the two disagree by a factor of 34, so this
+    // kills a `credit size instead of bytes` mutant. The credit lands on the tier the size selected.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let c = st.whole(3, 700_000);
+    unsafe {
+        assert_eq!(c.len, 20480, "setup: 5 units");
+        assert_eq!(
+            st.tier_bytes[4].load(Ordering::Relaxed),
+            20480,
+            "credited the extent, to the size's tier"
+        );
+        for (i, tb) in st.tier_bytes.iter().enumerate() {
+            if i != 4 {
+                assert_eq!(tb.load(Ordering::Relaxed), 0, "tier {i} untouched");
+            }
+        }
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn whole_tier_bytes_accumulate_across_grants() {
+    // Kills "overwrite instead of add". `account` is a store, so one grant cannot distinguish
+    // `charged + bytes` from `bytes`; the second grant onto the same tier can. Both use size=400000
+    // (tier 4) with the same rank, so both credit the same counter.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let a = st.whole(4, 400_000); // 8 units = 32768
+    let first = a.len;
+    let b = st.whole(4, 400_000);
+    unsafe {
+        assert_eq!(first, 32768, "setup: rank 4 is 8 units");
+        assert_eq!(b.len, first, "setup: same extent");
+        assert_eq!(st.tier_bytes[4].load(Ordering::Relaxed), first + b.len, "two grants add");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn whole_marks_slot_zero_live_and_counts_used() {
+    // `:586`-`:587`: `set(0, true)` stores the liveness byte and `used = 1`. The window's
+    // `live_objects` bump is gated on `trim` (`runs.rs:419`), which these layouts do not set, so the
+    // byte store is the observable half that does not depend on trim, and `used` is the direct read.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let c = st.whole(5, 700_000);
+    unsafe {
+        let (_w, _at, rp) = whole_grant(&st, &c);
+        assert!((*rp).has(0), ":586 slot 0 is live");
+        assert_eq!((*rp).used, 1, ":587 one live unit");
+        assert_eq!((*rp).retired, 0, "nothing retired on a fresh grant");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn whole_publishes_the_extent_via_publish_run() {
+    // `:588` calls `publish_run`, which seeds `start[at..at+units]` with `at + 1`. rank 9 spans 89
+    // units, so this checks a wide span, not a single page: every page of the grant must carry the
+    // run's start marker, and the page just past it must not.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let c = st.whole(9, 700_000);
+    unsafe {
+        let (w, at, _rp) = whole_grant(&st, &c);
+        let units = c.len / FIB_UNIT;
+        assert_eq!(units, 89, "setup: sizes[9]=89");
+        for i in at..at + units {
+            assert_eq!(
+                (*w).start[i].load(Ordering::Relaxed) as usize,
+                at + 1,
+                "page {i} published at start {at}"
+            );
+        }
+        assert_eq!(
+            (*w).start[at + units].load(Ordering::Relaxed) as usize,
+            0,
+            "the page past the extent is not the run"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn whole_arms_hot_with_the_grant_and_one_hint() {
+    // `:589`-`:593`: hot becomes `{ address, r, 0, false }` and a single hint is written at the base
+    // page. Distinct from `new_small`, which writes one hint per page of the extent, so the count of
+    // table slots naming this run must be exactly 1. Kills a whole-vs-small hint-density confusion and
+    // a wrong hot.slot/hot.available.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let c = st.whole(10, 700_000); // 144 units
+    unsafe {
+        let (_w, _at, rp) = whole_grant(&st, &c);
+        assert_eq!(st.hot.ptr, c.ptr, "hot.ptr is the grant address");
+        assert_eq!(st.hot.run.map(|p| p.as_ptr()), Some(rp), "hot.run is the granted run");
+        assert_eq!(st.hot.slot, 0, "hot.slot = 0 (whole grant)");
+        assert!(!st.hot.available, "the new hot slot is not armed");
+        assert_eq!(
+            hint_slots_naming(&st, rp),
+            1,
+            "exactly one hint, unlike new_small's one-per-page"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn whole_flushes_a_prior_hot_owner_before_adopting() {
+    // Exercises the `if (hot.available) spill_hot()` arm (`:590`). Without it the prior owner's cached
+    // slot is silently dropped. Mirrors the take_parked flush test's construction.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let rb = st.reserve_run(6).expect("a grant to be the prior hot owner");
+        let (_wb, _atb, _u) = grant_of(rb);
+        (*rb.as_ptr()).magazine = 0;
+        (*rb.as_ptr()).cls = 1;
+        (*rb.as_ptr()).used = 3;
+        (*rb.as_ptr()).listed = true;
+        (*rb.as_ptr()).trim = false;
+        st.hot = HotSlot { ptr: (*rb.as_ptr()).address, run: Some(rb), slot: 2, available: true };
+        assert!(st.recent[0].empty(), "setup: magazine 0 empty");
+        let _ = st.whole(6, 700_000);
+        assert!(!st.recent[0].empty(), "the prior owner's slot 2 was spilled into magazine 0");
+        assert!(!st.hot.available, "the new hot slot is not armed");
+        assert_ne!(st.hot.run, Some(rb), "hot no longer names the flushed owner");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn whole_flushes_only_an_available_hot_owner() {
+    // The other half of `:590`. A hot slot whose `available` is false holds a run but no outstanding
+    // hand: nothing was taken from it, so there is nothing to spill back. Flushing unconditionally would
+    // push a slot nobody owns into its magazine, which the empty-magazine assertion below catches.
+    //
+    // The prior owner is a standalone boxed run, deliberately not an arena grant: measured, `whole`'s
+    // own `reserve_run` recycles a just-handed-out run object, so using `reserve_run` for the prior owner
+    // can make the "old owner" and "the new grant" the same allocation, which erases the `used`/magazine
+    // distinction the test depends on (rank 7 and 8 both did this; rank 6 happened not to).
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let runs = boxed_runs(1);
+    let rb = runs[0];
+    unsafe {
+        (*rb).magazine = 0;
+        (*rb).cls = 1;
+        (*rb).used = 3;
+        (*rb).listed = true;
+        st.hot = HotSlot {
+            ptr: (*rb).address,
+            run: Some(NonNull::from(&mut *rb)),
+            slot: 2,
+            available: false,
+        };
+        assert!(st.recent[0].empty(), "setup: magazine 0 starts empty");
+        let c = st.whole(7, 700_000);
+        assert!(!c.ptr.is_null(), "setup: the grant succeeded");
+        assert_ne!(c.ptr, (*rb).address, "setup: the grant is a different allocation");
+        assert!(st.recent[0].empty(), "a not-available hot slot was not spilled into magazine 0");
+        assert_eq!((*rb).used, 3, "and the old owner's used count is untouched");
+        assert_ne!(
+            st.hot.run,
+            Some(NonNull::from(&mut *rb)),
+            "hot no longer names the untouched owner"
+        );
+        assert!(!st.hot.available, "the new hot slot is not armed");
+        let (_w, _at, rp) = whole_grant(&st, &c);
+        assert_eq!(st.hot.run.map(|p| p.as_ptr()), Some(rp), "hot names the grant");
+        // Detach hot from the arena before draining, so no release path reaches the boxed run.
+        st.hot = HotSlot::default();
+        drain_windows(&mut st);
+        free_runs(&runs);
+    }
+}
+
+#[test]
+fn whole_hints_the_base_page_of_the_grant() {
+    // `:593` writes one hint at `r->address`. Counting the table slots that name the run (as
+    // whole_arms_hot_with_the_grant_and_one_hint does) pins the *density* but is blind to *where*: a hint
+    // written one page off still names the same run and still counts as one. The tag is the discriminating
+    // field, because `remember_hint` stores `page + 1` for the page it was handed (`arena.rs:360`).
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let c = st.whole(10, 700_000); // 144 units, so an off-by-one page is well inside the extent
+    unsafe {
+        let (_w, _at, rp) = whole_grant(&st, &c);
+        assert_eq!(c.len, 144 * FIB_UNIT, "setup: rank 10 spans 144 units");
+        let page = (c.ptr as usize) / FIB_UNIT;
+        let h = st.hints.peek(hint_index(page) as usize);
+        assert_eq!(h.tag, page + 1, "the hint's tag names the grant's base page");
+        assert_eq!(h.run.map(|p| p.as_ptr()), Some(rp), "and names the granted run");
+        // No other page of the extent carries a hint for this run, which is the whole-vs-small split
+        // stated as a position rather than a count. Measured first: the table is 256 slots against 512
+        // pages per window, so `hint_index` is NOT injective over a window - page p and page p+256 share a
+        // slot (probe: 256 distinct slots for 512 pages, max 2 pages per slot, hint_index(5) ==
+        // hint_index(261)). That is why the loop checks the *tag* before the run: a colliding page's hint
+        // carries that page's own tag, so only an entry actually written for this run can match.
+        for off in FIB_UNIT..c.len {
+            let p = (c.ptr as usize + off) / FIB_UNIT;
+            let h = st.hints.peek(hint_index(p) as usize);
+            if h.tag == p + 1 {
+                assert_ne!(
+                    h.run.map(|q| q.as_ptr()),
+                    Some(rp),
+                    "page offset {off} should not be hinted"
+                );
+            }
+        }
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn whole_prefers_a_parked_run_over_a_fresh_grant() {
+    // `:578`: a parked run of the rank is handed to `take_parked` and no new run is reserved. The
+    // tell is the capacity: `park_a_grant` stores a sentinel capacity, and a parked short-circuit
+    // returns *that*, whereas falling through to `reserve_run` would return `sizes[rank] * FIB_UNIT`.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let sentinel = 0x1234u32;
+        let (r, _w, _at) = park_a_grant(&mut st, 4, sentinel);
+        assert_eq!(
+            st.parked[4].map(|p| p.as_ptr()),
+            Some(r.as_ptr()),
+            "setup: run parked at rank 4"
+        );
+        let before = st.window_count;
+        let c = st.whole(4, 700_000);
+        assert_eq!(
+            c.len,
+            usize::try_from(sentinel).unwrap(),
+            "returned the parked run's stored capacity"
+        );
+        assert_eq!(c.ptr, (*r.as_ptr()).address, "returned the parked run's address");
+        assert!(st.parked[4].is_none(), "the parked list was popped");
+        assert_eq!(st.parked_count[4], 0, "the parked count was debited");
+        assert_eq!(st.window_count, before, "no fresh window was mapped for a parked hit");
+        assert_eq!(st.hot.run.map(|p| p.as_ptr()), Some(r.as_ptr()), "hot adopted the parked run");
+        assert!(!(*r.as_ptr()).parked, "the run is no longer flagged parked");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    should_panic(expected = "outside the 13-entry parked and sizes tables")
+)]
+fn whole_refuses_a_rank_past_the_tables() {
+    // Deviation 1: `rank >= RANK_COUNT` is refused with an empty chunk, where the C++ would index
+    // `parked` out of bounds. The argument is RANK_COUNT itself, not a far-out value, because `sizes` is
+    // 16 wide while `parked` and `parked_count` are RANK_COUNT = 13 wide: only the exact off-by-one
+    // boundary distinguishes "bounded by the parked tables" from "bounded by sizes", and a widened guard
+    // would read `parked[13]` and abort with a different message. Debug builds take the debug_assert path
+    // (the loud half); the assertions below are the release half.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // The boundary from the inside first: the highest legal rank must still grant, so the guard is not
+    // simply too tight. 12 is RANK_COUNT - 1.
+    let last = st.whole((RANK_COUNT - 1) as u8, 700_000);
+    unsafe {
+        assert!(!last.ptr.is_null(), "rank {} is legal and must grant", RANK_COUNT - 1);
+        // Measured, not derived: RANK_COUNT is 12 + 1 and `sizes` is a 16-entry Fibonacci table whose
+        // entry 12 is 377 units. The table keeps going (610, 987, 1597) past the rank `whole` accepts, so
+        // the largest *reachable* whole-grant extent is 377 * 4096, not 1597 * 4096.
+        assert_eq!(RANK_COUNT, 13, "the guard boundary is a measured constant, not a guess");
+        assert_eq!(crate::topology::TOPOLOGY.sizes[RANK_COUNT - 1], 377, "sizes[12] = 377 units");
+        assert_eq!(
+            crate::topology::TOPOLOGY.sizes.len(),
+            16,
+            "and sizes runs three entries further"
+        );
+        assert_eq!(last.len, 377 * FIB_UNIT, "rank 12 grants 377 units");
+        drain_windows(&mut st);
+    }
+    let c = st.whole(RANK_COUNT as u8, 4096);
+    assert_eq!(c.ptr, core::ptr::null_mut(), "an out-of-range rank grants nothing");
+    assert_eq!(c.len, 0);
+    assert_eq!(st.window_count, 0, "and reserves nothing");
+    assert_eq!(st.hot.run, None, "and does not arm hot");
+    assert_eq!(st.mapped_bytes.load(Ordering::Relaxed), 0, "nothing was backed");
+}
+
+#[test]
+fn whole_credits_tier_zero_when_the_size_is_small() {
+    // The other half of the tier-from-argument split: with size = 1 the tier is 0, so the credit has to
+    // land in `tier_bytes[0]` even though the granted extent is still the rank's full 8 units. Pairs
+    // with `whole_credits_tier_bytes_by_the_extent_not_the_size`, which uses tier 4, so together they
+    // rule out a hardcoded or always-high tier index.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let c = st.whole(4, 1);
+    unsafe {
+        assert_eq!(c.len, 8 * FIB_UNIT, "setup: rank 4 is 8 units regardless of size");
+        let (_w, _at, rp) = whole_grant(&st, &c);
+        assert_eq!((*rp).tier, 0, "tier(1) = 0");
+        assert_eq!(st.tier_bytes[0].load(Ordering::Relaxed), 8 * FIB_UNIT, "credited the low tier");
+        for (i, tb) in st.tier_bytes.iter().enumerate() {
+            if i != 0 {
+                assert_eq!(tb.load(Ordering::Relaxed), 0, "tier {i} untouched");
+            }
+        }
+        drain_windows(&mut st);
+    }
+}
