@@ -283,6 +283,13 @@ DRIFT_LOG=$SCRATCH/fib-drift-sam.log
 say "--- cited-line drift: do citations into our own sources still point where they claimed? (log: $DRIFT_LOG)"
 "$PROJECT_DIR/scripts/check-cited-drift-sam.sh" > "$DRIFT_LOG" 2>&1
 DRIFT_RC=$?
+# Report the denominator, not just the verdict. `cited_drift=0` on its own cannot distinguish "checked 139
+# citations, none stale" from "found nothing to check", which is the exact vacuity this stage was rewritten to
+# remove. The script also hard-fails on zero comparisons, so this field is belt-and-braces for the summary line.
+DRIFT_COMPARED=$(grep -oE 'cited-drift: [0-9]+ cited lines' "$DRIFT_LOG" | tail -1 | grep -oE '[0-9]+' || true)
+DRIFT_COMPARED=${DRIFT_COMPARED:-0}
+DRIFT_NONSELF=$(grep -oE 'non_self_comparisons=[0-9]+' "$DRIFT_LOG" | tail -1 | grep -oE '[0-9]+$' || true)
+DRIFT_NONSELF=${DRIFT_NONSELF:-0}
 if [ "$DRIFT_RC" -eq 0 ]; then
   say "    cited drift -> ok $(tail -1 "$DRIFT_LOG")"
 else
@@ -393,18 +400,23 @@ fi
 
 # `citations` keeps its old meaning (the stage's return code) so anything already parsing it still works, and
 # `citations_checked` is the new field that makes a skip visible: 0 alongside citations=0 means nothing was
-# verified, which is the state every lane was previously reporting as green.
-say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC orphan=$ORPHAN_RC pins=$PINS_RC ==="
+# verified, which is the state every lane was previously reporting as green. `cited_drift_compared` and
+# `cited_drift_nonself` do the same job for the drift stage, because a drift verdict with no comparison count
+# is the vacuity this stage was rewritten to remove.
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC ==="
 FAIL=0
 for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$CITEST_RC" "$DRIFT_RC" "$ORPHAN_RC" "$PINS_RC"; do
   [ "$rc" -eq 0 ] || FAIL=1
 done
+# A drift stage that compared nothing is not a pass even if it exited 0, same reasoning as cite_selftest_ran.
+# The script guards this itself, so this catches the case where the guard or the log format regressed.
+[ "$DRIFT_COMPARED" -gt 0 ] || { say "    drift stage made 0 comparisons -> not a pass"; FAIL=1; }
 if [ "$FAIL" -ne 0 ]; then
   say "GATES: FAILED"
-  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC orphan=$ORPHAN_RC pins=$PINS_RC assertions=FAILED"
+  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC assertions=FAILED"
   exit 1
 fi
 say "GATES: all passed (fmt drift is reported but not fatal)"
 # The success line previously omitted fmt and banner, so a log reading of the passing form could not
 # tell whether those stages had run at all. Both lines now carry the identical field set.
-echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC orphan=$ORPHAN_RC pins=$PINS_RC"
+echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF orphan=$ORPHAN_RC pins=$PINS_RC"

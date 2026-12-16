@@ -678,3 +678,35 @@ Two hazards came out of actually running it this way, both worth repeating.
     nothing else. `bash <(cat script)` does not help either - the process substitution is still a file descriptor
     into the same file. The only blanket rule is the one I broke: freeze the tree while gates run. Edit after the
     summary line, never during it.
+
+24. **The drift gate was vacuous on a clean tree, and fixing its vacuity found twelve stale citations.** The
+    first design compared `HEAD` against the worktree, which is structurally self-referential: on a clean tree
+    every citation matches itself, so `drifted=0` is guaranteed and proves nothing. That is the worst possible
+    property in a gate, because it is indistinguishable from a green pass while having tested nothing, which
+    trains false confidence rather than catching errors. The default is now per-citation blame: for each
+    citation, find the commit that introduced the citing line and compare the target against **that** commit,
+    which asks the only question that matters: does the target line still say what the author saw when they
+    wrote the citation? Uncommitted citations fall back to `HEAD`, and the summary reports
+    `non_self_comparisons` alongside `compared`, so a run that compared only itself is visible rather than
+    implied. The first run in that mode reported twelve drifts, all in docs, all invisible to the old
+    `HEAD`-vs-worktree design.
+
+    Two things this found about the captures. The quarantined work-in-progress files are verbatim snapshots with
+    a pinned line count that must never move, so the gate cannot require their text to match anything: they were
+    removed from the citing set while remaining valid citation **targets** and keeping their pinned line counts.
+    And I had just done the exact wrong thing, editing the blocker table inside a snapshot, which is
+    line-count-neutral so `check-pins-sam.sh` passes it while destroying the snapshot property the file exists to
+    provide. That commit was discarded; the lesson is that a line-count pin is not a content pin, and a capture
+    needs one or the other explicitly.
+
+    Three limits survive, recorded here because an honest gate is worth more than a reassuring one. First, the
+    gate reads only the **first** citation on a line, so a line with `gate.rs:215` then `:224` checks the first
+    and ignores the second. Second, its regex needs a filename, so the bare `(:NNN)` form - which is most of the
+    corpus's citations - is invisible to it. I found six such stale coordinates by hand while fixing the twelve
+    the gate reported: the bare `:146`/`:163`/`:168`/`:171` in the plan's config paragraph, all silently wrong by
+    four lines after `config.rs` grew a doc comment. Those were correct when written and are wrong now, and the
+    gate cannot see the class at all. Third, drift is **relative to what the author saw**: a citation can be
+    accurate against an old commit and still point at the wrong line in the current file, which is exactly what
+    the six bare coordinates were. A green drift run is not the same as an accurate corpus. Closing the second
+    limit means giving the gate per-line filename context; that is a follow-up, and until it exists the bare
+    form needs hand review.

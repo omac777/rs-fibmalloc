@@ -13,8 +13,18 @@
 # is what makes it enforceable.
 #
 # Usage:
-#   scripts/check-cited-drift-sam.sh              # baseline = HEAD, worktree = current files
-#   BASE=ea162c3 scripts/check-cited-drift-sam.sh # compare against an earlier commit
+#   scripts/check-cited-drift-sam.sh              # baseline = per-citation git blame, falling back to HEAD
+#   scripts/check-cited-drift-sam.sh ea162c3      # same, against an explicit baseline rev
+#   BASE=ea162c3 scripts/check-cited-drift-sam.sh # ditto; positional wins over BASE
+#
+# Why blame and not HEAD: comparing HEAD against the worktree is self-referential on a clean tree, so every
+# citation matches itself and drifted=0 is guaranteed rather than earned. Per-citation blame asks whether the
+# target still says what its author saw, which is the claim a citation actually makes. A run that makes zero
+# comparisons FAILS, because that is the same exit-0-having-examined-nothing bug in another costume.
+#
+# Known limits, because a gate that hides its own coverage is worse than no gate: only the FIRST citation on a
+# line is read, and the regex requires a filename, so the bare `(:NNN)` form this corpus uses heavily is not
+# covered. Both need a follow-up that gives each line its filename context.
 #
 # Scope: citations of the form `name.rs:NNN` whose target is in fibmalloc-core/src, found in docs-sam/,
 # fibmalloc-core/src/, and probes-sam/ (excluding vendored/, which mirrors upstream comments and asserts
@@ -30,23 +40,94 @@ set -uo pipefail
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 src=$root/fibmalloc-core/src
-base=${BASE:-HEAD}
-git -C "$root" rev-parse --verify "$base" >/dev/null 2>&1 || {
-  echo "cited-drift: bad baseline '$base'" >&2; exit 2;
-}
+
+# Two modes, and the default one matters more than it looks.
+#
+# Explicit BASE=<rev> or a positional rev compares every citation against that one revision. Useful for
+# "what did this merge break", but it is a question about a pair of trees, not about the tree you have.
+#
+# With no argument the baseline is chosen per citation from `git blame` on the citing line, which is the only
+# comparison that actually means something. The naive version compared the worktree against HEAD, and that is
+# vacuous exactly when it is most needed: after you commit, `git status` is clean, every cited line is being
+# compared with itself, and drifted=0 is a tautology rather than a result. Merging cat's gate-strength lane
+# produced that false green. The citation was authored against an older region.rs, my citation commits shifted
+# those lines, and HEAD-vs-worktree could not see it because both sides of the comparison were the merged tree.
+# Per-citation blame asks the real question: does the line still say what its author saw and asserted?
+if [ $# -ge 1 ]; then
+  base=$1
+elif [ -n "${BASE:-}" ]; then
+  base=$BASE
+else
+  base=""   # empty = automatic per-citation mode
+fi
+if [ -n "$base" ]; then
+  git -C "$root" rev-parse --verify "$base" >/dev/null 2>&1 || {
+    echo "cited-drift: bad baseline '$base'" >&2; exit 2;
+  }
+fi
 
 # Collect every `name.rs:NNN` citation, tagged with where it was written. These three trees must agree with
 # the scope the header claims: an earlier draft of this file described a probe scan it did not perform, which
 # is lesson 20 again - a gate whose reported scope is not its real scope.
+#
+# Quarantined captures are excluded from the CITING set, not from being cited. probes-sam/README-sam.md defines
+# them as verbatim records of what a worker was typing at one moment, and forbids refreshing them in place; a
+# citation inside one was true at capture time and is frozen there, exactly like a citation inside the vendored
+# tree. Comparing it against today's `region.rs` is a category error, and it fired three times when I first ran
+# per-citation blame. Their line counts stay pinned separately, because docs quote them as artefacts.
+capture_re='^probes-sam/[^:]*wip[^:]*\.rs:|^probes-sam/arena-recovered-sam\.rs:'
 collect() {
   grep -rnoE '[A-Za-z_][A-Za-z0-9_-]*\.(rs|md|cpp):[0-9]+' \
     "$root/docs-sam" "$src" "$root/probes-sam" 2>/dev/null \
     | grep -v '/vendored' \
-    | sed -e "s|^$root/||"
+    | sed -e "s|^$root/||" \
+    | grep -vE "$capture_re" || true
 }
 
-checked=0; drifted=0; skipped_files=0
+checked=0; drifted=0; skipped_files=0; pinned=0; fell_back=0; nsnap=0
 declare -A SEEN=()
+declare -A BLAME_LOADED=() BLAME=() SNAP=()
+head_sha=$(git -C "$root" rev-parse HEAD)
+tmpd=$(mktemp -d "${TMPDIR:-/tmp}/cited-drift-sam.XXXXXX") || exit 2
+trap 'rm -rf "$tmpd"' EXIT
+
+# The commit that last touched a given *citing* line, i.e. the revision under which the citation was true.
+# Blame is loaded once per citing file and cached; uncommitted lines have a zero hash and fall back to HEAD,
+# which is the case the original gate was built for (an edit you have not committed yet).
+citing_commit() {
+  local f=$1 l=$2 h=
+  if [ -z "${BLAME_LOADED[$f]:-}" ]; then
+    local pair
+    while read -r pair h; do
+      [ -n "${pair:-}" ] && BLAME["$f:$pair"]=$h
+    done < <(git -C "$root" blame --porcelain -- "$f" 2>/dev/null \
+      | awk 'length($1)==40 && $1 ~ /^[0-9a-f]+$/ && $1 !~ /^0+$/ {print $3, $1}')
+    BLAME_LOADED[$f]=1
+  fi
+  h=${BLAME["$f:$l"]:-}
+  [ -n "$h" ] || { printf 'HEAD'; return; }
+  printf '%s' "$h"
+}
+
+# Content of a target file at a revision, snapshotted once per (rev, path) so a lane with many citations into
+# one file pays one `git show` rather than one per citation.
+rev_line() {  # rev relpath lineno
+  local rev=$1 rel=$2 n=$3 snap
+  snap=${SNAP["$rev:$rel"]:-}
+  if [ -z "$snap" ]; then
+    # Named by a dedicated counter, not by $checked: several distinct (rev, path) lookups can happen while
+    # checked has not advanced, and reusing one filename would make the first cached path read the second file.
+    nsnap=$((nsnap + 1))
+    snap=$tmpd/s$nsnap
+    if ! git -C "$root" show "$rev:$rel" > "$snap" 2>/dev/null; then
+      rm -f "$snap"
+      SNAP["$rev:$rel"]=MISSING; return 1
+    fi
+    SNAP["$rev:$rel"]=$snap
+  fi
+  [ "$snap" = MISSING ] && return 1
+  sed -n "${n}p" "$snap"
+}
 
 while IFS=: read -r where wline fname n; do
   [ -n "${where:-}" ] || continue
@@ -80,7 +161,17 @@ while IFS=: read -r where wline fname n; do
   SEEN[$key]=1
 
   # Baseline content: absent means the file is new, so there is nothing to have drifted.
-  if ! base_line=$(git -C "$root" show "$base:$relpath" 2>/dev/null | sed -n "${n}p"); then
+  #
+  # Automatic mode compares each citation against the commit that authored the *citing* line, and this is the
+  # part that makes the gate non-vacuous. Comparing the worktree with HEAD on a clean tree compares every file
+  # with itself: drifted=0 is then a tautology, not a measurement. Cat's gate-strength lane arrived through a
+  # merge and cited region.rs lines that my later citation commits had shifted; HEAD-vs-worktree saw nothing
+  # because both sides of that comparison were the merged tree, and the stage reported a green it had not earned.
+  local_rev=$base
+  if [ -z "$base" ]; then
+    local_rev=$(citing_commit "$where" "$wline")
+  fi
+  if ! base_line=$(rev_line "$local_rev" "$relpath" "$n"); then
     skipped_files=$((skipped_files + 1)); continue
   fi
   if [ -z "$base_line" ]; then
@@ -89,6 +180,18 @@ while IFS=: read -r where wline fname n; do
   fi
   cur_line=$(sed -n "${n}p" "$target")
   checked=$((checked + 1))
+  # Report how many comparisons could actually have failed. A citation whose author commit *is* HEAD, in a tree
+  # that is otherwise unchanged, degenerates to a self-comparison; counting them keeps that visible in the
+  # summary instead of hiding behind a bare drifted=0.
+  if [ "$local_rev" != "HEAD" ]; then
+    if [ "$local_rev" = "$head_sha" ]; then
+      fell_back=$((fell_back + 1))
+    else
+      pinned=$((pinned + 1))
+    fi
+  else
+    fell_back=$((fell_back + 1))
+  fi
   # Compare ignoring leading/trailing whitespace, so reindentation alone is not reported as drift.
   b=$(printf '%s' "$base_line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
   c=$(printf '%s' "$cur_line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
@@ -96,10 +199,17 @@ while IFS=: read -r where wline fname n; do
     echo "DRIFT $key cited-by $where:$wline"
     printf '   was: %s\n' "${b:0:88}"
     printf '   now: %s\n' "${c:0:88}"
+    printf '   base: %s (author of the citing line)\n' "$(git -C "$root" rev-parse --short "$local_rev" 2>/dev/null || echo "$local_rev")"
     drifted=$((drifted + 1))
   fi
 done < <(collect)
 
-echo "cited-drift: $checked cited lines compared against $base; drifted=$drifted new_or_absent_files=$skipped_files"
+echo "cited-drift: $checked cited lines compared; baseline=${base:-per-citation-blame}; non_self_comparisons=$pinned self_or_head=$fell_back drifted=$drifted new_or_absent_files=$skipped_files"
+# A run that compared nothing is not a pass. This gate has been silent-through-vacuity twice: once through an
+# absolute path in `git show`, once through comparing a clean tree with itself.
+if [ "$checked" -eq 0 ]; then
+  echo "cited-drift: FAILED - 0 comparisons made, so this says nothing about citation accuracy" >&2
+  exit 1
+fi
 [ "$drifted" -eq 0 ] || { echo "cited-drift: FAILED - update the citing text to the new coordinates" >&2; exit 1; }
 exit 0
