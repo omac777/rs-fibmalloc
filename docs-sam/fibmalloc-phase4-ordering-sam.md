@@ -319,3 +319,39 @@ Two hazards came out of actually running it this way, both worth repeating.
    the lane if I had trusted it. Verification of someone else's claim has to establish that the thing being
    claimed was actually exercised, which for a module means checking it is in the build, not that the build
    is quiet.
+
+9. **The coordinator gave a confidently wrong instruction, and only a re-read of the source caught it.**
+   While reviewing the arena lane's layout guards I told the worker to replace a tautological assert with
+   `DIRECT_CACHE_BINS == 8`, reasoning that upstream's `direct_cache[sizeof(usize) * 8]` at `arena.hpp:34`
+   means eight bins per byte of pointer width. The array length *is* the whole expression, so on this target
+   it is 64 entries. Had that been implemented the large-allocation cache would have shrunk eightfold while
+   every assertion still passed, because the guard I was proposing would have asserted the wrong constant
+   against itself.
+
+   Two things worth separating here. The instruction was wrong in the ordinary way - I parsed `sizeof(usize)
+   * 8` as a factor rather than as the length - and it was dangerous in a way specific to review: it arrived
+   inside a message whose other findings were correct and evidence-backed, so it read like part of the same
+   verified package. A worker that has just been shown a measured 24-vs-32 has reason to trust the next
+   number it is given. The correction I sent was explicit about the mechanism rather than just the value,
+   and I noted that the file's existing `[Option<NonNull<Direct>>; usize::BITS as usize]` was already right,
+   so the fix was to delete a trivial assert and not to touch the array length at all.
+
+   The general rule: a review finding should say which claims were measured and which were reasoned, and a
+   number in a review is not evidence because a reviewer wrote it. My own lesson 7 says a worker must not
+   assert a layout figure it has not compiled. This is that same rule applied upward, and it is the reason
+   the merge conditions now require the compiler's output rather than my agreement.
+
+   A second error from the same review is more instructive, because the wrongness was in the mechanism
+   rather than an arithmetic slip. Reading that `remember_hint` had both a redundant `unsafe { }` block and
+   `#![deny(unsafe_op_in_unsafe_fn)]` at lib.rs:16, I told the worker the two were in tension and that the
+   fix must therefore avoid simply deleting the block. They are not in tension at all: that lint fires only
+   when an unsafe *operation* is written outside a block, and this body contains none, because the accessor
+   it calls is a safe fn. A minimal probe confirmed it compiles clean. My invented conflict would have led
+   to adding a genuine unsafe site to legitimise a block, which is the one change that makes the module
+   worse, and I had dressed it up as the careful option by explaining why the obvious fix was unsafe.
+
+   The distinction between the two errors is worth keeping. The first was a parsing slip on
+   `sizeof(usize) * 8`, the kind anyone makes. The second was reasoning from what a lint *ought* to do given
+   its name, without checking, and it arrived with a plausible mechanism attached, which is what made it
+   more likely to be obeyed than the number was. Wrong advice that explains itself is more dangerous than a
+   wrong number.
