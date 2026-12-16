@@ -576,18 +576,30 @@ Two hazards came out of actually running it this way, both worth repeating.
 
 20. **A gate's scan scope is part of its result, and I reported mine without it.** `check-citations-sam.sh`
     defaulted to `find "$root/docs-sam" -name '*.md'`, so every citation inside the crate's own doc comments was
-    outside the stage entirely. Chicken measured the size of that hole: 384 line-numbered citation occurrences in
-    `fibmalloc-core/src` (287 distinct `file:line` targets), none of them range-checked, in files that get read
-    more often than the plans do. Counting them needs the script's own pattern, not a looser one: a `grep` for
-    `\.rs:[0-9]` alone also matches `arena.rs:117` inside a Rust `use` statement and misses every C++ name.
-    Widening the default to include the sources took the stage from 1599 to 2146 citation occurrences, 26
-    percent more, and found nothing out of range. That is the good outcome and the invisible one; the number
-    that matters is that a fabricated line in a doc comment previously could not fail the build, and now can.
+    outside the stage entirely. Chicken measured the size of that hole: 384 line-numbered citation occurrences
+    in `fibmalloc-core/src`, none of them range-checked, in files that get read more often than the plans do.
+    The same grep returns 385 today, because the measurement moved the thing it measured - I rewrote those very
+    comments while reading the report, which is lesson 17 again in a new costume. Counting them needs the
+    script's own pattern, not a looser one: a `grep` for `\.rs:[0-9]` alone also matches `arena.rs:117` inside
+    a Rust `use` statement and misses every C++ name.
+    Widening the default to include the sources took the stage from 1621 to 2155 citation occurrences on one
+    fixed tree at 83d00a7 - 25 percent more - and found nothing out of range. Those two numbers come from two
+    runs of the same script over the same checkout, one with the docs passed explicitly and one with the
+    default scope. Measuring it that way matters, because my
+    first version of this sentence said "1599 to 2146", which compared an old tree scanned narrowly against a
+    new tree scanned widely and so credited the scope change with growth that came from editing prose. That is
+    lesson 20 committed inside the lesson about lesson 20. Re-run both scopes on the same tree and the
+    comparison is honest, and it also shows where the real gain is: quote coverage more than doubled, 87 spans
+    to 202, and mismatches 15 to 31, so the crate's own doc comments carry most of the quotations in this
+    project. That is the good outcome and the invisible one; the number that matters is that a fabricated line
+    in a doc comment previously could not fail the build, and now can.
 
-    384 and 547 count different things and both are correct: the first is line-numbered citations in the
-    sources, the second is all newly-covered citation occurrences, including 43 that name a file without a line
-    number. Those last 43 are resolved for existence (UNVENDORED / ABSENT) but deliberately skip the range
-    check, which the script's own `[ -n "$spec" ] || continue` enforces.
+    Four numbers describe that hole and people conflate them. In the sources: 537 citation occurrences, of
+    which 385 carry a line number and 152 name a file only; 330 distinct citations, 287 of them distinct
+    `file:line` targets. The 152 bare references resolve for existence (UNVENDORED / ABSENT) but deliberately
+    skip the range check, which the script's own `[ -n "$spec" ] || continue` enforces. The checker reaches
+    534 as the difference between its two scopes above rather than 537 as a raw grep total, because it counts
+    occurrences per scanned file and the trees share some names.
 
     The general form: `citations_checked=N` is only interpretable with the denominator of what could have been
     cited. I now quote scope with every count, and the header says so, because cat and chicken each measured a

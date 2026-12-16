@@ -250,7 +250,9 @@ fi
 # main checkout and wrong for every linked worktree one level shallower, so every lane's citations stage had
 # been silently skipping and reporting success. The checker now searches ancestors for the tree, and the count of
 # citations actually examined is carried as citations_checked in both summary lines, so a skip reads
-# `citations=0 citations_checked=0` and a real clean pass reads `citations=0 citations_checked=1599`.
+# `citations=0 citations_checked=0` and a real clean pass reads `citations=0 citations_checked=<N>`.
+# No value of <N> is quoted here. It depends on both the tree and the scan scope, and the docs cite the sources
+# being edited, so a literal number in a comment is a stale claim waiting to be believed. Read it from the stage.
 CITEST_LOG=$SCRATCH/fib-cite-selftest-sam.log
 say "--- citation selftest: does the quote screen actually catch a fabrication? (log: $CITEST_LOG)"
 SELFTEST=1 "$PROJECT_DIR/scripts/check-citations-sam.sh" > "$CITEST_LOG" 2>&1
