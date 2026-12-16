@@ -722,10 +722,31 @@ not for the reason I first assumed. The allow is inert either way, because `new_
 `pub` type in a `pub` module and so is externally reachable. `publish_run` (`arena.rs:3343`) carries no
 attribute at all. Worth deleting `new_small`'s inert `cfg_attr` while `whole` is in the tree anyway, so
 the file does not keep carrying a suppression that no longer suppresses anything. The two other U5
-candidates are worse first choices:
-`bin` (`:598`) needs `micron::log2_floor`, which has no Rust counterpart yet, and `dedicated`
-(`:620`-`:663`) needs `__fib_back`/`__fib_publish`, neither ported, plus `direct_cache`, which is
-documented as a field at `arena.rs:772`-`:778` but not held as one.
+candidates were recorded here as worse first choices, and both of those sentences were wrong when
+re-measured for section 15:
+
+- `bin` (`:598`) was said to need `micron::log2_floor`, "which has no Rust counterpart yet". It has one: the
+  micron table already maps it to `usize::ilog2` (`fibmalloc-micron-dependency-sam.md:147`), stable since
+  1.67 against this tree's `rust-version = 1.95` (`Cargo.toml:8`). What `bin` actually needs is an
+  **edge-case decision**, not a helper: `log2_floor` is `bit_width(x) - 1` and `bit_width(0)` is 0
+  (`micron-sam/src/bits.hpp:503`-`:518`, the same clone the micron dependency table read), so `bin(0)` is
+  `-1` converted to `unsigned`, i.e. `u32::MAX`, whereas `ilog2(0)` **panics**. `bin` is unblocked; the
+  panic-vs-wraparound difference is the deviation to record.
+- `dedicated` (`:620`-`:663`) was said to need `__fib_back`/`__fib_publish`, "neither ported, plus
+  `direct_cache`, which is documented as a field at `arena.rs:772`-`:778` but not held as one". All three
+  halves are wrong. `__fib_publish` is `region::publish` (`region.rs:301`, `:309`), `__fib_back` is
+  `region::back` (`region.rs:409`, `:420`), and `direct_cache` *is* a held field:
+  `pub direct_cache: [Option<NonNull<Direct>>; DIRECT_CACHE_BINS]` (`arena.rs:784`), zero-initialised at
+  `:976`, with `DIRECT_CACHE_BINS` derived at `:148` from the C++ `sizeof(usize) * 8` (64 bins on riscv64,
+  not 8). `arena.rs:772`-`:778` is the doc comment on `large`, a different field; the range was read as if it
+  covered the whole four-list line.
+
+`dedicated`'s real blocker is elsewhere and it is a good one: `metadata<Direct>` needs
+[`ValueInitialised`] for `Direct`, and `arena.rs:528`-`:540` deliberately declines to implement it because
+`runs.rs:543` types `cache_bin` as `usize` where `fib_runs.hpp:311` declares `unsigned` (4 bytes). That is a
+4-byte divergence inside a struct the arena unmaps by `sizeof(*d)` (`:885`), so the size feeds straight into
+a `munmap` length. It was already reported to the `runs.rs` owner; until it is settled, `dedicated` and
+`drop_direct` (`:604`) both wait, and `cache_whole` (`:562`) waits on `purge` (U11) as before.
 
 ### 14.1 The U5 `whole` reading pass, so the next session starts at the keyboard
 
