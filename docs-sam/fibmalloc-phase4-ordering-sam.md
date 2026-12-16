@@ -511,21 +511,34 @@ Two hazards came out of actually running it this way, both worth repeating.
     Lesson 11 was the same failure. Splitting a report into claims that need tooling and claims that need
     reasoning is not optional, because the reasoning half reads like it came free with the evidence.
 
-17. **A worker's premise can be wrong even when the blocker it describes is real, and fixing the actual
-    blocker needs independent checking.** Chicken reported two things standing between it and `prepare_window`:
-    `region::map` and `region::unmap` were module-private, and `region.rs:60`'s `Owner` alias needed repointing
-    at `Arena`. Both sounded plausible and I nearly relayed them as fact. The first was true and I fixed it:
-    `arena.hpp:93` maps a standby directly and `:875`, `:880`, `:885` unmap the standby, window and direct
-    objects, so `inline` in `fib_region.hpp` has no module-private counterpart, and both are `pub(crate)` now.
-    The second was impossible. `arena.rs:117` is `use crate::region::Region;`, so `region.rs` naming
-    `arena::Arena` is a cycle. It was also unnecessary: nothing dereferences the alias, `__fib_unback` never
-    reads `owner`, and all nine upstream reads (`arena.hpp:719`, `:1134`, `:1159`, `:1264`, `:1310`, `:1340`,
-    `:1388`, `:1511`, `:1521`) are identity comparisons wanting an address, not a type. `NonNull<c_void>` is
-    the faithful rendering of `class __arena;` forward-declared at `fib_region.hpp:14`.
+17. **A worker's premise can be unnecessary and still not impossible, and I rejected it with a fabricated
+    mechanism while telling a lane the fabrication was the reason.** Chicken reported two things standing
+    between it and `prepare_window`: `region::map` and `region::unmap` were module-private, and the `Owner`
+    alias at `region.rs:60` needed repointing at `Arena`. The first was true and I fixed it: `arena.hpp:93`
+    maps a standby
+    directly and `:875`, `:880`, `:885` unmap the standby, window and direct objects, so `inline` in
+    `fib_region.hpp` has no module-private counterpart, and both are `pub(crate)` now.
 
-    The trap is that `region.rs:56` says "Phase 4 repoints the alias at the real type and nothing else
-    changes", so the plan's own prose authorised a change the plan's own module graph forbids. A comment
-    written in an earlier phase is a prediction, not a permission.
+    The second I rejected, correctly, for a reason that was false. I wrote "`arena.rs:117` is
+    `use crate::region::Region;`, so `region.rs` naming `arena::Arena` is a cycle", committed it in `4ee4345`,
+    put it in lesson text in `def112d`, and sent it to chicken as verified. There is no such cycle. Rust modules
+    are not compilation units; a crate type-checks its modules together, so two modules naming each other's
+    items is ordinary. I only found this by actually building the pair, and it compiled in 0.4s. The one real
+    error that surfaced was a test casting `0x1000` to `NonNull<Arena>`, which is a trivial consequence of the
+    change, not evidence against it.
+
+    The repoint is still unwanted, on its merits: nothing dereferences the handle, `__fib_unback` never reads
+    `owner`, and all nine upstream reads (`arena.hpp:719`, `:1134`, `:1159`, `:1264`, `:1310`, `:1340`, `:1388`,
+    `:1511`, `:1521`) are identity comparisons, so an address suffices where a type adds coupling and buys
+    nothing. `NonNull<c_void>` is the faithful rendering of `class __arena;` at `fib_region.hpp:14`.
+
+    What makes this lesson 16 again rather than a one-off: my *conclusion* survived, my *mechanism* did not, and
+    the mechanism was the part I stated as fact to a worker without testing. A language property asserted from
+    intuition is a hypothesis. The test takes one file and four seconds, which is cheaper than the correction
+    message I then had to send. Also note the trap in the `Owner` alias comment **as of `4ee4345^`**: it
+    promised phase 4 would repoint the alias, and prose written in an earlier phase is a prediction, not a
+    permission. That comment is quoted by commit rather than by line number, because this very edit rewrote
+    the lines it lived on.
 
 18. **A stage that checks nothing and a stage that passes look identical unless the tool reports what it
     examined.** `check-citations-sam.sh` resolved upstream as `$root/../../fibmalloc-upstream-sam`. Correct for
@@ -541,7 +554,9 @@ Two hazards came out of actually running it this way, both worth repeating.
 19. **The fix for an unchecked claim can itself be unchecked, so a content screen needs a positive control and
     a stated false-positive rate.** Chicken noted `out_of_range=0` proves a line exists, never that it says what
     prose claims, and that its own wrong comment citation sat inside a line where the convention made it
-    in-range. I built `QUOTE_MISMATCH`. It inspects 43 spans and reports 9. I read all 9 and most are legitimate:
+    in-range. I built `QUOTE_MISMATCH`. On that tree and that scan scope it inspected 43 spans and reported 9;
+    lessons 20 and 21 below widen both, and the current figures are in the script header. I read all 9 and
+    most are legitimate:
     a citation to `fib_region.hpp:41`, the `entry[256]` member, naming the enclosing `struct __fib_radix`
     declared at `:40` is normal prose, not an error. So it reports rather than blocks, because a gate that cries
     wolf gets ignored, which is how lesson 18 survived a whole phase.
@@ -552,4 +567,62 @@ Two hazards came out of actually running it this way, both worth repeating.
 
     I also quoted the prototype's 44/8 numbers in messages to both lanes after committing a filter that gives
     43/9. Same failure as lesson 11 in a third costume: reporting a measurement I did not take from the artifact
-    that shipped.
+    that shipped. It recurred the same day in a worse form. I wrote "measured: 129 spans / 25 mismatches" for a
+    filter change; the command that was supposed to produce it had died on a bash syntax error and printed no
+    summary at all, so the numbers were not even a measurement of the wrong thing. Two defences, both now
+    standard: read the summary line and the exit status of the run you are quoting, and prefer a prediction
+    derived from the fixture's text over a number copied from output. The 6/3 the self-test asserts was worked
+    out from the fixture before running, which is why it disagreed with nothing when the implementation changed.
+
+20. **A gate's scan scope is part of its result, and I reported mine without it.** `check-citations-sam.sh`
+    defaulted to `find "$root/docs-sam" -name '*.md'`, so every citation inside the crate's own doc comments was
+    outside the stage entirely. Chicken measured the size of that hole: 384 line-numbered citation occurrences in
+    `fibmalloc-core/src` (287 distinct `file:line` targets), none of them range-checked, in files that get read
+    more often than the plans do. Counting them needs the script's own pattern, not a looser one: a `grep` for
+    `\.rs:[0-9]` alone also matches `arena.rs:117` inside a Rust `use` statement and misses every C++ name.
+    Widening the default to include the sources took the stage from 1599 to 2146 citation occurrences, 26
+    percent more, and found nothing out of range. That is the good outcome and the invisible one; the number
+    that matters is that a fabricated line in a doc comment previously could not fail the build, and now can.
+
+    384 and 547 count different things and both are correct: the first is line-numbered citations in the
+    sources, the second is all newly-covered citation occurrences, including 43 that name a file without a line
+    number. Those last 43 are resolved for existence (UNVENDORED / ABSENT) but deliberately skip the range
+    check, which the script's own `[ -n "$spec" ] || continue` enforces.
+
+    The general form: `citations_checked=N` is only interpretable with the denominator of what could have been
+    cited. I now quote scope with every count, and the header says so, because cat and chicken each measured a
+    different superset and got 43, 46, and 202 from the same script legitimately.
+
+21. **A line number into a file you are editing is not an address, and only a content comparison proves it
+    still points.** My own `4ee4345` added seven lines to `region.rs`. Every citation below the edit shifted:
+    `region.rs:410` had named `pub fn back` and now named a doc comment, `:482` had named `new`. `out_of_range=0`
+    stayed green throughout, because 410 is a fine line number in a 533-line file. The screen could not see it
+    either, since it compares the *cited* file's content against the *quoting* line's text, and both were
+    satisfied by the shifted target's neighbours.
+
+    The obvious fix is wrong. Pinning line counts of cited sources would fire on every append at end of file,
+    which shifts nothing, and a gate that cries wolf on every commit is ignored by the next one - lesson 18's
+    mechanism again. So `check-cited-drift-sam.sh` compares each cited line against the same line at the
+    baseline commit and fails only on those that actually changed text: 113 precise comparisons instead of a
+    count that moves on harmless edits. It found, on its first run against my own uncommitted tree, that I had
+    cited two `region.rs` line numbers as evidence of what those lines used to say, in the same edit that
+    rewrote them, which is the abuse it exists to catch. Historical claims belong to a commit, not to a
+    coordinate: `as of 4ee4345^` survives the next insertion, `region.rs:` plus a number does not. The gate then
+    failed my own writeup of it for the same offence, which is the strongest signal here that the rule is real.
+
+    Both controls were run in the failing direction: editing a cited line's content gave `drifted=1`, rc 1, and
+    named the citing file; a deliberate markdown edit did the same through the new `.md` path.
+
+22. **A script that exits 0 having examined nothing is the same bug in every costume, and I built it three
+    times in one day after writing the lesson about it.** The citations stage returned 0 with an empty document
+    list, because `root` was derived from the script's own location and I had run a scratch copy - `0 citations`
+    printed as a pass. The drift gate's first version reported `new_or_absent_files=107, compared 0` at rc 0,
+    because `git show REV:/absolute/path` never resolves and `pipefail` was masked by the command substitution.
+    Neither was hypothetical until I looked: both were one `if [ -z "$list" ]` away, and I found them only
+    because I went hunting for the shape after writing lesson 18.
+
+    The rule that actually prevents it, rather than catching it later: every check prints what it compared and
+    how many times, and any path that reaches the end of a check without incrementing a counter is an error
+    exit, not a success. Cat's separate report belongs here too - a SIGKILL returns 128+9, which the old arm
+    mapped to "citation violation", sending a reader to find findings that did not exist. Unknown is its own
+    state and must be printed as one.

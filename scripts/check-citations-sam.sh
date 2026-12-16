@@ -8,7 +8,7 @@
 # script instead of a habit.
 #
 # Usage:
-#   scripts/check-citations-sam.sh [doc ...]        # default: every docs-sam/*.md
+#   scripts/check-citations-sam.sh [doc ...]        # default: docs-sam/*.md plus fibmalloc-core/src/*.rs
 #   SHOW=1 scripts/check-citations-sam.sh doc.md    # print the first cited line's content too
 #
 # Findings, deliberately graded:
@@ -25,15 +25,33 @@
 #                 neither on the cited line nor within 12 lines of it. This is the check `out_of_range`
 #                 cannot do: it proves a line exists, never that it says what the prose claims.
 #
-# Why QUOTE_MISMATCH is not fatal by default, measured rather than assumed. On the current tree it
-# inspects 43 spans and reports 9. I read those 9: most are legitimate. `fib_region.hpp:41` names
-# `entry[256]`, the array member inside `struct __fib_radix` declared at `:40`, and citing the member while
-# naming the struct is normal. Others compare a Rust identifier against an upstream C++ file, which is not a
-# quotation of that line at all. So the rule restricts itself to the same-language case and a 12-line
-# allowance, and still reports rather than blocks. Until the residual rate is measured at zero it must not
-# fail a build, because a gate that cries wolf trains everyone to ignore it - which is part of how the
-# false-green citations stage survived this long. Counts are deterministic: three consecutive runs over the
-# two largest documents gave 328 citations / 20 spans / 6 mismatches identically.
+# Why QUOTE_MISMATCH is not fatal by default, measured rather than assumed. On master def112d restricted to
+# docs-sam/*.md it inspected 43 spans and reported 9. Widening the scan to the crate's own sources and
+# tokenising C++ expression spans (both below) gives 2153 citations / 202 spans / 31 mismatches on the current
+# tree. Those three figures moved by 7, 0 and 1 from the run twenty minutes earlier, because I edited a
+# paragraph: the count is a property of the tree and the scope, never a standalone result. I read the 31: most
+# are legitimate. `fib_region.hpp:41` names `entry[256]`, the array member inside
+# `struct __fib_radix` declared at `:40`, and citing the member while naming the struct is normal. Others
+# compare a Rust identifier against an upstream C++ file, which is not a quotation of that line at all. So the
+# rule restricts itself to the same-language case and a 12-line allowance, and still reports rather than
+# blocks. Until the residual rate is measured at zero it must not fail a build, because a gate that cries wolf
+# trains everyone to ignore it - which is part of how the false-green citations stage survived this long.
+#
+# Scope, stated because the counts depend on it. `docs-sam/*.md` alone was a blind spot wider than the
+# coverage: the crate's doc comments carry 384 line-numbered citations that were never range-checked at all
+# (chicken found this). Both trees are scanned now, so a lane's numbers will differ from master's by whatever
+# that lane has added to either tree - compare like with like, and quote the scope with the count.
+#
+# Tokenisation is deliberately C++-only, and that choice was measured three times. Dropping any span with
+# punctuation meant `madvise(MADV_POPULATE_WRITE)` was never compared, which is how a fabricated macro survived
+# in arena.rs. Accepting every identifier in every language took the tree to 324 spans / 82 mismatches, and
+# most was junk: `runs.rs` yielded the token `runs`, `config::PAGE_SIZE` yielded `config`, and
+# `CLASS_SMALL/MEDIUM/LARGE` yielded `MEDIUM`. Rust citation grammar is paths and prose shorthand, not
+# expressions. Constraining SCREAMING_CASE macros to parenthesised position (callee or argument, which is how
+# the real defect was written) settled at 202 / 32 and found 8 coordinate errors while losing none of the 24
+# findings the wider rule had. Names ending in `_` are skipped as wildcard artefacts (`__default_*`), and one
+# surviving finding is a known artefact of its own kind: `version.hpp` resolves to fibmalloc's copy, so
+# micron's `version.hpp:14` cannot be confirmed from the vendored tree.
 #
 # To quote a deliberately bad citation while refuting it, put `citation-check:ignore` anywhere on the
 # same line; that line is skipped.
@@ -96,8 +114,14 @@ if [ "${SELFTEST:-0}" = 1 ]; then
   # SELFTEST must not be inherited by the child or it would self-test itself forever.
   st_out=$(SELFTEST=0 bash "$0" "$fixture" 2>/dev/null)
   st_summary=$(printf '%s\n' "$st_out" | tail -1)
-  printf '%s\n' "$st_summary" | grep -q 'quote_spans=4 quote_mismatch=2' || {
-    echo "selftest: FAILED, expected quote_spans=4 quote_mismatch=2" >&2
+  # Six spans and three mismatches are properties of the fixture, worked out from its text before running:
+  # four bare-identifier lines (one fabricated, one exact, one allowed by proximity, one absent from file)
+  # plus two expression lines (`madvise(MADV_POPULATE_WRITE)` against arena.hpp:172, which must fail because
+  # arena.hpp contains no MADV_ spelling, and `defined(ABC_DOCTOR)` against config.hpp:41, which must pass
+  # because the macro is defined on that very line). A count that drifted from this prediction means either
+  # the screen changed what it accepts or upstream moved under the fixture, and both are worth noticing.
+  printf '%s\n' "$st_summary" | grep -q 'quote_spans=6 quote_mismatch=3' || {
+    echo "selftest: FAILED, expected quote_spans=6 quote_mismatch=3" >&2
     printf '  got: %s\n' "$st_summary" >&2
     printf '%s\n' "$st_out" | grep QUOTE_MISMATCH | sed 's/^/  /' >&2
     exit 1
@@ -109,7 +133,13 @@ if [ "${SELFTEST:-0}" = 1 ]; then
     echo "selftest: FAILED, a correct citation was reported" >&2; exit 1; }
   printf '%s\n' "$st_out" | grep -q 'QUOTE_MISMATCH.*__fib_radix' && {
     echo "selftest: FAILED, the proximity allowance did not apply" >&2; exit 1; }
-  echo "selftest: ok, QUOTE_MISMATCH reports fabrications and tolerates correct and nearby citations"
+  # The two expression cases: this is the tokenisation contract. A span wrapped in punctuation must reach
+  # comparison, and must not be reported when its identifier is genuinely on the cited line.
+  printf '%s\n' "$st_out" | grep -q 'QUOTE_MISMATCH.*MADV_POPULATE_WRITE' || {
+    echo "selftest: FAILED, fabricated macro inside an expression was not compared" >&2; exit 1; }
+  printf '%s\n' "$st_out" | grep -q 'QUOTE_MISMATCH.*ABC_DOCTOR' && {
+    echo "selftest: FAILED, a real macro inside an expression was reported" >&2; exit 1; }
+  echo "selftest: ok, QUOTE_MISMATCH reports fabrications (bare and inside expressions), tolerates correct, nearby, and real macros"
   exit 0
 fi
 
@@ -170,7 +200,21 @@ cite_re='[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*\.(hpp|h|cpp|cc|cxx|rs|py|toml|txt|sh
 
 docs=("$@")
 if [ ${#docs[@]} -eq 0 ]; then
-  mapfile -t docs < <(find "$root/docs-sam" -name '*.md' | sort)
+  # Scope was `docs-sam/*.md` only, which left a blind spot wider than the coverage: the crate's own doc
+  # comments carry 384 line-numbered citations and none of them were range-checked. A `.rs` file is just
+  # another citing document, and a comment in a header is more likely to be read than a plan file. Both
+  # trees are scanned now.
+  mapfile -t docs < <( { find "$root/docs-sam" -name '*.md'; find "$root/fibmalloc-core/src" -name '*.rs'; } | sort )
+  # An empty list here means the tree does not look like this project (wrong root, stripped worktree, or a
+  # docs directory that failed to check out). Reporting `0 citations` and exiting 0 in that state is a
+  # green result produced by checking nothing, which is the exact defect this script was rewritten to
+  # remove, and it recurred a third time within an hour of the fix - a copy of this script run from a
+  # scratch directory printed `0 citations` at rc 0 because its `$root` held no docs at all. Exit 2 so the
+  # caller has to say citations_checked=0 rather than implying a pass.
+  if [ ${#docs[@]} -eq 0 ]; then
+    echo "check-citations: no citing documents found under $root; nothing to check (this is a skip, not a pass)" >&2
+    exit 2
+  fi
 fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/citations-sam.XXXXXX") || exit 2
@@ -269,25 +313,83 @@ for doc in "${docs[@]}"; do
               rest=${inner#*"$BT"}
               [ -n "$span" ] || continue
               [ "$span" = "$cite" ] && continue
-              case "$span" in *[!A-Za-z0-9_]*) continue ;; esac   # bare identifier, no expression
-              [ ${#span} -ge 4 ] || continue
-              # Only compare a name against a file in the language that name belongs to. Docs routinely
-              # cite an upstream `__fib_*` line while naming the Rust type it became, and the reverse; both
-              # are comparisons, not quotations of that line.
+              # Tokenise spans for C++ targets only. Requiring a bare identifier upstream meant
+              # `madvise(MADV_POPULATE_WRITE)` was never compared, so a fabricated macro inside a call - the
+              # defect this screen was written to find, and the one chicken's pre-fix arena.rs actually
+              # contained - passed invisibly. Tokenising with parameter expansion only, because a grep per
+              # token is what made the un-memoised version slow. The first accepted token that cannot be
+              # found is reported once: the backtick is a single claim, so one line must not yield two.
+              #
+              # Measured, and the measurement is why this is C++-only. Tokenising Rust spans too took the
+              # tree from 128 spans / 24 mismatches to 324 / 82, and almost all of that was junk: `runs.rs`
+              # yielded the token `runs`, `config::PAGE_SIZE` yielded `config`, and `CLASS_SMALL/MEDIUM/LARGE`
+              # yielded `MEDIUM`. Rust citation grammar is paths and prose shorthand, not expressions, so the
+              # old bare-identifier rule stays there and only the language that actually motivated the change
+              # gets the wider net.
               if is_cxx "$target"; then
-                case "$span" in __*) ;; *) continue ;; esac
-              else
-                case "$span" in __*) continue ;; esac
+                # An expression span (one holding punctuation) quotes code; a bare one usually just names a
+                # thing being discussed. That distinction is load-bearing: our Rust constants are SCREAMING_CASE
+                # too, so accepting a bare `FIB_GUARD` or `SHEET_ALIGN` against a C++ line flagged prose saying
+                # "it is *not* FIB_GUARD, `config_fib.hpp:40` gives ..." as a fabrication. Writing a call is a
+                # claim to be quoting code; naming a constant is not.
+                expr_span=
+                case "$span" in *[!A-Za-z0-9_]*) expr_span=1 ;; esac
+                tok=$span
+                while [ -n "$tok" ]; do
+                  lead=${tok%%[A-Za-z0-9_]*}
+                  tok=${tok#"$lead"}
+                  [ -n "$tok" ] || break
+                  id=${tok%%[!A-Za-z0-9_]*}
+                  tok=${tok#"$id"}
+                  [ ${#id} -ge 4 ] || continue
+                  # A token ending in `_` is a join artefact of a wildcard in prose, not a symbol claim:
+                  # `__default_*` tokenises to `__default_` and `MEMBARRIER_CMD_*` to `MEMBARRIER_CMD_`, and
+                  # neither string is a name anybody could find on a line. Skipping them keeps the writer's
+                  # intent ("the __default_ family") from reading as a fabrication.
+                  case "$id" in *_ ) continue ;; esac
+                  case "$id" in
+                    __*) ;;
+                    [A-Z]*[A-Z0-9]_*[A-Z0-9]*)
+                      # all-caps with an underscore, and only in parenthesised position - as a callee or an
+                      # argument. Writing `madvise(MADV_POPULATE_WRITE)` is a claim to be quoting code, and
+                      # that is the defect this exists for. Looser forms were measured and rejected: bare
+                      # `DIRECT_CACHE_BINS == 8` and `!RUN_BATCH` name a *concept* the cited line relates to
+                      # rather than quoting it, and `pub const CLASS_DEMAND: [usize; FIB_CLASSES]` is Rust
+                      # written against a C++ line. Note the macro is the ARGUMENT there, so `lead` (the
+                      # characters consumed before this token) must end in `(`; testing only what follows
+                      # would have missed the exact case that motivated the change.
+                      [ -n "${expr_span:-}" ] || continue
+                      case "$lead${tok:0:1}" in *\(* | *\)* ) ;; *) continue ;; esac
+                      case "$id" in *[a-z]*) continue ;; esac ;;
+                    *) continue ;;
+                  esac
+                  quote_spans=$((quote_spans + 1))
+                  if sed -n "${first}p" "$target" | grep -Fqw -- "$id"; then continue; fi
+                  lo=$(( first - 12 )); [ "$lo" -lt 1 ] && lo=1
+                  hi=$(( first + 12 )); [ "$hi" -gt "$max_lines" ] && hi=$max_lines
+                  # Nearby counts: citing a member line while naming the enclosing struct is normal prose.
+                  if sed -n "${lo},${hi}p" "$target" | grep -Fqw -- "$id"; then continue; fi
+                  note=in_file
+                  grep -Fqw -- "$id" "$target" || note=absent_from_file
+                  echo "QUOTE_MISMATCH $rel:$lineno -> $cite [$id] in \`$span\` not on or near that line ($note)"
+                  quote_mismatch=$((quote_mismatch + 1))
+                  break
+                done
+                continue
               fi
+              # Rust and other targets: the original bare-identifier rule, unchanged.
+              case "$span" in *[!A-Za-z0-9_]*) continue ;; esac
+              [ ${#span} -ge 4 ] || continue
+              case "$span" in __*) continue ;; esac
+              id=$span
               quote_spans=$((quote_spans + 1))
-              if sed -n "${first}p" "$target" | grep -Fqw -- "$span"; then continue; fi
+              if sed -n "${first}p" "$target" | grep -Fqw -- "$id"; then continue; fi
               lo=$(( first - 12 )); [ "$lo" -lt 1 ] && lo=1
               hi=$(( first + 12 )); [ "$hi" -gt "$max_lines" ] && hi=$max_lines
-              # Nearby counts: citing a member line while naming the enclosing struct is normal prose.
-              if sed -n "${lo},${hi}p" "$target" | grep -Fqw -- "$span"; then continue; fi
+              if sed -n "${lo},${hi}p" "$target" | grep -Fqw -- "$id"; then continue; fi
               note=in_file
-              grep -Fqw -- "$span" "$target" || note=absent_from_file
-              echo "QUOTE_MISMATCH $rel:$lineno -> $cite [$span] not on or near that line ($note)"
+              grep -Fqw -- "$id" "$target" || note=absent_from_file
+              echo "QUOTE_MISMATCH $rel:$lineno -> $cite [$id] not on or near that line ($note)"
               quote_mismatch=$((quote_mismatch + 1))
             done
             quote_row=

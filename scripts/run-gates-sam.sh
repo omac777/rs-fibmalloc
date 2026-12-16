@@ -255,14 +255,35 @@ CITEST_LOG=$SCRATCH/fib-cite-selftest-sam.log
 say "--- citation selftest: does the quote screen actually catch a fabrication? (log: $CITEST_LOG)"
 SELFTEST=1 "$PROJECT_DIR/scripts/check-citations-sam.sh" > "$CITEST_LOG" 2>&1
 CITEST_RC=$?
+CITEST_RAN=1
 if [ "$CITEST_RC" -eq 0 ]; then
   say "    citation selftest -> ok $(tail -1 "$CITEST_LOG")"
 elif [ "$CITEST_RC" -eq 2 ]; then
   say "    citation selftest -> SKIPPED with the citations stage, upstream tree absent."
   CITEST_RC=0
+CITEST_RAN=0
 else
   say "    citation selftest -> VIOLATION, the quote screen no longer behaves as documented"
   tail -6 "$CITEST_LOG" | sed -e 's/^/      /' | tee -a "$SUMMARY"
+fi
+
+# Cited-line drift: `out_of_range` proves a cited line exists, not that it still holds the thing the prose
+# says. When 4ee4345 added 7 lines to region.rs, every citation below the edit shifted and stayed green,
+# because 410 is a fine line number in a 533-line file even after it stopped naming `pub fn back`. This
+# stage compares each cited line in the crate's own sources against the baseline revision and fails on any
+# that changed text, which is the case a line-count pin cannot express without crying wolf on appends.
+DRIFT_LOG=$SCRATCH/fib-drift-sam.log
+say "--- cited-line drift: do citations into our own sources still point where they claimed? (log: $DRIFT_LOG)"
+"$PROJECT_DIR/scripts/check-cited-drift-sam.sh" > "$DRIFT_LOG" 2>&1
+DRIFT_RC=$?
+if [ "$DRIFT_RC" -eq 0 ]; then
+  say "    cited drift -> ok $(tail -1 "$DRIFT_LOG")"
+else
+  say "    cited drift -> VIOLATION, citation(s) now naming different text than the baseline"
+  grep -E "^DRIFT" "$DRIFT_LOG" | head -12 | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  tail -1 "$DRIFT_LOG" | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  say "      fix the citing text to the new coordinates, or cite a commit if the claim is historical."
+  DRIFT_RC=1
 fi
 CITE_LOG=$SCRATCH/fib-citations-sam.log
 say "--- citations: scripts/check-citations-sam.sh (log: $CITE_LOG)"
@@ -283,6 +304,19 @@ elif [ "$CITE_RC" -eq 2 ]; then
   say "      export UPSTREAM=/path/to/fibmalloc-upstream-sam and re-run; citations=0 with 0 checked is not a pass."
   printf '%s\n' "CITATIONS SKIPPED: upstream tree not found from $PROJECT_DIR" >> "$SUMMARY"
   CITE_RC=0
+elif [ "$CITE_RC" -ge 128 ]; then
+  # A stage that was killed is not a stage that found violations. The else arm below mapped every nonzero
+  # rc except 2 onto "out-of-range citation(s)", and a signal death returns 128+signum, so rc=137 (SIGKILL)
+  # was reported as a citation failure. Chicken hit this under a full gate run and got sent looking for
+  # OUT_OF_RANGE lines that did not exist: the log had none, and citations_checked printed 0 because tail -1
+  # of the log caught an UNVENDORED notice instead of the summary line. Reported as its own failure mode so
+  # the remedy (re-run, or reduce concurrency) is obvious rather than a phantom citation hunt.
+  sig=$((CITE_RC - 128))
+  say "    citations -> ABORTED, the checker died on signal $sig (rc=$CITE_RC); NO conclusion about citations."
+  say "      the stage did not finish; its findings are unknown, not clean and not violated. Re-run it alone."
+  grep -E "^OUT_OF_RANGE|^QUOTE_MISMATCH" "$CITE_LOG" | head -6 | sed -e 's/^/      /'
+  printf '%s\n' "CITATIONS ABORTED: checker killed by signal $sig (rc=$CITE_RC) after $CITE_CHECKED citations" >> "$SUMMARY"
+  CITE_RC=1
 else
   say "    citations -> VIOLATION, out-of-range citation(s)"
   grep -E "^OUT_OF_RANGE" "$CITE_LOG" | head -10 | sed -e 's/^/      /' | tee -a "$SUMMARY"
@@ -353,17 +387,17 @@ fi
 # `citations` keeps its old meaning (the stage's return code) so anything already parsing it still works, and
 # `citations_checked` is the new field that makes a skip visible: 0 alongside citations=0 means nothing was
 # verified, which is the state every lane was previously reporting as green.
-say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC orphan=$ORPHAN_RC pins=$PINS_RC ==="
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC orphan=$ORPHAN_RC pins=$PINS_RC ==="
 FAIL=0
-for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$CITEST_RC" "$ORPHAN_RC" "$PINS_RC"; do
+for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$CITEST_RC" "$DRIFT_RC" "$ORPHAN_RC" "$PINS_RC"; do
   [ "$rc" -eq 0 ] || FAIL=1
 done
 if [ "$FAIL" -ne 0 ]; then
   say "GATES: FAILED"
-  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC orphan=$ORPHAN_RC pins=$PINS_RC assertions=FAILED"
+  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC orphan=$ORPHAN_RC pins=$PINS_RC assertions=FAILED"
   exit 1
 fi
 say "GATES: all passed (fmt drift is reported but not fatal)"
 # The success line previously omitted fmt and banner, so a log reading of the passing form could not
 # tell whether those stages had run at all. Both lines now carry the identical field set.
-echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC orphan=$ORPHAN_RC pins=$PINS_RC"
+echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC orphan=$ORPHAN_RC pins=$PINS_RC"

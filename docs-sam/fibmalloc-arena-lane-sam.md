@@ -18,10 +18,20 @@ lane (`bug`), still uncommitted at `arena-config-sam` as of this writing (301 in
 which is an ancestor of master `c23824c`, so the merge is a fast-forward). `phase4-arena` therefore
 branches from **that** commit, not from `c23824c`.
 
-`region.rs:55-57` anticipates exactly this lane: `region::Owner` is
-`NonNull<c_void>` with the comment "phase 4 repoints the alias at the real type and nothing else
-changes". So `Arena` is a planned name, and U1's `Arena` struct must be reachable by
-`region::Owner` without editing `region.rs`.
+The comment above `Owner` at `4ee4345^` anticipated this lane wrongly. `region::Owner` is
+`NonNull<c_void>` and that comment formerly read "phase 4 repoints the alias at the real type and nothing else
+changes", from which this doc concluded that U1's `Arena` must be reachable through `region::Owner` without
+editing `region.rs`. The commit is cited instead of a line number because those lines have since been
+rewritten; a line number into this repository's own sources is not a durable address.
+That conclusion was rejected, and the reason matters: it is not that a repoint is impossible. It compiles.
+`arena.rs` importing `crate::region::Region` while `region.rs` names `crate::arena::Arena` is not a cycle in
+Rust, because modules are not compilation units, which I confirmed by building that exact pair. The repoint
+is unwanted on its merits: nothing dereferences the handle, `__fib_unback` does not read `owner`, and all nine
+upstream reads of it are identity comparisons (`arena.hpp:719`, `:1134`, `:1159`, `:1264`, `:1310`, `:1340`,
+`:1388`, `:1511`, `:1521`), so a type buys precision nobody uses while forcing every construction site to name
+one. `NonNull<c_void>` is the faithful port of a forward-declared `__arena *`. What U1 actually needed from
+`region.rs` was visibility on `map` and `unmap`, since `arena.hpp:93`, `:875`, `:880` and `:885` call them
+directly; that is `pub(crate)` now.
 
 ## 2. Sub-unit order correction (U3 has a dependency cycle the plan's table does not show)
 
@@ -315,7 +325,7 @@ first pass needs:
 | need | ours |
 |---|---|
 | metadata allocation (`metadata<T>`, `:91-95`) | `va::carve(bytes) -> *mut u8` (`va.rs:227`); `va::carve_reserved` (`:257`), `va::release(slot, bytes)` (`:288`, `unsafe`) |
-| region back/unback/publish | `region::back(&mut Region, Option<Owner>, bytes, direct) -> bool` (`region.rs:410`); `region::publish(&Region, active) -> bool` (`:299`) and `region::unback(&Region)` (`:511`), both **`unsafe fn`**, which the plan's audit already flagged: every call site needs a visible `unsafe` block naming the invariant |
+| region back/unback/publish | `region::back(&mut Region, Option<Owner>, bytes, direct) -> bool` (`region.rs:420`); `region::publish(&Region, active) -> bool` (`:309`) and `region::unback(&Region)` (`:521`), both **`unsafe fn`**, which the plan's audit already flagged: every call site needs a visible `unsafe` block naming the invariant. These are post-`4ee4345` numbers; that commit inserted 7 lines above each and the old citations (`:410`, `:299`, `:511`) still resolved in range while pointing at doc comments, which is the failure mode `out_of_range=0` cannot see in our own mutable sources |
 | tree | `FibTree::init(inv, shape)` (`tree.rs:298`), `take(inv, rank) -> u16` (`:334`), `release(inv, id)` (`:386`), `track(from, into)` (`:185`), `mask()` (`:111`), `state(id)` (`:129`); `state::{INACTIVE,AVAILABLE,SPLIT,OCCUPIED}` (`:54-64`) |
 | topology | `TOPOLOGY: FibShape` with `sizes`/`roots`/`nodes`/`count`/`max_rank` (`topology.rs:101-209`), `YIELDS: [[u16;13];13]` (`:242`), `LAYOUTS: [FibLayout;4]` (`:425`), `RANK_COUNT` (`:218`), `MAX_RANK` (`:212`) |
 | runs | `Run::has(slot)` (`runs.rs:398`), `Run::set(slot,on,&Window)` (`:415`), `Window::new()` (`:504`), `Magazine::put/take/refill/evict` (`:655`, `:669`, `:676`, `:693`), `tier(n)` (`:194`), `class_bytes(cls)` (`:180`) |

@@ -51,12 +51,12 @@ use crate::sync::{Guard, SpinLock};
 use crate::va;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
-/// Opaque handle for the owning arena: `__arena *` upstream, where `__arena` is only forward-declared
-/// (`fib_region.hpp:14`). `arena.rs` is phase 4, so the pointee's layout is deliberately unknown here, which is
-/// what `c_void` expresses. Phase 4 repoints the alias at the real type and nothing else changes.
-///
-/// Nullability belongs to the field, not the alias: upstream value-initialises `owner{}` to null, and
-/// [`Region::owner`] says so with `Option`.
+/// Opaque handle for the owning arena: `__arena *` upstream (`fib_region.hpp:14`), a forward declaration, so
+/// the pointee's layout is deliberately unknown and `c_void` states that. An earlier draft of this note
+/// promised phase 4 would repoint the alias at `Arena`. That repoint compiles, and is still not wanted: all
+/// nine upstream reads of `owner` are identity comparisons against `this` (`arena.hpp:719`, `:1159`, `:1521`),
+/// the other fifteen occurrences are `__fib_gate::owner` declarations, comments, or one diagnostic string, and
+/// `__fib_unback` never reads it. [`Region::owner`] carries the nullability upstream gets from `owner{}`.
 pub type Owner = core::ptr::NonNull<core::ffi::c_void>;
 
 /// An address range backing windows or direct allocations. `struct __fib_region` (`fib_region.hpp:16-21`).

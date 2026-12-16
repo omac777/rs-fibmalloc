@@ -762,13 +762,30 @@ need private access. Reuse `test_lock.rs`, which exists precisely so cross-threa
 `#![deny(unsafe_op_in_unsafe_fn)]`, `#![warn(unsafe_code)]`, so every test that touches a raw
 arena pointer needs a visible `unsafe` block and the shipped artifact must stay std-free.
 
-### 9.1 Counter balance (U2)
-Drive `prepare_window`/`discard_window`/`reserve_run`/`release_run`, then assert
-`free_pages + (in-use pages) == constant` and `mapped_bytes` returns to its start value after a
-full provision/discard cycle. This is the test that catches a dropped or doubled `account()` site,
-which is the most likely mechanical error given there are 14 of them. Also assert each of the three
-foreign reads (`total_usage`, `total_usage_of_class::<Sz>`, `available_buffer`) equals a plain load
-of the same field, so the atomicity change is behaviour-preserving.
+### 9.1 Counter balance, split 9.1a (U2) and 9.1b (U3)
+
+Split by *which counter*, not by which function, because one owner should not be asked to defend an
+accounting change it did not make. Both halves assert the same shape - a balance that must return to its
+start - over the sites each unit actually writes.
+
+**9.1a, U2, `mapped_bytes` only.** Drive `prepare_window` and `discard_window`, then assert `mapped_bytes`
+returns to its start value after a full provision/discard cycle, and that it never goes negative or above
+the mapped extent. This is the test that catches a dropped or doubled `account()` site on the mapping path,
+which is the most likely mechanical error given there are 14 of them.
+
+The guard that makes the split safe: 9.1a also asserts that `reserve_run`/`release_run` leave `mapped_bytes`
+**untouched**. Run() provisioning moves pages between the free list and the run, not between mapped and
+unmapped, so it must not move this counter. If U3 ever makes `reserve_run` move `mapped_bytes`, U2's test
+fails loudly instead of silently agreeing with a changed invariant. Without that assertion the two halves
+could each pass while the total drifted.
+
+**9.1b, U3, `free_pages` and `tier_bytes`.** Drive `reserve_run` and `release_run`, then assert
+`free_pages + (in-use pages) == constant` and that `tier_bytes` returns to its start after a
+reserve/release cycle. U3 owns these because run list membership is what changes them.
+
+**Both units, from U2.** Assert each of the three foreign reads (`total_usage`,
+`total_usage_of_class::<Sz>`, `available_buffer`) equals a plain load of the same field, so the atomicity
+change is behaviour-preserving.
 
 ### 9.2 Run-list invariants (U3)
 After arbitrary `list_run`/`unlink_run`/`park` sequences, walk `active`, `vacant`, `parked`,

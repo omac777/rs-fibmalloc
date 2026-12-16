@@ -534,13 +534,17 @@ impl ValueInitialised for Window {
 ///
 /// Two prerequisites are outside this lane's file ownership, and U2 cannot land this body without them:
 ///
-/// 1. `__fib_map`/`__fib_unmap` exist as **private** `region::map` (`region.rs:180`) and `region::unmap`
-///    (`region.rs:202`). The fix is `pub(crate)` on those two functions - one word each - and `region.rs` is
-///    not this lane's file. Requested from the coordinator.
-/// 2. `region.rs:60`'s `Owner` alias is `NonNull<c_void>`, and its own doc says phase 4 repoints it at the real
-///    type. `__fib_region::owner` is `__arena *` (`fib_region.hpp:17`), compared against `this` at `:719`
-///    (`range->owner != this`), so the alias and `Arena`'s definition are mutually dependent and the order of
-///    resolution belongs to the coordinator too.
+/// 1. `__fib_map`/`__fib_unmap` existed as **private** `region::map` and `region::unmap`. RESOLVED in
+///    `4ee4345`: both are `pub(crate)` now, at `region.rs:187` and `region.rs:212`. Those are the *post-edit*
+///    coordinates, since adding lines shifted every citation below the first of them. Upstream calls the two
+///    directly: `arena.hpp:93` maps a standby with `__fib_map`, and unmaps follow at `:875`, `:880`, `:885`.
+/// 2. `region.rs:60`'s `Owner` alias is `NonNull<c_void>`, and its old doc promised phase 4 repoints it. That
+///    repoint was NOT needed, and the reason is not a module cycle - Rust modules are not compilation units, so
+///    `region.rs` naming `crate::arena::Arena` compiles. Measured, not recalled: that import pair builds in a
+///    scratch crate, and applying it here left the lib building with one test needing a `NonNull` type fix. The
+///    repoint is unwanted because `__fib_region::owner` is `__arena *` (`fib_region.hpp:17`) and all nine
+///    upstream reads are identity comparisons against `this` (`arena.hpp:719`, `:1134`, `:1159`, `:1264`,
+///    `:1310`, `:1340`, `:1388`, `:1511`, `:1521`); the rest are `__fib_gate::owner` RAII declarations.
 ///
 /// Rather than return `None` quietly (which reads as "the mapping failed" and would let U2 pass a test that
 /// never exercised allocation), U1 makes an accidental call fail loudly in a debug build. The `debug_assert`
@@ -694,7 +698,7 @@ pub struct ArenaState {
     /// A **value**, not a pointer - the C++ assigns it whole (`:157`: `static_cast<__fib_region &>(*w) = spare;`,
     /// which is the base-class slice assignment that has no direct Rust equivalent and becomes a field copy in
     /// U2), clears it whole (`:98`-`:102` in `drop_spare`, and `:158`), and tests `spare.base` for emptiness
-    /// (`:100`, `:156`). `Region::new()` (`region.rs:482`) is the `{}` state.
+    /// (`:100`, `:156`). `Region::new()` (`region.rs:492`) is the `{}` state.
     pub spare: Region,
 
     /// `:37` `chunk last_temporal[__fib_classes + __fib_rank_count + 1]{}`: 143 recent-free slots.
