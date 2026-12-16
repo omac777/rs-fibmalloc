@@ -1556,7 +1556,8 @@ impl ArenaState {
         not(test),
         allow(
             dead_code,
-            reason = "no production caller yet: reserve_run (:337) is U3; arena_test.rs is the only caller"
+            reason = "no production caller yet: reserve_run's provisioning arm is gated on `provisioned`, \
+            which no test path sets; arena_test.rs is the only caller that reaches it"
         )
     )]
     fn advance_window(&mut self, w: &Window, rank: u8, units: usize) {
@@ -1908,8 +1909,8 @@ impl ArenaState {
         not(test),
         allow(
             dead_code,
-            reason = "only production caller so far is reclaim_for's whole-window scan, below; reserve_run \
-            and discard_window/purge still have to reach it"
+            reason = "only production caller so far is reclaim_for's whole-window scan, below, which \
+            reserve_run reaches; discard_window/purge still have to reach it"
         )
     )]
     pub fn can_reclaim(&self, w: &Window, first: usize, end: usize) -> bool {
@@ -2010,9 +2011,11 @@ impl ArenaState {
     /// Upstream writes `auto &w = *r.window;` (`:403`). This port takes `&mut Window` from the caller,
     /// for two independent reasons:
     ///
-    /// - [`Run::window`] is `Option<NonNull<Window>>` (`runs.rs:294`) and **nothing in this tree ever
-    ///   assigns it**: every construction site leaves it `None` (`runs.rs:348`). Reading it here would
-    ///   either unwrap-panic or silently skip the whole body, in code that looks correct.
+    /// - [`Run::window`] is `Option<NonNull<Window>>` (`runs.rs:294`) and is written in exactly one place,
+    ///   [`Self::reserve_run`] (`arena.rs:2992`). Every other run - hand-built, magazine-held, or a page never
+    ///   granted - has `None`, and the write is never undone, so the field cannot distinguish a live grant from
+    ///   a released one either. Reading it here would panic on the `None` cases and be uninformative on the
+    ///   released one, in code that looks correct.
     /// - [`Run::set`] made the same choice a phase earlier and documented it (`runs.rs:406`-`:409`):
     ///   passing the window "makes the write explicit and lets the borrow checker confirm the window
     ///   is live". `release_run` needs that more than `set` does, because it writes `w.start[..]`,
@@ -2105,8 +2108,9 @@ impl ArenaState {
     /// - **Aliasing.** `r` is `w.runs[page]`, so a `(&mut Window, &mut Run)` pair is two overlapping
     ///   mutable borrows of one allocation: the caller could not write it, and a raw-pointer version would
     ///   be a stacked-borrows violation on top of the tree writes this function performs.
-    /// - **`r.window` is never assigned** in this port (`runs.rs:294` is `Option<NonNull<Window>>`, left
-    ///   `None` at `runs.rs:348`). Reading it would unwrap-panic or silently skip the body, in code that
+    /// - **`r.window` is written only on the grant path** in this port (`runs.rs:294`, assigned by
+    ///   [`Self::reserve_run`] at `arena.rs:2992` and never cleared), so it is `None` for an un-granted page and
+    ///   cannot say whether a set one is still live. Reading it would panic or be uninformative, in code that
     ///   looks correct.
     ///
     /// So the window is a parameter and the run is addressed by page within it. Every upstream call site
@@ -2128,15 +2132,17 @@ impl ArenaState {
     /// live. Every actual read or write of the run takes a fresh borrow of `w.runs[page]` at its own point of
     /// use, which is also why `node`, `cls` and `tier` are read into locals up front.
     ///
-    /// `Run::window` staying unassigned is a real gap for the callers that reach a run without its page,
-    /// and it belongs to `reserve_run` (the function that hands a run out in the first place), not here.
-    /// Recorded as such rather than papered over by an extra parameter here.
+    /// `Run::window` is populated for granted runs by [`Self::reserve_run`] (`arena.rs:2992`), so a caller that
+    /// reaches a run without its page can read it. That is deliberately *not* how this port resolves the
+    /// argument: the field is only ever written on the grant path, so a run a test parked directly has no
+    /// window to name, and a parameter that works for both is easier to reason about than a field that works
+    /// for one. Recorded so the signature is not mistaken for an oversight now that the field exists.
     #[cfg_attr(
         not(test),
         allow(
             dead_code,
-            reason = "only production caller so far is reclaim_for's release loop, below; reserve_run, \
-            park/teardown and discard_window still have to reach it"
+            reason = "only production caller so far is reserve_run's release arm, below, and reclaim_for's \
+            release loop; park/teardown and discard_window still have to reach it"
         )
     )]
     pub fn release_run(&mut self, w: &mut Window, page: usize, discard_idle: bool) {
@@ -2299,23 +2305,28 @@ impl ArenaState {
     ///
     /// # The predicate is the one real departure, and it is forced
     ///
-    /// Upstream tests `r->window == &w` (`:1225`). There is nothing to read here: `Run::window` exists
-    /// (`runs.rs:294`) but **no code assigns it**, because its only writer is `reserve_run` at `:328`, which
-    /// U3b has not ported. A port written against that field would compare against a permanent `None` and
-    /// evict nothing at all - the worst available failure mode, since the allocator keeps working and the
+    /// Upstream tests `r->window == &w` (`:1225`). `Run::window` exists (`runs.rs:294`) but is written in one
+    /// place only, [`Self::reserve_run`] at `arena.rs:2992`. A port written against that field would compare
+    /// `None` for every run that never went through `reserve_run` - which includes every run a test builds - and
+    /// would evict nothing at all; the worst available failure mode, since the allocator keeps working and the
     /// first teardown faults. The alternatives were considered and rejected:
     ///
-    /// - Populating the field first means depending on `reserve_run`, and then testing `evict` with
-    ///   hand-built runs that never went through it, leaving a field that looks authoritative but is only
-    ///   ever set by test code.
+    /// - Populating the field first, which `reserve_run` now does, still leaves it `None` for the hand-built
+    ///   and magazine runs this function is called on, and stale for a run whose window was discarded after
+    ///   release. A field that looks authoritative but is only correct on one path is worse than no field,
+    ///   because the `==` test reads as a complete check.
     /// - Slot containment is a layout fact rather than a convention: a window owns exactly one run per unit,
     ///   `runs: [Run; FIB_UNITS]` (`runs.rs:475`), so `p` is in `w` iff `p == &raw w.runs[i]` for some `i`.
     ///   It cannot go stale, because nothing has to remember to maintain it.
     /// - Containment is also the only question that *can* be answered for a magazine slot, where `node` may
     ///   already be zeroed while the pointer survives.
     ///
-    /// When `reserve_run` lands and sets `r.window` (`:328`), this predicate should be revisited. Recorded
-    /// so it is not mistaken for the final form rather than the deliberate interim one.
+    /// The revisit that `reserve_run`'s arrival called for was done, and containment stays. The field is now
+    /// live for granted runs, but it still cannot answer the question this function asks: for an un-granted or
+    /// hand-built page it is `None`, and once set it is never cleared, so a released run goes on naming its
+    /// window. Containment is the same test with neither gap, which is the property the bullet above calls a
+    /// layout fact rather than a convention. Where the field *is* live the two agree, and `evict`'s own page
+    /// loop asserts exactly that over every slot (`arena.rs:2484`-`:2489`).
     ///
     /// # `template<bool Whole>` becomes a runtime argument
     ///
@@ -2464,19 +2475,20 @@ impl ArenaState {
         // Upstream reads `r.listed`, `r.parked`, `r.cls` and `nodes[r.node].rank`, and this port must read
         // them before calling `unlink_run`, because that call clears `listed` and nulls both links
         // (`arena.rs:1821`-`:1823`). C++ has the same exposure and dodges it by hoisting the rank only.
-        // A tripwire for the interim deviation above, not a correctness check for this function. Nothing
-        // currently writes `Run::window`, so every slot satisfies the `is_none()` arm and the loop is free
-        // of false positives today. What it buys is the day `reserve_run` lands: if that function ever
-        // stores a window other than the one whose array holds the run, this fires here instead of leaving
-        // slot containment and `r.window == &w` (`:1225`) quietly disagreeing until teardown.
+        // Tripwire for the interim deviation above, not a correctness check for this function. `reserve_run`
+        // now writes the field (`arena.rs:2992`), so this is live: any run that reaches `evict` carrying a
+        // `window` other than the one whose array holds it fires here, rather than leaving slot containment
+        // and `r.window == &w` (`:1225`) quietly disagreeing until teardown. Runs that never went through
+        // `reserve_run` are still `None`, which the `is_none()` arm accepts - that is the population the
+        // substitution is standing in for.
         debug_assert!(
             (0..FIB_UNITS).all(|q| {
                 let slot = &w.runs[q];
                 slot.window.is_none() || slot.window == Some(NonNull::from(&*w))
             }),
             "evict: a run in `w.runs` carries a `window` that is not `w`. Slot containment is standing in \
-             for `r.window == &w` (arena.hpp:1225) and that substitution is only sound while the field is \
-             otherwise unwritten - see the deviation note above this function"
+             for `r.window == &w` (arena.hpp:1225) and the substitution is only sound while the field names \
+             the owning window - see the deviation note above this function"
         );
         let nodes = &crate::topology::TOPOLOGY.nodes;
         for page in first.min(FIB_UNITS)..end.min(FIB_UNITS) {
@@ -2659,7 +2671,8 @@ impl ArenaState {
         not(test),
         allow(
             dead_code,
-            reason = "first production caller is U3b's reserve_run (`arena.hpp:313`), not landed yet"
+            reason = "first production caller is U3b's reserve_run, below; new_small and alloc_whole, \
+            which are reserve_run's own callers, are U4"
         )
     )]
     pub(crate) fn reclaim_for(&mut self, rank: u8) -> bool {
@@ -2731,6 +2744,285 @@ impl ArenaState {
         }
         // `:292`.
         false
+    }
+
+    /// Carve one grant of `rank` out of some window, `reserve_run` (`:295`-`:339`).
+    ///
+    /// This is the function that puts a run into existence, and therefore the only one that can fill in
+    /// `Run::window` and `r.rank`. Both matter elsewhere: [`Self::evict`] substitutes a containment test for
+    /// `r->window == &w` (`:1225`) precisely because nothing set the field before now, and [`Self::park`]
+    /// files a run under `r.rank` while [`Self::can_reclaim`] tests `quarantined[r.rank]` against the node's
+    /// own rank (`:234`) - an equality `:331` is what guarantees.
+    ///
+    /// # Shape
+    ///
+    /// Three parts, in order:
+    ///
+    /// 1. `:298`-`:314` - is there already a grant at `rank` or above (`possible`)? If not, try to *create*
+    ///    capacity two different ways: the parked-victim arm (`:302`-`:311`) and, only when
+    ///    `hot_enabled`, a whole-window reclaim (`:312`-`:313`).
+    /// 2. `:315`-`:319` - still nothing: map windows until there is. This is the only unbounded loop and the
+    ///    only place a fresh window appears.
+    /// 3. `:320`-`:338` - take a node out of the chosen window's tree and initialise the run that covers it.
+    ///
+    /// # Deviations, and why each is forced
+    ///
+    /// *Returning a handle.* Upstream returns `__fib_run *` into `w.runs[]`. A Rust `&mut Run` cannot outlive
+    /// the `&mut Window` it came from, and windows are reached through `NonNull`, so the port returns
+    /// `Option<NonNull<Run>>` - which is also what every other run-holding field here already uses
+    /// (`parked`, `vacant`, `hot.run`).
+    ///
+    /// *The victim's window.* Upstream writes `release_run(*victim)` (`:308`) and lets the callee read
+    /// `*victim->window` (`:403`). This port's [`Self::release_run`] takes the window as an argument, so the
+    /// walk has to *find* it: each parked list spans every window, so `parked[i]` holds runs from arbitrary
+    /// windows and the containing window must be located before the release. Containment is derived the same
+    /// way [`Self::evict`] derives it (`arena.rs:2405`-`:2411`), from the run array's base address and stride,
+    /// rather than from the field.
+    ///
+    /// *Which parked run is the victim.* `parked[i]` is a plain `__fib_run *` head with no dummy node
+    /// (`:33`, and `park` at `:555`-`:556` pushes the new run in front), so `parked[i]->next` at `:304` is the
+    /// **second** element, not the first. That is the mechanism behind the comment at `:300`: `parked_count[i]
+    /// < 2` guarantees the second element exists, and releasing it leaves the head parked. A version that took
+    /// the head would break the "keep one grant" rule the loop exists to enforce.
+    ///
+    /// *`micron::countr_zero(possible)`* maps to `u32::trailing_zeros`. The index is safe without a guard:
+    /// the loop only reaches `:320` with `possible != 0`, and `sync_ranks` only sets bit `i` for `i <
+    /// RANK_COUNT` (`arena.rs:1064`-`:1071`), so a set bit always names an existing `ranks` entry. Upstream
+    /// leaves the case undefined; here it is unreachable for a constructed arena and the bound is stated
+    /// rather than assumed.
+    ///
+    /// *Out-of-range `rank`.* Upstream indexes `parked[i]` and `nodes[id].rank`-derived sizes with no bound
+    /// check, so a `rank` above `MAX_RANK` is undefined behaviour. `take` already refuses it (`tree.rs:337`
+    /// returns `FIB_NIL`), so the loop at `:315` is the only live risk: `prepare_window` would map windows
+    /// forever for a rank no layout can hold. The guard is a `debug_assert` plus the ladder's own bound
+    /// rather than a new failure mode, because every in-tree caller derives `rank` from a layout's
+    /// `max_rank`.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "first production callers are new_small (:439) and alloc_whole (:579), both U4; \
+            the run-list and cache functions that need a granted run are not landed yet"
+        )
+    )]
+    pub fn reserve_run(&mut self, rank: u8) -> Option<NonNull<Run>> {
+        debug_assert!(
+            usize::from(rank) <= MAX_RANK as usize,
+            "reserve_run: rank {rank} exceeds MAX_RANK {MAX_RANK}, so no layout can satisfy it"
+        );
+
+        // `:298` `unsigned possible = rank_mask & (~0u << rank)`: any window with a free block at `rank` or
+        // larger. `u32::MAX << rank` matches `rank_mask`'s width; the shift cannot overflow because `rank <=
+        // 12 < 32` for every in-tree caller, and the assert above is what makes that a checked fact.
+        let mut possible = self.rank_mask & (u32::MAX << rank);
+
+        // `:299`-`:314`. Nothing available, so make some.
+        if possible == 0 {
+            // `:302`-`:311`: convert parked grants into free ones. Parking a whole grant keeps it *out* of its
+            // window's tree, so releasing one puts blocks back and can lift `rank_mask`. The walk starts at the
+            // requested rank and goes up, because a larger cached grant can satisfy a smaller request once it
+            // is back in the forest.
+            let mut i = usize::from(rank);
+            while i < RANK_COUNT {
+                // `:303`. `< 2`, not `< 1`: the second parked run is the victim and the head is kept.
+                if self.parked_count[i] < 2 {
+                    i += 1;
+                    continue;
+                }
+                // `:304`-`:307`, the splice out of the second element. Borrowed as a copy of the pointer, not
+                // held: `:308` mutates the run's own fields and its window.
+                let Some(mut head) = self.parked[i] else {
+                    // Reachable only from corruption: the count said two, so a head must exist. Refusing to
+                    // release (rather than unwrapping) keeps a bad count from taking the whole grant path
+                    // down with it; the walk simply finds nothing here.
+                    debug_assert!(
+                        false,
+                        "reserve_run: parked_count[{i}] says {} but the list is empty",
+                        self.parked_count[i]
+                    );
+                    i += 1;
+                    continue;
+                };
+                // SAFETY: `head` is a live parked run - `park` only ever stores runs taken from a tracked
+                // window (the push at `arena.rs:1991`-`:1993`) and the phase-4 invariant is that a parked run
+                // outlives the arena entry that names it. The borrow ends at the copy, before anything is
+                // mutated.
+                let second = unsafe { head.as_mut() }.next;
+                let Some(mut victim) = second else {
+                    debug_assert!(
+                        false,
+                        "reserve_run: parked list {i} has a count of {} but one link",
+                        self.parked_count[i]
+                    );
+                    i += 1;
+                    continue;
+                };
+                // `:305` `parked[i]->next = victim->next`.
+                // SAFETY: `head` as above, still live, and `victim` is the run behind it.
+                unsafe { head.as_mut() }.next = unsafe { victim.as_ref() }.next;
+                // `:306`-`:307`. Unparking is a counter debit and the flag; the links were just rewritten.
+                self.parked_count[i] -= 1;
+                // SAFETY: `victim` is the run being released, live until `release_run` returns it to the tree.
+                unsafe { victim.as_mut() }.parked = false;
+
+                // `:308` `release_run(*victim)`. The window has to be found first, since this port's
+                // `release_run` names it rather than reading `victim->window`.
+                // SAFETY: `victim` addresses a `Run` inside some tracked window; the reads below are the
+                // address and rank fields of a live run, and no mutable borrow is held across them.
+                let v_rank = usize::from(unsafe { victim.as_ref() }.rank);
+                let v_addr = victim.as_ptr() as usize;
+                let mut released = false;
+                let mut cw = self.windows;
+                while let Some(mut cp) = cw {
+                    // SAFETY: `cp` walks this arena's own window list.
+                    let cwin = unsafe { cp.as_mut() };
+                    let base = cwin.runs.as_ptr() as usize;
+                    let offset = v_addr.wrapping_sub(base);
+                    if offset < size_of::<Run>() * FIB_UNITS
+                        && offset.is_multiple_of(size_of::<Run>())
+                    {
+                        self.release_run(cwin, offset / size_of::<Run>(), true);
+                        released = true;
+                        break;
+                    }
+                    cw = cwin.next;
+                }
+                // A parked run whose window is gone cannot be released, and `:308` has no answer for that
+                // either (it would dereference a dangling `r.window`). Leaving `possible` unchanged means the
+                // `:315` loop takes over; the debug assertion names the state instead of hiding it.
+                debug_assert!(
+                    released,
+                    "reserve_run: parked rank {v_rank} run was in no tracked window"
+                );
+
+                // `:309`-`:310`: recompute, then leave the loop **unconditionally**. Upstream releases at most
+                // one victim per `reserve_run` call - the `break` is not guarded by `possible` - which is what
+                // the comment at `:300` means by "keep one grant per rank so alternating sizes can reuse
+                // both": converting the whole parked stock at once would empty the cache the next request
+                // needs. If this release did not produce capacity, the `:312` reclaim arm and then the `:315`
+                // window loop take over, in that order.
+                possible = self.rank_mask & (u32::MAX << rank);
+                break;
+            }
+
+            // `:312`-`:313`, `if constexpr (hot_enabled)`. True on this profile, so the arm is compiled in as a
+            // runtime `if` rather than erased. `sizes[rank] > 8` is upstream's cheap test for "a grant this big
+            // is worth a whole window": reclaiming discards every run in the target sheet, so it is spent only
+            // on ranks that hold more than a few pages. The short-circuit is load-bearing, not cosmetic: a
+            // small rank must not trigger a window teardown.
+            //
+            // `SIZES[usize::from(rank)]` would be the direct translation, but `rank` is a raw `u8` here and the
+            // table is `MAX_RANK + 1` entries, so an out-of-range rank is skipped rather than indexing past it.
+            if possible == 0
+                && HOT_ENABLED
+                && usize::from(rank) < crate::topology::TOPOLOGY.sizes.len()
+                && crate::topology::TOPOLOGY.sizes[usize::from(rank)] > 8
+                && self.reclaim_for(rank)
+            {
+                possible = self.rank_mask & (u32::MAX << rank);
+            }
+        }
+
+        // `:315`-`:319`. Still nothing: `prepare_window` maps a sheet big enough for `rank` (the ladder at
+        // `:1261` walks `next_layout` up until `max_rank >= minimum_rank`). A `false` return means the
+        // reservation is exhausted, which is the only failure this function reports.
+        while possible == 0 {
+            if !self.prepare_window(FIB_UNITS, rank) {
+                return None;
+            }
+            possible = self.rank_mask & (u32::MAX << rank);
+        }
+
+        // `:320` `auto &w = *ranks[countr_zero(possible)]`: the *smallest* adequate rank, not the requested
+        // one. Taking from a larger window's tree splits blocks down and leaves the siblings in the forest,
+        // so the choice is a fragmentation decision and not interchangeable with `ranks[rank]`.
+        let chosen = possible.trailing_zeros() as usize;
+        let Some(mut w_ptr) = self.ranks[chosen] else {
+            debug_assert!(
+                false,
+                "reserve_run: rank bit {chosen} is set but ranks[{chosen}] is null"
+            );
+            return None;
+        };
+
+        // `:321`-`:323`. `before` is read *before* the take, and the pair is what `sync_ranks` diffs. A
+        // borrow-split rather than a copy, and it is legal for the same reason `reclaim_for`'s is: windows are
+        // separately mapped from `ArenaState`, so `&mut Window` cannot alias `&mut self`.
+        // SAFETY: `w_ptr` names a window on `ranks[chosen]`, which `sync_ranks` only populates for tracked
+        // windows (`arena.rs:1083`), so it is live and in this arena's list.
+        let w = unsafe { w_ptr.as_mut() };
+        let before = w.tree.mask();
+        // `:322` `w.tree.take(rank)` returns the node id, or `FIB_NIL` if the tree cannot satisfy the rank.
+        // Upstream ignores the nil case here, because `rank_mask` was just shown to have a bit at or above
+        // `rank` - which is exactly the invariant `sync_ranks` maintains between a window's `tree.mask()` and
+        // its presence on a rank list. Taking the `Option` seriously and bailing is safer than trusting it,
+        // and costs one branch on a path that is about to split nodes anyway.
+        let id = w.tree.take(Some(&mut self.inventory), rank);
+        if id == crate::config::FIB_NIL {
+            debug_assert!(
+                false,
+                "reserve_run: ranks[{chosen}] advertises rank {rank} but its tree took nil"
+            );
+            return None;
+        }
+        let after = w.tree.mask();
+        self.sync_ranks(w, u32::from(before), u32::from(after));
+
+        // `:324`-`:325`. Both read the *node*, not the requested rank: `take` may have descended from a larger
+        // block, so the granted extent is whatever the landed node covers. `at` is the page within the window.
+        let nodes = &crate::topology::TOPOLOGY.nodes[..];
+        let node = nodes[usize::from(id)];
+        let units = usize::from(crate::topology::TOPOLOGY.sizes[usize::from(node.rank)]);
+        let at = usize::from(node.start);
+        // `at` indexes `w.runs` directly, as `:326` does. A window whose tree advertised a node past its own
+        // extent would panic here rather than write outside the array, which is the loud failure: `init`
+        // (`tree.rs:298`) builds the forest from the layout's page count, so for any window this arena mapped
+        // the index is in range by construction.
+
+        // `:326`-`:332`. Zero the slot, then fill the seven fields a grant needs. `r = {}` in C++ erases the
+        // list links, the cached flags and `used`/`retired` along with everything else; `Run::new()` is the
+        // same value-initialisation (`runs.rs:346`), so the assignment is not merely convenient, it is what
+        // prevents a recycled page from carrying a previous run's `parked`/`listed` flags into a new grant.
+        let addr = w.region.base.wrapping_add(at * FIB_UNIT);
+        let w_id = NonNull::from(&mut *w);
+        // The reset and the field writes are one statement in the C++ (`:327`-`:332`); kept adjacent here so
+        // no reader has to check whether an intervening branch could observe a half-initialised run.
+        let r = &mut w.runs[at];
+        *r = Run::new();
+        r.window = Some(w_id);
+        r.trim = w.trim;
+        r.node = id;
+        r.rank = rank;
+        r.address = addr;
+
+        // `:333`-`:335`: the window's own counters and the arena's page credit. `pages_in_use` moves by the
+        // granted extent, not by 1, because a grant covers `units` pages - the same `units` that
+        // [`Self::release_run`] debits at `arena.rs:2263`, which is what makes the two counters net to zero
+        // over a grant/release pair. Saturating for the same reason that function saturates: a wrapped
+        // counter can make an empty window look loaded, or the reverse.
+        debug_assert!(
+            units <= usize::from(u16::MAX),
+            "reserve_run: {units} units does not fit the u16 page counter"
+        );
+        w.runs_in_use = w.runs_in_use.saturating_add(1);
+        w.pages_in_use = w.pages_in_use.saturating_add(units as u16);
+        let free = self.free_pages.load(Ordering::Relaxed);
+        Self::account(&self.free_pages, free - units);
+
+        // `:336`-`:337`, `if constexpr ( !__default_persistent_mode ) if ( provisioned )`. `PERSISTENT_MODE`
+        // is false on this profile (`config.rs:260`), so the outer test reduces to `provisioned`, which is a
+        // runtime flag set by `boot` (`arena.rs:863`). The order is upstream's and it matters: `advance_window`
+        // reads `w.pages_in_use`, and `:334` has just raised it, so a call before the increment would project
+        // a window as less committed than it is and provision more sheets than needed.
+        if !PERSISTENT_MODE && self.provisioned {
+            self.advance_window(w, rank, units);
+        }
+
+        // `:338`. The handle is taken last, after `advance_window`, because that call can link new windows
+        // and re-rank this one; the address itself is stable either way (`runs` is an inline array of a
+        // separately mapped window), but returning it after the final mutation of the window is the order
+        // that leaves no borrow live across a call that takes `&mut self`.
+        Some(NonNull::from(&mut w.runs[at]))
     }
 
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
