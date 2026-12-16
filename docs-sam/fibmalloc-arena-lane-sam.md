@@ -348,13 +348,14 @@ first pass needs:
 
 ## 10. U2 landed: what measurement corrected
 
-U2 is in `fibmalloc-core/src/arena.rs` (`65ddae0`) with its tests in `arena_test.rs` (`9370a12`),
-both on `9b2cf5f`. All seven bodies are ported: `drop_spare`, `account`, `sync_ranks`,
-`prepare_window`, `advance_window`, `untrack_window`, `discard_window`. Lib suite 136 passed,
-0 failed, 0 ignored.
+U2 is in `fibmalloc-core/src/arena.rs` (`65ddae0`, narrowed further at `bd6f89c`) with its tests in
+`arena_test.rs` (`9370a12`), all on `9b2cf5f`. All seven bodies are ported: `drop_spare`, `account`,
+`sync_ranks`, `prepare_window`, `advance_window`, `untrack_window`, `discard_window`. Lib suite 136
+passed, 0 failed, 0 ignored.
 
-Four claims that were in circulation during this unit were wrong and are recorded here because each
-one survived until something measured it rather than reasoning about it.
+Five claims that were in circulation during this unit turned out wrong or time-dependent, and each is
+recorded here because it survived until something measured it rather than until something reasoned
+about it.
 
 **The layout ladder is four entries, not thirteen.** `topology::LAYOUTS` is `[FibLayout; 4]` and
 §8 already said so; the error was in `arena.rs`'s own prose about `advance_window`. Measured on this
@@ -383,12 +384,21 @@ stays on layout 0 (15 pages) with `pages_in_use` 0.
 with a reason naming a caller that did not exist yet. Under `cargo clippy -p fibmalloc-core --lib`
 they are silent whether or not a caller exists, because the test target is what supplies the call.
 `--all-targets` is what surfaces the truth, and deleting each attribute and re-running confirmed all
-three now have real production callers (`prepare_window`, `untrack_window`, `discard_window`). The
-same check proved the opposite for `advance_window`: it has no caller outside `arena_test.rs`, so
-`cfg_attr(not(test), ...)` *fails* with `method advance_window is never used` attributed to
-`fibmalloc-core (lib test)` and its suppression has to stay unconditional until U3's `reserve_run`
-lands. §5's promise that U2 tests assert the window subset is kept: `Self::account` is now called at
-four places corresponding to upstream `:335`, `:199`, `:201` and `:395`.
+three now have real production callers (`prepare_window`, `untrack_window`, `discard_window`).
+
+`advance_window` is the mirror image, and it shows that both halves of that sentence are only true
+*at a moment*. Before its tests existed it had no caller on either target, so `cfg_attr(not(test),
+...)` failed with `method advance_window is never used` attributed to `fibmalloc-core (lib test)` and
+the allow had to be unconditional. Once `9370a12` landed six calls under the `#[cfg(test)]` module,
+`bd6f89c` narrowed it back to `cfg_attr(not(test), ...)`, which is the form worth keeping: an
+unconditional allow stays silent even after the last caller is deleted. Re-measured both ways at the
+narrowing - `--all-targets` clean, plain `cargo build` clean (the non-test target still needs the
+allow), 136 tests passing. What does *not* change is that `advance_window` still has no production
+caller; `reserve_run` (`:337`) is U3, so the reason text says "no production caller yet" rather than
+naming a future one.
+
+§5's promise that U2 tests assert the window subset is kept: `Self::account` is now called at four
+places corresponding to upstream `:335`, `:199`, `:201` and `:395`.
 
 **A public item may not link to a private one, and rustdoc warns even for an explicit link
 definition.** `discard_window` is `pub` and referenced `untrack_window`, which is `pub(crate)`. The
