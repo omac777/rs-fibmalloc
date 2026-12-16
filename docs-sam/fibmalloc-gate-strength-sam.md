@@ -355,9 +355,10 @@ at `gate.rs:460`, so they are production code. The two borrower entry points dif
 that one injects the barrier outcome, which is why the same `Exclusive::new` fence appears
 twice.
 
-The owner side, `Gate::acquire` section, `a0` = `&self`, byte 1 = `active`, byte 2 =
-`requested` (`gate.rs:133` and `:135`, field 0 being the `borrowers` spin lock at `:119`).
-Loads, stores, and fences only:
+The owner side, `Gate::acquire` section, `a0` = `&self`, and the three fields by byte offset:
+`borrowers` (`gate.rs:119`) at byte 0, `active` (`gate.rs:133`) at byte 1, `requested`
+(`gate.rs:135`) at byte 2 - the four 1-byte fields are asserted at `gate.rs:470`. Loads,
+stores, and fences only:
 
 ```
  0: lb    a1, 0x1(a0)                <- active.load(Relaxed)   gate.rs:339, emits no fence
@@ -1015,6 +1016,28 @@ than by line range, and all four files are pinned in `scripts/pins-sam.txt` so a
 in-place edit that renumbers them fails the gate. `gate-strength-sam.rs` is pinned at 699
 because this document cites four coordinates into it (`:96`, `:263-315`, `:506-526`,
 `:666-674`).
+
+What the citation gate does and does not prove, because it bounds every reference above.
+`scripts/check-citations-sam.sh` as of `dde58f4` grades four verdicts: `OUT_OF_RANGE` (fatal),
+`UNVENDORED` and `ABSENT` (informational), plus the new `QUOTE_MISMATCH`. Run against this
+document it reports `out_of_range=0` and `quote_mismatch=0`. Every `ABSENT` it prints is a
+rust-src file (`core/src/sync/atomic.rs`, `std/src/sync/mpmc/*.rs`) that lives in the
+toolchain tree, so it cannot resolve against the upstream checkout the script searches;
+those were checked with `wc -l`/`sha256sum` against both trees instead, as above. The
+exact citation tally is deliberately not quoted here: adding a reference to that sentence
+changes the number it reports, which makes a self-counting paragraph unfalsifiable.
+
+`QUOTE_MISMATCH` is the one check `out_of_range` cannot do, because a line number being
+valid says only that a file is long enough, never that the line says what the prose claims.
+It inspects a backticked bare identifier sitting beside a *single-line* citation and fails
+if that identifier appears neither on the cited line nor within 12 lines of it. It is
+deliberately narrow: range citations like `:263-315`, prose paraphrases, and expressions
+are not inspected at all. So a green run here means "no fabricated identifier at a wrong
+coordinate", not "the prose describes the code". One hit did fire here, on the old phrasing
+"field 0 being the `borrowers` spin lock at `:119`" three citations deep in one sentence:
+all three coordinates were correct, but the extractor paired `borrowers` with the preceding
+`gate.rs:133`, 14 lines away. The fix was to put each identifier next to its own citation
+rather than move any number, which is also why the tool ships as informational by default.
 
 Rust source citations below come from
 `~/.rustup/toolchains/nightly-2026-08-02-riscv64gc-unknown-linux-gnu/`, one of *two*
