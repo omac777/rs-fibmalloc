@@ -77,27 +77,53 @@ than the gate needs: it fences *every other thread in the process*, whereas a tw
 StoreLoad ordering between the two participants. Paying an IPI broadcast for a guarantee the Dekker pair does not
 use is the whole cost difference.
 
-## 4. Recommendation
+## 4. Recommendation, with a patch that is already validated
 
-Take upstream's fallback arm unconditionally: drop the `private_expedited()` call from `Exclusive::new`, keep both
-`fence(SeqCst)` sites. That is 1 line, it makes the gate cheaper on both roles, and its correctness rests on the
-one-line argument "both sides executed `fence rw,rw`, so the pair is a closed Dekker", instead of on an inference
-about another thread's interrupt-return path.
+Take upstream's fallback arm unconditionally: production should not call `membarrier(PRIVATE_EXPEDITED)`, keeping
+both `fence(SeqCst)` sites. Correctness then rests on the one-line argument "both sides executed `fence rw,rw`, so
+the pair is a closed Dekker", instead of on an inference about another thread's interrupt-return path.
 
-Two consequences to decide on, since they touch the API rather than the ordering:
+The minimal change is not to delete the syscall, it is to stop *production* from taking that arm while leaving the
+test seam intact. `probes-sam/variantA-skip-prod-membarrier.patch` is a one-line diff to `Exclusive::new`:
 
-- `Gate::is_expedited()` and the `expedited_state` field become observably unused for ordering. Keeping them is
-  fine for upstream field parity, but the doc comment must then say the port does not take that arm, or a reader
-  will assume the fast path is live.
-- `exclusive_with_barrier_result` exists to reach the `membarrier` failure path. If the syscall goes, that seam
-  and `failed_exclusive_still_clears_requested` / `failed_exclusive_leaves_the_gate_usable` are testing a branch
-  that production no longer enters. Either keep the arm and gate it behind a future arena tuning knob, or retire
-  the seam. I would not delete the tests until the coordinator decides, because they are the only coverage of
-  upstream's fall-through behaviour.
+```diff
+-        if gate.resolve_expedited() {
++        if injected_barrier.is_some() && gate.resolve_expedited() {
+```
 
-If the coordinator prefers to keep the expedited arm for upstream fidelity, the finding still stands and should
-be recorded: on this hardware that arm is not a fast path. It is 10.9x slower than plain fencing, and upstream's
-comment at `fib_gate.hpp:13-15` describes an x86-shaped trade that does not transfer to RVWMA.
+With `injected_barrier == None` (every real caller, via `try_acquire_exclusive`) the `membarrier` arm is skipped
+and the code falls straight to the unconditional `fence(SeqCst)`. With `Some(true/false)` (the
+`exclusive_with_barrier_result` seam) the arm still runs, so the injected-failure path stays exercisable. The
+`private_expedited()` call site survives, so no function becomes dead code.
+
+I applied exactly this to an isolated copy of the committed source and re-ran the whole gate, on this board:
+
+| check | result |
+|---|---|
+| `cargo test --workspace --all-targets -- --test-threads=1` | 98 unit + 11 integration, **all pass**, none changed |
+| `cargo clippy --workspace --all-targets -- -D warnings` (forced recompile) | **clean**, exit 0, no dead-code warning |
+| overlap detection, 2M rounds (`gate-detect-sam.rs`) | **0** |
+| cost (`gate-cost-sam.rs`) | owner 29.9 ns, exclusive idle **48.4 ns** (was 527.6), exclusive+owner **295 ns** (was 4981), owner still got ~83k ops in the window |
+
+So the earlier draft of this section was wrong to worry that removing the syscall would strand the seam tests: this
+form keeps every test valid and recovers the full 10.9x idle / 16.4x contended win at the same time. It is a
+strictly better change than deleting the arm.
+
+Two things this patch does *not* do, deliberately left to the coordinator because they are API/editorial rather than
+correctness:
+
+- It leaves `Gate::is_expedited()` and the `expedited_state` field in place for upstream field parity, but after
+  this change nothing uses that value to pick an ordering strategy. If it is kept, the doc comment on
+  `expedited_state` should say the port resolves it but does not take the expedited arm, or a reader will assume a
+  live fast path. That is a comment edit to `gate.rs`, which is the coordinator's file, so I did not make it here.
+- It does not touch `register_expedited()` (the one-time registration syscall), which still runs on first
+  `is_expedited()`. Harmless and unchanged; a later pass could drop it too if the field is retired.
+
+Apply it with `git apply probes-sam/variantA-skip-prod-membarrier.patch` (verified to apply cleanly against
+`5440c95`), then update the two doc comments above and rerun the suite. If the coordinator would rather keep the
+expedited arm for upstream fidelity, the finding still stands: on this hardware that arm is not a fast path, it is
+10.9x slower than plain fencing, and upstream's comment at `fib_gate.hpp:13-15` describes an x86-shaped trade that
+does not transfer to RVWMA.
 
 ## 5. Test strength, and the trap I hit
 
@@ -122,8 +148,9 @@ overclaiming as a result:
   separate harness with direct joins and no progress budget. If the hammer test is strengthened in place,
   `PROGRESS_LIMIT` has to scale with `ROUNDS`.
 
-No change to `gate.rs` is proposed or committed by this file; the code stays as the canonical lane document
-describes it. This file reports measurement and a recommendation only.
+`gate.rs` itself is untouched by this commit: section 4 ships a validated patch rather than applying it, because
+`gate.rs` and `gate_test.rs` are the coordinator's committed files at `5440c95` and the API consequences
+(`is_expedited`, the seam) are theirs to decide.
 
 ## 6. Standalone reproduction (no crate, no cargo)
 
@@ -162,6 +189,7 @@ a 0.7 ns volatile-store floor, measured at 1 and 8 worker threads so the IPI cos
 | `probes-sam/gate-detect-sam.rs` | overlap detector for the section 3 matrix (drop into `fibmalloc-core/examples/`) |
 | `probes-sam/gate-codegen-sam.rs` | riscv64 codegen check: which orderings emit which fence |
 | `probes-sam/gate-size-sam.rs` | `bool` -> `AtomicBool` layout equivalence |
+| `probes-sam/variantA-skip-prod-membarrier.patch` | the section 4 change, one line, validated in section 4 |
 
 ## 8. Gate shape note
 
