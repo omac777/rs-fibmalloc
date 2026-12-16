@@ -1095,3 +1095,64 @@ Two adjacent self-corrections from the same landing, both the same failure with 
   (`accounting-on-tracked`) survives for a reason that is a property of the code, not of the tests:
   `tracked != !frozen` is excluded by `debug_assert!` in debug, so release is the only profile in
   which the two candidate keys can be told apart.
+
+### 30a. The addendum that matters more than the lesson: `cited_drift=0` never covered the citations I got wrong
+
+While writing lesson 30 I audited the U3b block against `src/arena.hpp` and found **eleven** wrong
+citations in code I had already landed at `df800b3` - nine into upstream, and two of our own line numbers
+written in upstream's bare form without a filename - in a commit whose gate run printed
+`cited_drift=0 cited_drift_compared=177`. The gate was not broken. It was never looking.
+
+`check-cited-drift-sam.sh` resolves a citation by asking what the *baseline revision* said on that line,
+which is the right design for the failure it was built for: a landed `region.rs:410` that quietly stopped
+naming `pub fn back` after a 7-line insert. That requires a citation the tool can attach to a file. Its
+header states the limit outright:
+
+> only the FIRST citation on a line is read, and the regex requires a filename, so the bare `(:NNN)`
+> form this corpus uses heavily is not covered.
+
+`arena.rs` is written almost entirely in that bare form, because the prose is about one upstream header
+and repeating `arena.hpp` on every clause would be noise. So the whole U3b comment corpus sits in the
+one shape the drift stage cannot parse. `check-citations-sam.sh` has the same requirement from the other
+direction: it range-checks `file.ext:NNN` against resolved candidates, and its content screen is
+self-described as "deliberately narrow", to be read as "no fabricated identifier at a wrong coordinate",
+never as "the prose describes the code".
+
+Two consequences, and I think the second is the one that changes behaviour:
+
+1. **Green drift means "no landed citation moved", not "my citations are right."** A newly written bad
+   citation has no history to drift from. The stage is a regression detector and I had been reading it as
+   a correctness check, which is the same category error as reading `removed=0` as a successful release.
+2. **A citation I wrote in the same sitting as the code needs an independent read.** The drift gate's
+   blind spot is exactly the window where I am least careful, because writing the prose and the numbers
+   together feels like documentation when it is really transcription from memory. Sorted after the fact,
+   against the diff rather than from recall: six were numbers quoted from an earlier reading of the file
+   (`:1246`, `:1281`, `:318`-`:323`, `:540`/`:555`, `:410`, `runs.rs:399`-`:414`), three were a real line
+   number carrying a false claim about what it contains (`:712` named as `take_slot`, `:870` named as a
+   caller, `:417` named as the source of a comment that lives at `:1234`), and two were our own line numbers
+   written in upstream's bare form with no filename (`:1455`, `:1952`-`:1954`). Saying "nine and two" first
+   was the same failure one level up: a count I had not tallied.
+   The fix is not to trust the memory version, it is to print the target line and read it, which is what
+   the audit did in one pass:
+
+```
+python3 -c "for each bare :NNN in the block: print(N, up[N-1].strip())"
+```
+
+That is eleven lines of output against a 280-line block, and it is the only check that can see the class
+of error, because it asks a different question than the gate asks. The gate asks "did this move?" The
+audit asks "does this line say what my sentence says it says?"
+
+The corrections are `430b24e`. Worth naming the two most instructive: `:712` was called `take_slot` in
+one paragraph and `quarantine_run` in another, sixty lines apart in the same doc comment, and both
+appeared beside correct-looking supporting text. And `:870` was listed as a caller of `release_run` when
+it is `while ( windows ) discard_window(*windows)` inside `~__arena`, which reaches `release_run` only
+indirectly. Neither is an off-by-one. Both are a line number paired with the wrong fact, which is worse
+than a missing citation because it invites a reader to check it and agree.
+
+Not yet done, and deliberately not done in this turn: extending the drift checker to bare citations would
+need the filename to be inferred from surrounding prose, and the script's own notes say that attempt
+should give each line its filename context rather than guess. A cheaper honest option is a separate
+audit stage that range-checks bare `:NNN` against the single header the file cites most, and prints the
+target text for review instead of trying to judge it. That is a gate change, so it belongs to the
+coordinator's lane and not to a side effect of landing U3b.
