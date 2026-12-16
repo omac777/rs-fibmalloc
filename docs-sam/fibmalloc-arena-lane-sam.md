@@ -45,10 +45,17 @@ it is false, and the evidence is three call sites:
 | `reclaim_for` | `arena.hpp:287` | `evict(*w)` | U10 |
 | `reclaim_subtree`, `reclaim_for`, `reserve_run` | `:266`, `:289`, `:308` | `release_run` | U4 |
 
-`release_run` (`:401-431`) is a second-order problem because it pulls in U1's own pure helpers
-(`unlink_run` `:417`, `hint_index`, `remember_hint`, both fine) but also
-`account(tier_bytes[r.tier], …)` at `:428`, which forces `tier_bytes: [AtomicUsize; 5]` to exist
-already. That part U1 satisfies.
+`release_run` (`arena.hpp:401`-`arena.hpp:431`) is a second-order problem because it pulls in three
+helpers, but they are not all U1's. `hint_index` (`arena.hpp:64`) and `remember_hint`
+(`arena.hpp:72`) are U1 and already shipped in `arena.rs`. `unlink_run` is not: it is one of U3a's own
+four operations (item 3 below), called at `arena.hpp:418`, so that edge is intra-U3 and is satisfied
+by the U3a-before-U3b order rather than by U1. `release_run` also reaches
+`account(tier_bytes[r.tier], …)` at `arena.hpp:428`, which forces `tier_bytes: [AtomicUsize; 5]` to
+exist already. That part U1 does satisfy.
+
+*Corrected after merge. The first version of this paragraph cited the `unlink_run` call as `:417` and
+filed it among U1's helpers. `arena.hpp:417` is `if ( r.cls && vacant[r.cls] == &r ) vacant[r.cls] =
+nullptr;`; the call is the next line. Measured, not inferred.*
 
 The real obstruction is `evict`. It is a template (`template <bool Whole>` — `:1221` is the body, the
 declaration with `Whole` sits just above it) and its body reaches **two fields U1 has but U3 has no
@@ -95,9 +102,43 @@ The U3 ranges (`:207-339`, `:536-559`) call exactly these arena members, counted
 
 `release_run` ×3, `can_reclaim` ×3, `reclaim_subtree` ×2, `reclaim_for` ×2, `evict` ×1,
 `unlink_run` ×1, `take_parked` ×1, `spill_hot` ×1, plus U2's `sync_ranks`, `prepare_window`,
-`advance_window`, `account`, and U1's `list_run`, `park`, `hint_index`, and `runs.rs`'s `has`, `set`,
-`take`. Nothing else. `usize(`, `take(` and `countr_zero(` are casts / `FibTree::take` / bit
-intrinsics, not arena members.
+`advance_window`, `account`, and `runs.rs`'s `has`, `set`, `take`. `usize(`, `take(` and
+`countr_zero(` are casts / `FibTree::take` / bit intrinsics, not arena members.
+
+**Two limits of that scan, both of which I read as facts the first time.**
+
+1. *The counts mix definitions with calls.* The ranges are where these operations live, so a name can
+   appear only because it is being defined there, which says nothing about what U3 consumes. Sorting
+   the same output by role, each line checked against `arena.hpp`:
+
+   | member | in-range hits | definitions | calls |
+   |---|---|---|---|
+   | `unlink_run` | 1 | `arena.hpp:207` | none |
+   | `list_run` | 1 | `arena.hpp:220` | none |
+   | `park` | 1 | `arena.hpp:552` | none |
+   | `take_parked` | 1 | `arena.hpp:536` | none |
+   | `reserve_run` | 1 | `arena.hpp:296` | none |
+   | `reclaim_subtree` | 2 | `arena.hpp:247` | `arena.hpp:284` |
+   | `reclaim_for` | 2 | `arena.hpp:276` | `arena.hpp:313` |
+   | `can_reclaim` | 3 | `arena.hpp:229` | `arena.hpp:263`, `arena.hpp:282` |
+   | `release_run` | 3 | none | `arena.hpp:266`, `arena.hpp:289`, `arena.hpp:308` |
+   | `spill_hot` | 1 | none | `arena.hpp:545` |
+
+   So `unlink_run`, `list_run`, `park` and `take_parked` are *outputs* of these ranges, not
+   dependencies of them. An earlier draft of this section filed `list_run` and `park` under U1, which
+   contradicts item 3 of §2, where they are listed as two of U3a's four operations, and
+   contradicts the tree: neither has a definition in `arena.rs` before U3a. That draft also listed
+   `hint_index` as a U3 callee, but `hint_index` appears **zero** times in the U3 ranges. It came from
+   the `release_run` discussion, not from the scan.
+
+2. *The regex is blind to template calls with explicit arguments.* `evict` is reported ×1 but is
+   called twice in range. `evict(*w)` at `arena.hpp:287` matches; `evict<false>(w, node.start, end)`
+   at `arena.hpp:264` does not, because `[a-z_][a-z_0-9]*\(` cannot cross the `<false>`. The §2 table
+   already lists both sites from reading the source, so the ranges have two `evict` callers, not one.
+   The count is not merely off by one: the tool silently drops a whole call syntax, so the words
+   "nothing else" at the end of a `grep -oE` sweep are only as trustworthy as that expression. For
+   `evict` the conclusion survived because the table was written from the source rather than the
+   scan, which was luck.
 
 ## 3. U1 field decisions not settled by the plan
 
