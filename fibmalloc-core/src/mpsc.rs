@@ -107,7 +107,10 @@
 // Per-module, not crate-wide, matching `region.rs:45` and `va.rs:27`: a module with no business being
 // unsafe still fails the gate. The allow suppresses the lint only; every block below still carries its own
 // `SAFETY:` comment, which is the requirement the review actually checks.
-#![allow(unsafe_code, reason = "the consumer cursor is a plain field, as upstream, and needs UnsafeCell")]
+#![allow(
+    unsafe_code,
+    reason = "the consumer cursor is a plain field, as upstream, and needs UnsafeCell"
+)]
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -190,10 +193,7 @@ impl<const N: usize> MpscFreeQueue<N> {
         Self {
             cells: core::array::from_fn(|i| Cell {
                 seq: AtomicUsize::new(i),
-                payload: UnsafeCell::new(Payload {
-                    ptr: core::ptr::null_mut(),
-                    size: 0,
-                }),
+                payload: UnsafeCell::new(Payload { ptr: core::ptr::null_mut(), size: 0 }),
             }),
             tail: Tail(AtomicU64::new(0)),
             head: Head(UnsafeCell::new(0)),
@@ -522,11 +522,7 @@ mod tests {
             N * 64,
             "tail must start on the line after the last cell"
         );
-        assert_eq!(
-            head as usize - tail as usize,
-            64,
-            "tail and head must be a line apart"
-        );
+        assert_eq!(head as usize - tail as usize, 64, "tail and head must be a line apart");
         assert_eq!(tail as usize % 64, 0, "tail must be line-aligned");
         assert_eq!(head as usize % 64, 0, "head must be line-aligned");
         assert_eq!(
@@ -548,17 +544,13 @@ mod tests {
         assert_eq!(size_of::<MpscFreeQueue<64>>(), 64 * 66);
     }
 
-    /// The constructor's tag initialisation is the one place a off-by-one silently breaks everything, so it
+    /// The constructor's tag initialisation is the one place an off-by-one silently breaks everything, so it
     /// is checked slot by slot rather than inferred from `push` behaviour.
     #[test]
     fn ctor_tags_are_the_slot_index() {
         let q = MpscFreeQueue::<8>::new();
-        for i in 0..8 {
-            assert_eq!(
-                q.cells[i].seq.load(Ordering::Relaxed),
-                i,
-                "mpsc_free.hpp:67 stores i, not i + 1"
-            );
+        for (i, cell) in q.cells.iter().enumerate() {
+            assert_eq!(cell.seq.load(Ordering::Relaxed), i, "mpsc_free.hpp:67 stores i, not i + 1");
         }
     }
 

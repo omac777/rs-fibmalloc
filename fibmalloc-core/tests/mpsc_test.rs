@@ -242,16 +242,10 @@ fn many_producers_one_consumer_no_loss_no_duplicates() {
         // Per-producer monotonicity catches an out-of-order delivery that a set comparison would accept.
         for p in 0..PRODUCERS {
             let lo = p * PER_PRODUCER;
-            let sub: std::vec::Vec<usize> = collected
-                .iter()
-                .copied()
-                .filter(|v| (lo..lo + PER_PRODUCER).contains(v))
-                .collect();
+            let sub: std::vec::Vec<usize> =
+                collected.iter().copied().filter(|v| (lo..lo + PER_PRODUCER).contains(v)).collect();
             assert_eq!(sub.len(), PER_PRODUCER);
-            assert!(
-                sub.windows(2).all(|w| w[0] < w[1]),
-                "producer {p} delivered out of order"
-            );
+            assert!(sub.windows(2).all(|w| w[0] < w[1]), "producer {p} delivered out of order");
         }
 
         // 6 producers against 64 slots over 2400 pushes must hit the full path; if it never did, this run
