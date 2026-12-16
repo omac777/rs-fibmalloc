@@ -1123,7 +1123,7 @@ citations in this file are two (`mman-common.h:76`, `asm-generic/errno-base.h:16
 syntax is why `check-bare-citations-sam.sh` dispatches on extension rather than treating every dotted name as
 a file.
 
-The landed `release_run` function body (`arena.rs:2118`-`:2264`) is 37 bare to 14 numbered. A figure I had
+The landed `release_run` function body (`arena.rs:2134`-`:2280`) is 37 bare to 14 numbered. A figure I had
 quoted here before, *83 bare to 26 qualified*, is real but was attached to the wrong range: it counts the
 citations among **the 280 lines added by landing commit `df800b3`** (one hunk, `arena.rs` only - an earlier
 draft of this sentence claimed it also spanned `arena_test.rs`, which is what you get for describing a diff
