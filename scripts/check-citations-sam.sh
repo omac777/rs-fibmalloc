@@ -38,24 +38,36 @@ tests=$root/fibmalloc-core/tests
 # A bare `file.ext:NNN` may be an upstream header, an upstream test or bench, a vendored micron
 # relative path, a repo-root config file, or one of our own modules. Try each in turn so the tool
 # does not cry wolf about things that genuinely exist.
-resolve_target() {
+resolve_candidates() {
   local file=$1 base found
-  for base in "$up/src" "$up/tests" "$up/benches" "$up/scripts" "$up/external"; do
+  # A citation that already carries a path (`fibmalloc-core/Cargo.toml:17`) must resolve against the
+  # repo root or the upstream root only. Falling through to the basename search would happily match a
+  # same-named file elsewhere and range-check the wrong file, which is precisely how this script once
+  # reported a false OUT_OF_RANGE for `Cargo.toml` (workspace root, 22 lines) against a citation that
+  # meant `fibmalloc-core/Cargo.toml` (26 lines).
+  case "$file" in
+    */*)
+      [ -f "$root/$file" ] && printf '%s\n' "$root/$file"
+      [ -f "$up/$file" ] && printf '%s\n' "$up/$file"
+      [ -f "$file" ] && printf '%s\n' "$file"
+      return 0;;
+  esac
+  for base in "$up" "$up/src" "$up/tests" "$up/benches" "$up/scripts" "$up/external"; do
     [ -d "$base" ] || continue
-    if [ -f "$base/$file" ]; then printf '%s' "$base/$file"; return 0; fi
-    found=$(find "$base" -name "$file" -type f -print -quit 2>/dev/null)
-    [ -n "$found" ] && { printf '%s' "$found"; return 0; }
+    [ -f "$base/$file" ] && printf '%s\n' "$base/$file"
+    # Only the subdirectories get a recursive search; scanning "$up" itself recursively would pull in
+    # build output and duplicate every hit the specific bases already report.
+    [ "$base" = "$up" ] || find "$base" -name "$file" -type f -print 2>/dev/null
   done
   for base in "$src" "$tests" "$root/probes-sam" "$root/scripts" "$root"; do
-    [ -f "$base/$file" ] && { printf '%s' "$base/$file"; return 0; }
-    found=$(find "$base" -maxdepth 2 -name "$file" -type f -print -quit 2>/dev/null)
-    [ -n "$found" ] && { printf '%s' "$found"; return 0; }
+    [ -f "$base/$file" ] && printf '%s\n' "$base/$file"
+    find "$base" -maxdepth 2 -name "$file" -type f -print 2>/dev/null
   done
-  return 1
+  return 0
 }
 
 # backticked or bare; the errors this exists to catch have appeared in both forms
-cite_re='[A-Za-z0-9_.-]+\.(hpp|h|cpp|cc|cxx|rs|py|toml|txt|sh)(:[0-9]+((\+|-|,|–)[0-9]+)*)?'
+cite_re='[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*\.(hpp|h|cpp|cc|cxx|rs|py|toml|txt|sh|md)(:[0-9]+((\+|-|,|–)[0-9]+)*)?'
 
 docs=("$@")
 if [ ${#docs[@]} -eq 0 ]; then
@@ -80,7 +92,18 @@ for doc in "${docs[@]}"; do
       spec=${cite#"$file:"}
       [ "$spec" = "$cite" ] && spec=   # filename only, no line number: nothing to range-check
       scanned=$((scanned + 1))
-      target=$(resolve_target "$file")
+      # `README.md` and `build.rs` exist on both sides of this project, and a doc that says
+      # "README.md:229" may mean upstream's (404 lines) or ours (136). Picking one root by search
+      # order made the script report five false OUT_OF_RANGEs against perfectly good citations. So a
+      # bare name is checked against EVERY file it could mean, and only counts as a violation when it
+      # is out of range in all of them - which is the claim that actually matters, since a fabricated
+      # line number fails no matter which file the author meant.
+      resolve_candidates "$file" | sort -u > "$tmp/cands"
+      if [ ! -s "$tmp/cands" ]; then
+        target=
+      else
+        target=$(head -1 "$tmp/cands")
+      fi
       if [ -z "${target:-}" ]; then
         case "$file" in
           *.hpp|*.h|*.cpp|*.cc|*.cxx) echo "UNVENDORED   $rel:$lineno -> $cite"; unvendored=$((unvendored + 1));;
@@ -89,10 +112,18 @@ for doc in "${docs[@]}"; do
         continue
       fi
       [ -n "$spec" ] || continue
-      total=$(wc -l < "$target")
+      # Range-check against every candidate the name could mean. A violation requires the number to be
+      # past the end in ALL of them: that is the statement "this citation cannot be correct whatever the
+      # author meant", which is what makes it safe to fail a build on.
+      max_lines=0
+      while IFS= read -r cand; do
+        [ -n "$cand" ] || continue
+        c=$(wc -l < "$cand")
+        [ "$c" -gt "$max_lines" ] && max_lines=$c
+      done < "$tmp/cands"
       for n in $(printf '%s' "$spec" | grep -oE '[0-9]+'); do
-        if [ "$n" -gt "$total" ]; then
-          echo "OUT_OF_RANGE $rel:$lineno -> $cite ($file has $total lines)"
+        if [ "$n" -gt "$max_lines" ]; then
+          echo "OUT_OF_RANGE $rel:$lineno -> $cite ($file has $max_lines lines at most)"
           oor=$((oor + 1))
           break
         fi
