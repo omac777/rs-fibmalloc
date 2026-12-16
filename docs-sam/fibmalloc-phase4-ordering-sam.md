@@ -1111,12 +1111,23 @@ header states the limit outright:
 > only the FIRST citation on a line is read, and the regex requires a filename, so the bare `(:NNN)`
 > form this corpus uses heavily is not covered.
 
-`arena.rs` is written almost entirely in that bare form, because the prose is about one upstream header
-and repeating `arena.hpp` on every clause would be noise. So the whole U3b comment corpus sits in the
-one shape the drift stage cannot parse. `check-citations-sam.sh` has the same requirement from the other
-direction: it range-checks `file.ext:NNN` against resolved candidates, and its content screen is
-self-described as "deliberately narrow", to be read as "no fabricated identifier at a wrong coordinate",
-never as "the prose describes the code".
+Measured, because the sentence I wrote above it was my own recollection and too strong: `arena.rs` carries
+797 bare `:NNN` against 207 filename-qualified citations, so **79%** rather than all of them, and the landed
+`release_run` block specifically is 83 bare to 26 qualified. Every bare one sits in the shape the drift stage
+cannot parse, and the other gate is limited the same way from the other direction:
+`check-citations-sam.sh:201`'s `cite_re` (live, applied at `:243`) also requires a filename with an extension,
+so it reads those 207 and none of the 797. I had wrongly described it as blind to `arena.rs` as a whole.
+
+There is a second blind spot, bigger than the bare-citation one, found while measuring. Drift's collector
+regex admits extensions `rs|md|cpp`, so `.hpp` cannot be a drift target *even when fully qualified* - which
+excludes 71 of `arena.rs`'s qualified citations (60 `.hpp`, 11 `.h`) regardless of spelling. It is excluded
+twice: the collection regex at `:80` never matches it, and the resolver's `case` at `:152` has no `.hpp`
+branch, so it falls to `*) continue` at `:165`, behind the comment at `:159-161` explaining that upstream names
+are deliberately not targets. That reasoning is sound for *drift* - an unmodified file cannot drift from
+itself - but it does not mean a fresh `.hpp` citation is correct, and only `check-citations-sam.sh` range-checks
+those. So the actionable asymmetry is bare versus qualified, not upstream versus local. (The `:166` this
+paragraph first said is `esac`; writing a line number from memory is the exact defect lesson 30a is about, and
+it survived one round of self-review before this run caught it.)
 
 Two consequences, and I think the second is the one that changes behaviour:
 
