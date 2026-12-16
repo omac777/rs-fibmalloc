@@ -726,3 +726,34 @@ candidates are worse first choices:
 `bin` (`:598`) needs `micron::log2_floor`, which has no Rust counterpart yet, and `dedicated`
 (`:620`-`:663`) needs `__fib_back`/`__fib_publish`, neither ported, plus `direct_cache`, which is
 documented as a field at `arena.rs:772`-`:778` but not held as one.
+
+### 14.1 The U5 `whole` reading pass, so the next session starts at the keyboard
+
+The upstream body was read line by line and the Rust call sites were located before this session was
+cut short. Nothing was written; `fibmalloc-core/src/arena.rs` was released untouched at `4e677e4`.
+
+`whole` (`arena.hpp:576`-`:595`) in order: `parked[rank]` non-null goes straight to `take_parked(*r, rank)`
+(`:578`); otherwise `reserve_run(rank)`, null returns an empty chunk (`:579`-`:580`); then
+`bytes = sizes[rank] * __fib_unit` (`:581`), `capacity = bytes - __fib_diagnostic` (`:582`), `slots = 1`
+(`:583`), `tier = __fib_tier(size)` (`:584`), `account(tier_bytes[r->tier], + bytes)` (`:585`),
+`set(0, true)` (`:586`), `used = 1` (`:587`), `publish_run(*r)` (`:588`), the `hot_enabled` block
+(`:589`-`:593`: `if (hot.available) spill_hot();` then `hot = {address, r, 0, false};` then
+`remember_hint(address, r)`), and `return {address, capacity}` (`:594`).
+
+Two things worth having read in advance. `whole` never touches `parked_limit` - that constant (`:31`, 256)
+belongs to `cache_whole` (`:565`) and `release` (`:808`) - and `whole` never calls `purge`, which is the
+entire reason it is unblocked while `cache_whole` is not.
+
+The one borrow question is `r->set(0, true)`. [`crate::runs::Run::set`] takes the window as an argument
+(`runs.rs:415`), and `take_parked` already solved the identical problem at `arena.rs:3286`-`:3296`: read
+`r.window` into a local `NonNull` copy, `unsafe { wp.as_ref() }`, call `set`, and skip the call under a
+debug assertion when the field is absent, because only the `live_objects` count is lost, not the liveness
+byte. `reserve_run` sets `r.window` on the grant path (`arena.rs:2997`), so a run `whole` obtained always
+has one.
+
+`Chunk::EMPTY` (`arena.rs:433`), `HotSlot`'s four fields (`arena.rs:478`-`:488`), and the nearest style
+models are `take_parked` (`arena.rs:3267`), which carries the same `if HOT_ENABLED` hot block at
+`:3302`-`:3312`, and `spill_hot` (`arena.rs:3216`), which is what that block calls rather than a holder of
+one itself. `FIB_DIAGNOSTIC` exists (`config.rs:120`) but is not yet imported into `arena.rs`, so `whole`
+needs a path-qualified reference or a new `use`. And while in that file: delete `new_small`'s inert
+`cfg_attr` at `arena.rs:3438`-`:3441`, per section 13's measurement.
