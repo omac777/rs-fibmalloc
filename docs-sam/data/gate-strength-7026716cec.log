@@ -1,0 +1,24 @@
+cost mode: one hart, no cross-core traffic, best of 3 x 3000000 rounds
+cost release+acquire (no bar)    44.73 ns/round
+cost control: empty asm clobber  43.64 ns/round
+cost control: nop                44.07 ns/round
+cost control: nop x3             43.97 ns/round
+cost control: nop x8             43.79 ns/round
+cost control: fence 0,0          50.90 ns/round
+cost release+fence(Acquire)      50.83 ns/round
+cost release+fence(Release)      50.68 ns/round
+cost raw fence r,rw              50.68 ns/round
+cost raw fence w,r               50.83 ns/round
+cost raw fence rw,r              50.71 ns/round
+cost raw fence w,rw              50.76 ns/round
+cost raw fence w,w               50.67 ns/round
+cost raw fence r,r               50.84 ns/round
+cost raw fence rw,rw             50.70 ns/round
+cost gate today (fence SeqCst)   50.75 ns/round
+cost fence(AcqRel) -> fence.tso  50.70 ns/round
+cost SC store + SC load          58.23 ns/round
+cost AcqRel swap + Acq load      38.32 ns/round
+cost SeqCst swap + Relaxed ld    31.21 ns/round
+cost SC ops PLUS fence(SeqCst)   65.76 ns/round
+
+--- Command finished with exit code: 0 ---

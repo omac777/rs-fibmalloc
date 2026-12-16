@@ -1,0 +1,20 @@
+### SUPERSEDED - DO NOT CITE: this batch ran concurrently with another probe pinned to harts 5/6,
+### so its OVERLAPS and ns/round values are contaminated. Replaced by gate-strength-g4primary.log
+### (JOB A and JOB B), which ran strictly serially. See fibmalloc-gate-strength-sam.md sec 3.0 note 1.
+### g4 gap sweep (instrument-limitation probe), SPLIT, harts 5/6, hold=64
+gap=0     none       OVERLAPS=349056
+gap=0     sc-sc      OVERLAPS=0
+gap=0     f00-f00    OVERLAPS=0
+gap=0     w-r_none   OVERLAPS=424
+gap=16    none       OVERLAPS=99107
+gap=16    sc-sc      OVERLAPS=0
+gap=16    f00-f00    OVERLAPS=0
+gap=16    w-r_none   OVERLAPS=1935
+gap=256   none       OVERLAPS=194442
+gap=256   sc-sc      OVERLAPS=0
+gap=256   f00-f00    OVERLAPS=0
+gap=256   w-r_none   OVERLAPS=34
+gap=4096  none       TIMEOUT/none
+gap=4096  sc-sc      TIMEOUT/none
+gap=4096  f00-f00    TIMEOUT/none
+gap=4096  w-r_none   

@@ -1,0 +1,45 @@
+### rebuild g4 from committed probe source ###
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: 1 warning emitted
+
+-rwxr-xr-x. 1 fedora fedora 4858552 Dec 15 23:52 /home/fedora/.jcode/scratch/strength-sam/g4r-split-sam
+--- fence histogram: original g4-split-sam ---
+      4 0f000813
+      4 0f000313
+      2 0f00106f
+      2 0f000893
+      2 0f000793
+      2 0f000713
+      2 0f000693
+      2 0f000613
+      1 0f000593
+      1 0f000493
+      1 0f000393
+--- fence histogram: rebuilt g4r-split-sam ---
+      4 0f000813
+      4 0f000313
+      2 0f00106f
+      2 0f000893
+      2 0f000793
+      2 0f000713
+      2 0f000693
+      2 0f000613
+      1 0f000593
+      1 0f000493
+      1 0f000393
+### rebuild provenance: g4r from committed source ###
+7e944110986ccb368305fa2610c3e284  /home/fedora/.jcode/scratch/strength-sam/g4-split-sam
+7e944110986ccb368305fa2610c3e284  /home/fedora/.jcode/scratch/strength-sam/g4r-split-sam
+   1147 0230000f fence
+    643 0310000f fence
+     96 0330000f fence
+     16 8330000f fence.tso
+     16 0320000f fence
+     16 0220000f fence
+     16 0130000f fence
+     16 0120000f fence
+     16 0110000f fence
+     16 0000000f fence
+      5 0100000f fence

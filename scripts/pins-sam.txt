@@ -31,3 +31,18 @@ probes-sam/arena-test-wip-sam.rs 380
 # never by line range, which is why a content change here is safe to pin-forward.
 probes-sam/layout-claims-sam.cpp 566
 probes-sam/hot-slot-sam.rs 262
+# gate strength lane (docs-sam/fibmalloc-gate-strength-sam.md). Both are compiled-and-run measurement
+# programs in the pins class the file header describes: inert, not built by any target, cited for numbers.
+# gate-strength-sam.rs is cited by RANGE three times (:263-315 gap knob, :666-674 argv hart slots, :96 the
+# fence 0,0 barrier slot), so a silent re-edit would renumber prose that quotes it. 699 checked this session.
+probes-sam/gate-strength-sam.rs 699
+# cas-lowering-sam.rs is quoted VERBATIM (the load_release_store disassembly in §1.3 of that doc) and its
+# header table is the cited record of the CAS/amo/lr-sc lowerings. The version this doc first cited lived
+# only in $JCODE_SCRATCH_DIR and vanished within the hour while the citation stayed green, which is the
+# exact failure this manifest exists to catch; it was rewritten here and re-measured. 116 lines.
+probes-sam/cas-lowering-sam.rs 116
+# cost-shapes-sam.rs is cited by docs-sam/fibmalloc-gate-strength-sam.md Sec 4 for its per-shape EMITTED
+# FENCE COUNTS (3/2/1/4/6/7), which is what makes the "no barrier" baseline's non-fence-free status
+# reproducible. The counts live in this file's header table, so an in-place edit silently invalidates the
+# Sec 4 table it annotates. 124 lines, measured with --crate-type=lib --emit obj on rustc 1.102.0-nightly.
+probes-sam/cost-shapes-sam.rs 130
