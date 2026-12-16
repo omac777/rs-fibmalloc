@@ -603,7 +603,7 @@ Two hazards came out of actually running it this way, both worth repeating.
     The obvious fix is wrong. Pinning line counts of cited sources would fire on every append at end of file,
     which shifts nothing, and a gate that cries wolf on every commit is ignored by the next one - lesson 18's
     mechanism again. So `check-cited-drift-sam.sh` compares each cited line against the same line at the
-    baseline commit and fails only on those that actually changed text: 113 precise comparisons instead of a
+    baseline commit and fails only on those that actually changed text: 144 precise comparisons instead of a
     count that moves on harmless edits. It found, on its first run against my own uncommitted tree, that I had
     cited two `region.rs` line numbers as evidence of what those lines used to say, in the same edit that
     rewrote them, which is the abuse it exists to catch. Historical claims belong to a commit, not to a
@@ -611,7 +611,15 @@ Two hazards came out of actually running it this way, both worth repeating.
     failed my own writeup of it for the same offence, which is the strongest signal here that the rule is real.
 
     Both controls were run in the failing direction: editing a cited line's content gave `drifted=1`, rc 1, and
-    named the citing file; a deliberate markdown edit did the same through the new `.md` path.
+    named the citing file; a deliberate markdown edit did the same through the new `.md` path. The citing set is
+    docs-sam, `fibmalloc-core/src`, and probes-sam - stated because my first version scanned two of the three
+    while I believed it scanned all three, which is lesson 20 reproduced inside the gate built to enforce lesson
+    20. Adding the probes took the comparisons from 113 to 146, and the controls that matter are not that number:
+    perturbing `runs.rs:494`, a line no document cites and only `probes-sam/layout-claims-sam.cpp:297` cites,
+    made the gate report exactly that file; perturbing a probe line made it report my own lesson 18 citing it.
+    That second one is the finding - a doc comment quoting a probe as evidence for a layout claim had no
+    protection at all before, from either gate, because the citation checker resolves `.cpp` against upstream
+    and our probes were outside both scans.
 
 22. **A script that exits 0 having examined nothing is the same bug in every costume, and I built it three
     times in one day after writing the lesson about it.** The citations stage returned 0 with an empty document

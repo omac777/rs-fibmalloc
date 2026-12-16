@@ -27,9 +27,11 @@
 #
 # Why QUOTE_MISMATCH is not fatal by default, measured rather than assumed. On master def112d restricted to
 # docs-sam/*.md it inspected 43 spans and reported 9. Widening the scan to the crate's own sources and
-# tokenising C++ expression spans (both below) gives 2153 citations / 202 spans / 31 mismatches on the current
-# tree. Those three figures moved by 7, 0 and 1 from the run twenty minutes earlier, because I edited a
-# paragraph: the count is a property of the tree and the scope, never a standalone result. I read the 31: most
+# tokenising C++ expression spans (both below) gives 2155 citations / 202 spans / 31 mismatches, measured on
+# 80c4755 plus the probe-scan extension. Those three figures moved by 7 and then by 2 across the hour it took
+# to write them down, because the docs being counted cite the sources being edited: a citation count is a
+# property of a tree and a scope, never a standalone result, and the number a gate prints should be read as
+# "what this run covered", not as a fact about the code. I read the 31: most
 # are legitimate. `fib_region.hpp:41` names `entry[256]`, the array member inside
 # `struct __fib_radix` declared at `:40`, and citing the member while naming the struct is normal. Others
 # compare a Rust identifier against an upstream C++ file, which is not a quotation of that line at all. So the

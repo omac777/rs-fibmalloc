@@ -16,8 +16,12 @@
 #   scripts/check-cited-drift-sam.sh              # baseline = HEAD, worktree = current files
 #   BASE=ea162c3 scripts/check-cited-drift-sam.sh # compare against an earlier commit
 #
-# Scope: citations of the form `name.rs:NNN` whose target is in fibmalloc-core/src, found in both docs-sam/
-# and the sources themselves (a doc comment can carry a citation just as wrongly as a markdown file can).
+# Scope: citations of the form `name.rs:NNN` whose target is in fibmalloc-core/src, found in docs-sam/,
+# fibmalloc-core/src/, and probes-sam/ (excluding vendored/, which mirrors upstream comments and asserts
+# nothing about our code). The citing set includes the sources themselves because a doc comment can carry a
+# citation just as wrongly as a markdown file can, and the probes because layout-claims-sam.cpp cites three
+# distinct `runs.rs` lines (seven occurrences) in its evidence strings. The resolver also accepts a target under
+# docs-sam, so a .md can cite a sibling .md.
 #
 # Exit status: 0 = no drift; 1 = at least one citation now points at different text than at the baseline.
 # Only lines this tree changed relative to the baseline are compared, so a citation that was already stale
@@ -31,10 +35,13 @@ git -C "$root" rev-parse --verify "$base" >/dev/null 2>&1 || {
   echo "cited-drift: bad baseline '$base'" >&2; exit 2;
 }
 
-# Collect every `name.rs:NNN` citation, tagged with where it was written.
+# Collect every `name.rs:NNN` citation, tagged with where it was written. These three trees must agree with
+# the scope the header claims: an earlier draft of this file described a probe scan it did not perform, which
+# is lesson 20 again - a gate whose reported scope is not its real scope.
 collect() {
-  grep -rnoE '[A-Za-z_][A-Za-z0-9_-]*\.(rs|md):[0-9]+' \
-    "$root/docs-sam" "$src" 2>/dev/null \
+  grep -rnoE '[A-Za-z_][A-Za-z0-9_-]*\.(rs|md|cpp):[0-9]+' \
+    "$root/docs-sam" "$src" "$root/probes-sam" 2>/dev/null \
+    | grep -v '/vendored' \
     | sed -e "s|^$root/||"
 }
 
@@ -57,6 +64,14 @@ while IFS=: read -r where wline fname n; do
     *.md) target=$(find "$root/docs-sam" "$root" -maxdepth 2 -name "$fname" -type f -print -quit 2>/dev/null)
           [ -n "${target:-}" ] || continue
           relpath=${target#"$root/"} ;;
+    # Our own probes are edited as actively as the sources, and docs cite specific probe lines as evidence
+    # for a layout claim, so a probe line can go stale under its citation the same way a source line can.
+    # Upstream .cpp/.hpp names are deliberately NOT targets here: they are unmodified in this tree, so every
+    # comparison would be against itself. A vendored-subtree bump is a different event, and when it happens
+    # the citations into it need re-auditing wholesale rather than line by line.
+    *.cpp) target=$(find "$root/probes-sam" -path '*/vendored' -prune -o -name "$fname" -type f -print 2>/dev/null | head -1)
+           [ -n "${target:-}" ] || continue
+           relpath=${target#"$root/"} ;;
     *) continue ;;
   esac
   [ -f "$target" ] || continue
