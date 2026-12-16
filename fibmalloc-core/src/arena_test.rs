@@ -1837,13 +1837,30 @@ fn can_reclaim_blocks_on_each_of_the_four_predicates() {
         // `used == 0`, and why a stale `used` stalls reclaim instead of corrupting it.
         (*w).runs[4].used = 2;
         assert!(st.can_reclaim(&*w, 4, 5), "used with no live slot is still reclaimable");
-        (*w).runs[4].live[1].store(1, Ordering::Release);
+        // Both ends of the range are marked, separately, because chicken's U3a mutation battery
+        // (`/home/fedora/.jcode/scratch/inj-u3a-sam/mutate-sam.py`, M20 = `for slot in 1..slots`)
+        // survived a version of this test that only marked slot 1: a scan that skips the first slot
+        // is invisible unless the first slot is the one that is live. Slot 0 catches `1..slots`,
+        // slot `slots - 1` catches `0..slots - 1`.
+        (*w).runs[4].live[0].store(1, Ordering::Release);
         assert!(
             !st.can_reclaim(&*w, 4, 5),
-            "a live slot blocks, and NOTE `:237` says a remote free stays live until the owner drains it"
+            "live slot 0 must block: a scan starting at 1 would silently release a run in use"
         );
-        (*w).runs[4].live[1].store(0, Ordering::Release);
-        assert!(st.can_reclaim(&*w, 4, 5), "clearing it unblocks");
+        (*w).runs[4].live[0].store(0, Ordering::Release);
+        (*w).runs[4].live[3].store(1, Ordering::Release);
+        assert!(
+            !st.can_reclaim(&*w, 4, 5),
+            "live slot slots-1 must block: a short scan of the tail would do the same damage"
+        );
+        (*w).runs[4].live[3].store(0, Ordering::Release);
+        assert!(st.can_reclaim(&*w, 4, 5), "clearing both unblocks");
+        // NOTE `:237` is the reason the scan must be exhaustive at all: "used includes cached slots",
+        // and a remote free stays live until the owner drains it, so any slot the scan skips can be a
+        // block still handed out to another thread after the page is reclaimed.
+        (*w).runs[4].live[2].store(1, Ordering::Release);
+        assert!(!st.can_reclaim(&*w, 4, 5), "a middle slot blocks too");
+        (*w).runs[4].live[2].store(0, Ordering::Release);
 
         // Out-of-range `end` is clamped rather than fatal, and the demand arm cannot fire on this
         // profile (`PROVISIONED` is const-asserted false at `config.rs:469`).
