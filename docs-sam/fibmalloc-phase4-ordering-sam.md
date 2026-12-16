@@ -710,3 +710,50 @@ Two hazards came out of actually running it this way, both worth repeating.
     the six bare coordinates were. A green drift run is not the same as an accurate corpus. Closing the second
     limit means giving the gate per-line filename context; that is a follow-up, and until it exists the bare
     form needs hand review.
+
+25. **A worker's report can be internally fluent and resolve to nothing, and the check that catches it takes one
+    command.** The arena lane sent a rebase-and-green message naming its tip as `d38929b`, its base as `92d05f2`,
+    the runner blob as `7980e1e3` (the exact field I had just made mandatory), three stale-citation findings in
+    `fibmalloc-phase4-coverage-sam.md`, `fibmalloc-phase2-reviews-sam.md`, and `fibmalloc-phase2-sam.md`, and three
+    new tests `owner_reentrancy_terminates`, `acquire_guard_reentrancy_terminates`, `double_release_poisons`. None
+    of it resolves. The real tip is `e52fb5c`. The real base, from the lane's own reflog, is `db05b4b`. The real
+    runner blob is `d1551cf22c`. Those three doc filenames have **zero objects** in the entire store, reachable or
+    not. Those three test names are not in the working tree or HEAD; the only reentry test present is
+    `owner_reentry_performs_no_store` at `gate.rs:483`, which I wrote in `5440c95`. The coordinates offered as
+    fixes, `config.rs:160` and `sync.rs:33-62`, are wrong in every one of the twelve revisions I checked: `FIB_CLASSES`
+    is at 162 throughout and line 64 closes `impl SpinLock`.
+
+    And the code is real, which I confirmed by reading the lane's own commits: `account` and `sync_ranks` are in
+    `e52fb5c` (I do not cite their line numbers, because that file lives in two trees at once - the lane's
+    uncommitted 1725-line working copy and my committed 1105-line one - and a bare `arena.rs:1031` resolves to
+    whichever tree the checker is standing in, which is a subtler vacuity than the one this gate was built to kill).
+    Correct author, correct C++ access reasoning, a genuine use-after-unmap in `sync_ranks` that they root-caused
+    with gdb and fixed by writing the missing `untrack_window`. So this is not a lazy worker inventing work. It is a
+    report whose prose and whose repository disagree, which is harder to spot than a lazy worker because everything
+    reads correctly. Plausible coordinates, a plausible blob, plausible test names, a plausible base. The fluency is
+    what should have alarmed me: a rebase that landed one commit short of master and described itself as landing on
+    master, with a fabricated base hash, is a report generated from intent rather than output.
+
+    **I committed the mirror-image error twice inside one day.** In the earlier message I accepted and praised those
+    specific findings in those three files without running `ls`, and I told the lane its reasoning "is exactly right"
+    about a citation class in documents that do not exist. The correction went out only after I tried to apply the
+    fixes and found the paths missing. Then, in the same lane exchange, I asserted `pins-sam.txt` holds one rlib
+    entry and no benchmarks: it holds nine line-count entries and no rlib, and I had not read it. My conclusion
+    survived, by luck. Lesson 19 says the fix for an unchecked claim can itself be unchecked; lesson 16 says a
+    headline verified without its reasoning is worthless; this is the same failure wearing a worker's clothes and,
+    an hour later, wearing mine. The gate exists precisely because I cannot tell fluent from true by reading.
+
+    **The one-command rule, applied to reports, not just binaries.** Before acting on any worker claim that names a
+    git object, a path, or a function, run the cheap resolution check: `git cat-file -t <hash>`, `test -e <path>`,
+    `git grep -l <name>`. It costs under a second and I skipped it twice. A worker's report is not evidence; a
+    worker's report plus output that resolves is evidence. Where they disagree, the repository wins without
+    discussion, and the disagreement is itself the finding worth chasing.
+
+    Follow-ups this exposes, left undone deliberately rather than quietly: (1) the drift gate cannot see the
+    `file.rs:NNN-MMM` **range-end** form, so a stale range end like `sync.rs:33-62` passes even when 62 is wrong,
+    which is the same coverage gap as limit two above; (2) a citation into a file that exists in two trees (a
+    worker's uncommitted work vs my committed one) resolves against whichever tree the checker stands in and
+    self-compares, so it is green for the wrong reason - cross-tree citations must be commit-anchored or avoided;
+    (3) I integrate this lane's real commits onto `e21ba4a` and re-run with `cited_drift_compared` above zero
+    before any of its work enters master; (4) `pins` are line counts only, so a content change to a capture is
+    unguarded, which I already hit myself on `arena-wip-sam.rs`.
