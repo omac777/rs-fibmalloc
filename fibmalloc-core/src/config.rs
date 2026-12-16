@@ -199,7 +199,8 @@ const _: () =
 // `expedited` in `__fib_gate` is `__default_multithread_safe && membarrier(...) == 0`, so with threading off the
 // gate degenerates to nothing and every fence in it would be dead code. Asserting the pairing keeps the gate's
 // implementation honest about which arm it is writing for.
-const _: () = assert!(MULTITHREAD_SAFE, "arena hands out per-thread state; threading cannot be off");
+const _: () =
+    assert!(MULTITHREAD_SAFE, "arena hands out per-thread state; threading cannot be off");
 
 #[cfg(test)]
 mod tests {
