@@ -107,13 +107,10 @@ fn reserve_once() -> *mut u8 {
 
 /// Maps `VA_RESERVATION_SIZE + SHEET_ALIGN` PROT_NONE, then unmaps the slack so the surviving range starts
 /// on a sheet boundary. The extra granule is what makes that possible without moving the whole mapping.
-///
-/// # Safety
-///
-/// `mmap` and `munmap` are syscalls: they can fail, and they mutate kernel address-space state that the
-/// compiler cannot see. Every raw pointer produced here is checked against `MAP_FAILED` and null before it
-/// is stored anywhere, and no dereference happens in this function.
 fn map_reserved() -> Option<*mut u8> {
+    // SAFETY: mmap and munmap are syscalls that change kernel address-space state the compiler cannot see. The
+    // pointer from mmap is checked against MAP_FAILED and null before anything is derived from it, no
+    // dereference happens here, and the munmap below only releases slack this same call just mapped.
     unsafe {
         let raw = libc::mmap(
             core::ptr::null_mut(),
@@ -154,6 +151,9 @@ fn map_reserved() -> Option<*mut u8> {
 /// `MAP_FIXED` silently unmaps whatever already occupies `slot`. Callers must pass an address inside the
 /// reservation that no live region owns; nothing here can check that.
 unsafe fn commit(slot: *mut u8, len: usize) -> bool {
+    // SAFETY: the only hazard is `MAP_FIXED` overwriting a live mapping, which the caller-side precondition on
+    // this function is exactly what rules out. `slot`/`len` are a granule-aligned range inside the reservation
+    // by the time callers get here, and the result is compared against `slot` before anything uses it.
     unsafe {
         let got = libc::mmap(
             slot.cast(),

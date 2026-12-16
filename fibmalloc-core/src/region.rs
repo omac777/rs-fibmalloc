@@ -174,11 +174,13 @@ static RADIX_LOCK: SpinLock = SpinLock::new();
 /// `__fib_map` (`:25-30`). Returns null on failure rather than `MAP_FAILED`, so callers never compare against
 /// a sentinel that happens to be `-1` and could alias a real address on another platform.
 ///
-/// # Safety
-///
-/// `mmap` is a syscall that mutates kernel address-space state invisible to the compiler. `prot` must be a
-/// `libc::PROT_*` combination and `len` must be nonzero; nothing here can validate either.
+/// `prot` must be a `libc::PROT_*` combination and `len` nonzero. Neither is a soundness precondition - a bad
+/// value just makes the syscall fail, which this reports as null - but both are contract the callers rely on
+/// for the mapping to be usable.
 fn map(len: usize, prot: i32) -> *mut u8 {
+    // SAFETY: `mmap` is a syscall that changes kernel address-space state the compiler cannot see, so it needs
+    // an unsafe block even though it is not memory-unsafe from Rust's side. The return value is checked against
+    // MAP_FAILED before anything is derived from it, and it is never dereferenced here.
     unsafe {
         let p = libc::mmap(
             core::ptr::null_mut(),
@@ -194,12 +196,13 @@ fn map(len: usize, prot: i32) -> *mut u8 {
 
 /// `__fib_unmap` (`:32-36`).
 ///
-/// # Safety
-///
-/// `p`/`bytes` must denote a mapping the calling process owns, exactly. A partial or mismatched range
-/// fragments the mapping rather than failing cleanly.
+/// `p`/`bytes` must denote a mapping this process owns, exactly. A partial or mismatched range fragments the
+/// mapping rather than failing cleanly, which is a correctness contract on the caller, not a soundness one:
+/// nothing here dereferences `p`.
 fn unmap(p: *mut u8, bytes: usize) {
     if !p.is_null() && bytes != 0 {
+        // SAFETY: syscall with no effect on Rust-owned memory. The null and zero guards above keep the call
+        // away from the two argument shapes munmap is documented to reject rather than act on.
         unsafe {
             libc::munmap(p.cast(), bytes);
         }
@@ -271,6 +274,9 @@ unsafe fn index_range(out: &Radix, shift: u32, first: usize, count: usize, value
                 let Some(inner) = shift.checked_sub(8) else {
                     return false;
                 };
+                // SAFETY: recursive descent into a directory this loop just read out of a live slot, so the
+                // same no-unmap-while-reachable rule applies. `inner` is `shift - 8` and shift was proven
+                // nonzero by the checked_sub above.
                 if !unsafe { index_range(descended, inner, first, part, value) } {
                     return false;
                 }
