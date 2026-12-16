@@ -601,3 +601,62 @@ riscv64 profile (`config.rs:316`, hard-asserted off at `config.rs:448`), so upst
 `if constexpr (__fib_subtree_reclaim)` at `:283`-`:284` is a compile-time no-op. It is represented by
 the comment at the `reclaim_for` call site (`arena.rs:2642`) rather than a dead call, so a future flip
 of the constant shows up as a missing symbol. U3b is complete with it absent.
+
+## 13. U4 opened with the dependency-clean pair, and two claims that needed measuring
+
+`publish_run` and `new_small` land at `arena.rs:3347` and `:3442`, implemented in `1feff79`, pinned by
+27 tests in `ebde679`, and swept by `scripts/mutate-new-small-sam.py` (`14990cc`, final:
+`killed=41 survived=5 invalid=0 restored=yes`). That leaves 254 tests in the default profile, 253 under
+`--all-features`. The rest of U4 is deliberately not here: `cache_slot` calls `purge`, which is planned
+as U11 and unported, so `cache_slot` -> `take_slot` -> `small` wait for it rather than taking a
+`TODO(U11)` hole. Section 8's sub-unit table keeps the original U4 scoping for provenance, and section
+2.1 needs no row change: both functions were already scoped to U4, and that table records scope rather
+than landed state (`reserve_run` still reads `port` two units after it shipped).
+
+**`cls` is bounded by 128, not by `FIB_CLASSES` = 129.** The first probe swept `1..=129` and `cls = 129`
+hit the guard, which looked like a port bug until the table was read rather than remembered.
+`CLASSES_BY_SIZE` is `CLASS_TABLE_ENTRIES` = 128 wide and `new_small` indexes it as `cls - 1`
+(`fib_runs.hpp:24`, `arena.hpp:443`), so the accepted range is `1..=128`. `FIB_CLASSES` being 129 is a
+different quantity: it sizes `active[]` and `vacant[]`, which are indexed by class *value*, and class
+values run to 128. Writing the bound from `FIB_CLASSES` would have made the port accept a class that
+has no capacity and no magazine, then read `table[128]` out of bounds in release. Both the guard test and
+the deviation note state the 128-entry table rather than the 129 constant.
+
+**The `goal` threshold and the clamp are both tighter than they look, and both were measured over the
+whole class range before being called equivalents.** Three bounds in `new_small` look like they need
+handling and turn out not to bind on this profile: `RANKS[pages]` (measured max 16 pages against a
+511-entry table whose documented tail past 377 returns 13, `topology.rs:266`-`:271`), the `max_units`
+clamp at `:438`, and the `RUN_SLOTS` cap at `:446`. The last is the one worth remembering: the largest
+unbounded `bytes / stride` is *exactly* 128, at class 1 (4096 bytes over a 32-byte pitch), so the min is
+an identity for every class by a margin of zero. It is filed as `[equiv]` with that number rather than
+as a gap, and it flips to killable the moment a grant outgrows 128 pitches. Section 12's lesson applies
+unchanged: the enumeration is the justification, not an example.
+
+**Deviation 4 came out of a leak argument, not a style preference.** Nothing in `new_small` may bail out
+after `reserve_run` succeeds. Returning `None` there would strand the grant: the only way back into the
+tree is `release_run`, which needs `nodes[r.node]`, the very lookup being defended against. So every
+fallible check - class bounds, `stride` fitting `u16`, `capacity` fitting `u32` - runs *before* the
+grant, and the two lookups that cannot be hoisted (they depend on what the tree handed back) fall back to
+the run's own `rank`, which `tree::take` guarantees equals the node's. A hypothetical mismatch then
+degrades to a value reached by another correct route instead of leaking an extent. This is also why the
+`allow(dead_code)` on `new_small` is scoped to `not(test)`: the caller `small` is still unported, and a
+blanket allow would hide a genuinely unreachable function once it lands.
+
+**The harness found three gaps that a green 27-test battery had missed**, all in the same category:
+guards that are asserted but never *bounded*. `publish_run_refuses_the_nil_node_zero` matters because
+node 0 is a valid table entry (`topology.rs:59`-`:61`, start 0 / rank 0), so a run holding it publishes a
+one-page marker on page 0 that is indistinguishable from a real page-0 run - the refusal is not redundant
+with the length test. The two off-by-one survivors (`node bound`, `rank bound`) survived because 9999 is
+refused by both `>= len` and `> len`; only index exactly `len` separates them, so the tests now use
+`nodes.len()` and `sizes.len()` as the value under test. And `new_small_tier_bytes_accumulate_across_grants`
+exists because on a fresh arena `charged == 0`, which makes `account(t, 0 + bytes)` and `account(t, bytes)`
+indistinguishable from a single grant: the accumulation only becomes observable on a second grant to the
+same tier. Three tests for three survivors, and the pass went from `killed=36 survived=9` to
+`killed=41 survived=5`, all five of them measured equivalences.
+
+One mutant was simply wrong and is recorded so the mistake is not repeated: `pub: drop window refusal`
+was written as `r.window.or(r.next)`, which does not compile because the two are `NonNull` to different
+types. It scored as `invalid`, not `survived`. The replacement, an always-refusing
+`r.window.filter(|_| false)`, is the failure that actually matters for a `let ... else` guard: a guard
+that always fires turns the function into a silent no-op, which is invisible to a test that only checks
+the refusal direction. `publish_run_window_arm_cannot_be_inverted` pins the other half.
