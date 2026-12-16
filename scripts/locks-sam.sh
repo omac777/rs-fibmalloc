@@ -95,7 +95,11 @@ do_list() {
   if [ ! -s "$TABLE" ]; then echo "locks: no claims held"; return 0; fi
   printf '%-20s %-46s %-21s %s\n' OWNER PATH SINCE NOTE
   awk -F'\t' '{printf "%-20s %-46s %-21s %s\n", $1, $2, $3, $4}' "$TABLE"
-  printf 'claims=%s owner=%s\n' "$(awk 'END{print NR}' "$TABLE")" "$OWNER"
+  # owner= used to be $OWNER, the lane RUNNING this command, which read as "rs-fibmalloc-sam holds the only
+  # claim" while the row above it said the claim belonged to arena-impl-sam. A coordinator reading the board to
+  # decide what is safe to touch must not get an answer that silently credits every claim to itself.
+  local owners; owners=$(awk -F'\t' '{print $1}' "$TABLE" | sort -u | paste -sd, -)
+  printf 'claims=%s holders=%s you=%s\n' "$(awk 'END{print NR}' "$TABLE")" "$owners" "$OWNER"
 }
 
 do_acquire() {
