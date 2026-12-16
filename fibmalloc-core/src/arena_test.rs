@@ -1838,10 +1838,10 @@ fn can_reclaim_blocks_on_each_of_the_four_predicates() {
         (*w).runs[4].used = 2;
         assert!(st.can_reclaim(&*w, 4, 5), "used with no live slot is still reclaimable");
         // Both ends of the range are marked, separately, because chicken's U3a mutation battery
-        // (`/home/fedora/.jcode/scratch/inj-u3a-sam/mutate-sam.py`, M20 = `for slot in 1..slots`)
-        // survived a version of this test that only marked slot 1: a scan that skips the first slot
-        // is invisible unless the first slot is the one that is live. Slot 0 catches `1..slots`,
-        // slot `slots - 1` catches `0..slots - 1`.
+        // (`probes-sam/mutate-u3a-sam.py`, M20 = `for slot in 1..slots`) survived an earlier
+        // version of this test that only marked slot 1: skipping the first slot is invisible unless
+        // the first slot is the live one. Slot 0 catches `1..slots`, slot `slots - 1` catches
+        // `0..slots - 1`. Re-run it with `python3 probes-sam/mutate-u3a-sam.py release`.
         (*w).runs[4].live[0].store(1, Ordering::Release);
         assert!(
             !st.can_reclaim(&*w, 4, 5),
