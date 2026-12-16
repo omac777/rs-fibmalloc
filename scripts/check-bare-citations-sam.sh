@@ -5,9 +5,11 @@
 #   grep -rnoE '[A-Za-z_][A-Za-z0-9_-]*\.(rs|md|cpp):[0-9]+'
 # and `check-citations-sam.sh:201` (used at `:243`) with a regex that also requires a filename extension.
 # Neither gate can see a bare `:NNN`. Measured on `fibmalloc-core/src/arena.rs` as landed: 797 bare `:NNN`
-# against 207 filename-qualified citations, so 79% of that file's citations are in a form no gate parses.
-# Drift additionally cannot collect `.hpp` even qualified, because its extension set is `rs|md|cpp`, which
-# excludes 60 of `arena.rs`'s `.hpp` citations and 11 of its `.h`. Verified by injection rather than by
+# against 169 citations carrying both a filename and a line number, so 83% of that file's citations are in a
+# form no gate parses. (A looser count of filename *mentions* gives 207, but 38 of those have no line number
+# to check.) Drift additionally cannot collect `.hpp` even qualified, because its extension set is
+# `rs|md|cpp`, which excludes 56 of the 169 numbered citations (54 `.hpp`, 2 `.h`). Verified by injection
+# rather than by
 # reading (citation-check:ignore): in a synthetic tree, a probe line citing an impossible qualified line
 # gave OUT_OF_RANGE, while the next line citing the same number bare gave nothing and was not counted.
 # The drift script admits both limits in its own header (`check-cited-drift-sam.sh:25-27`). See lesson 30a,
@@ -113,9 +115,10 @@ declare -A LINES=() BEST=()   # basename -> longest line count, and the path tha
 # candidate is in range. Also returns the longest candidate path for --show. Prints `<name>\t<len>\t<path>`,
 # or nothing when no candidate resolves.
 # It used to cache by assigning to associative arrays, but callers need it in a command substitution to
-# capture its output, and a subshell's assignments are discarded: every later lookup then saw the name as
-# unresolved, which made all 797 bare citations report ANCHOR_MISS and 168 qualified ones report UNVENDORED
-# on a tree where both gates were green. Caching therefore happens in the caller, once per name.
+# capture its output, and a subshell's assignments are discarded, so nothing was ever remembered: every later
+# lookup saw the name as unresolved on a tree where both gates were green. Caching therefore happens in the
+# caller, once per name. I am not restating the counts that produced here; they were read off a draft I have
+# since rewritten, and an exact number I cannot reproduce is worse than a mechanism I can.
 resolve_name() {
   local f=$1 base rel=${1#fibmalloc-upstream-sam/} m=0 l best="" p
   local -a cands=()
