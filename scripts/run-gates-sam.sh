@@ -19,7 +19,12 @@
 # violation (or make a clean clippy run look like a pass when nothing was linted).
 set -uo pipefail
 
-PROJECT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# PROJECT_DIR defaults to the script's own parent, which is correct in-tree and wrong for a copy run from
+# scratch. Overriding it is what makes "copy the runner and execute the copy" a usable workaround for editing a
+# live script (lesson 23): without it the copy resolves its own scratch directory, every stage then fails to
+# find the workspace, and the run reports a wall of nonzero rc that looks like real breakage. FIB_ROOT lets a
+# caller say which tree to gate; the default preserves every existing invocation.
+PROJECT_DIR=${FIB_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 cd "$PROJECT_DIR" || exit 1
 export PATH="$HOME/.cargo/bin:$PATH"
 # MITTS names the tool binary. It must point at the patched build, not the installed one: the installed mitts

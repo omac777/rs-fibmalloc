@@ -662,5 +662,15 @@ Two hazards came out of actually running it this way, both worth repeating.
     the new one. I discarded that run rather than reporting its rc.
 
     Prevention, since the cause is invisible: copy the runner to a scratch path and execute the copy, so edits
-    to the working tree cannot reach a live interpreter. `bash <(cat script)` does not help - the process
-    substitution is still a file descriptor into the same bytes.
+    to the working tree cannot reach a live interpreter. This needed a fix first, and testing the fix produced a
+    second lesson. `run-gates-sam.sh` derived `PROJECT_DIR` from `BASH_SOURCE`, so a scratch copy resolved its own
+    directory and every stage failed - a wall of `test=1 clippy=1 ... citations_checked=0` that looked like
+    catastrophic breakage and was really just a script running outside its tree. It now takes `FIB_ROOT`. The
+    copy was then verified green, and the same run confirms the diagnosis above: `bash -n` on the unmodified file
+    passes, so there was never a syntax error at line 276.
+
+    That workaround is partial, and I would have shipped it as if it were complete had I not looked. The runner
+    execs four child scripts from `$PROJECT_DIR/scripts`, still live: a copy protects the runner's own bytes and
+    nothing else. `bash <(cat script)` does not help either - the process substitution is still a file descriptor
+    into the same file. The only blanket rule is the one I broke: freeze the tree while gates run. Edit after the
+    summary line, never during it.
