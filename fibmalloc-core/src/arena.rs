@@ -1949,9 +1949,9 @@ impl ArenaState {
 
     /// Push a run onto the front of its rank's parked list. `park` (`:552-559`).
     ///
-    /// This is the singly-linked half. `parked[rank]` is walked through `next` only, unlike the doubly-linked
-    /// class list, and `park` never touches `prev` because a run reaches here already detached by
-    /// [`Self::unlink_run`], which nulls both links.
+    /// This is the singly-linked half: `parked[rank]` is walked through `next` only, so there is no backward link
+    /// to maintain here. The cost is that `park` overwrites the same `next` the class list uses, so a caller that
+    /// parks a listed run corrupts both lists at once - detaching first is the caller's obligation, not this one's.
     ///
     /// | line | C++ | Rust behaviour |
     /// |---|---|---|
@@ -2538,8 +2538,8 @@ impl ArenaState {
             if run.listed {
                 self.unlink_run(run);
             }
-            // `:1242`-`:1249`. The parked list is singly-linked through `next` alone (`arena.rs:1952`), so
-            // removal is a predecessor walk and there is no `prev` to lean on.
+            // `:1242`-`:1249`. The parked list is singly-linked through `next` alone, with no backward link
+            // to lean on (`arena.rs:1952`-`:1954`), so removal is a predecessor walk over that field.
             if run.parked {
                 // Upstream's `while ( *link != &r ) link = &(*link)->next;` (`:1244`) assumes membership and
                 // dereferences unconditionally, so a run flagged `parked` that is not actually in the list
@@ -2749,7 +2749,7 @@ impl ArenaState {
     /// Carve one grant of `rank` out of some window, `reserve_run` (`:295`-`:339`).
     ///
     /// This is the function that puts a run into existence, and therefore the only one that can fill in
-    /// `Run::window` and `r.rank`. Both matter elsewhere: [`Self::evict`] substitutes a containment test for
+    /// `Run::window` and `r.rank`. Both matter elsewhere: `evict` substitutes a containment test for
     /// `r->window == &w` (`:1225`) precisely because nothing set the field before now, and [`Self::park`]
     /// files a run under `r.rank` while [`Self::can_reclaim`] tests `quarantined[r.rank]` against the node's
     /// own rank (`:234`) - an equality `:331` is what guarantees.
@@ -2776,7 +2776,7 @@ impl ArenaState {
     /// `*victim->window` (`:403`). This port's [`Self::release_run`] takes the window as an argument, so the
     /// walk has to *find* it: each parked list spans every window, so `parked[i]` holds runs from arbitrary
     /// windows and the containing window must be located before the release. Containment is derived the same
-    /// way [`Self::evict`] derives it (`arena.rs:2405`-`:2411`), from the run array's base address and stride,
+    /// way `evict` derives it (`arena.rs:2405`-`:2411`), from the run array's base address and stride,
     /// rather than from the field.
     ///
     /// *Which parked run is the victim.* `parked[i]` is a plain `__fib_run *` head with no dummy node
@@ -3258,7 +3258,7 @@ impl ArenaState {
     /// 3. The returned length widens `r.capacity` (`u32`, `runs.rs:309`) to the C++ `chunk::size_type`.
     ///
     /// The `hot` write order mirrors `reserve_run`'s: the run's own fields are finalised before
-    /// [`Self::spill_hot`] runs, so the run `hot` ends up naming (this `r`) is fully initialised, and
+    /// `spill_hot` runs, so the run `hot` ends up naming (this `r`) is fully initialised, and
     /// any prior hot owner (a different run) is flushed with `hot` already cleared.
     #[cfg_attr(
         not(test),
