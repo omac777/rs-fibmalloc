@@ -547,7 +547,8 @@ impl ValueInitialised for Window {
 /// have encountered is API surface that lies about capability. Demoting it means a later sub-unit outside this
 /// module cannot call it and be surprised; `crate::` callers see the `debug_assert` fire.
 ///
-/// Two prerequisites are outside this lane's file ownership, and U2 cannot land this body without them:
+/// Two things stood between U1 and this body; both are now settled, and the second was settled by proving my
+/// own stated reason for it wrong:
 ///
 /// 1. `__fib_map`/`__fib_unmap` existed as **private** `region::map` and `region::unmap`. RESOLVED in
 ///    `4ee4345`: both are `pub(crate)` now, at `region.rs:187` and `region.rs:212`. Those are the *post-edit*
@@ -573,8 +574,9 @@ impl ValueInitialised for Window {
 /// that same size. It must never be passed to `va::release`.
 #[allow(dead_code, reason = "U1 stub: no arena body calls it until U2 implements the mapping")]
 pub(crate) fn metadata<T: ValueInitialised>() -> Option<NonNull<T>> {
-    // TODO(phase4-u2-metadata): implement `arena.hpp:91`-`:95` once `region::map`/`unmap` are visible here:
-    //   let p = crate::region::map(size_of::<T>(), PROT_READ | PROT_WRITE);   // fib_region.hpp:26-31
+    // TODO(phase4-u2-metadata): implement `arena.hpp:91`-`:95`. Both prerequisites are gone - `region::map`
+    // and `region::unmap` are `pub(crate)` as of master `4ee4345` - so this body is now this lane's work:
+    //   let p = crate::region::map(size_of::<T>(), PROT_READ | PROT_WRITE);   // fib_region.hpp
     //   if p.is_null() { return None; }
     //   // SAFETY: fresh RW mapping, `T: ValueInitialised` gives the `T{}` state, no other owner exists.
     //   Some(unsafe { core::ptr::write(p.cast::<T>(), T::value_initialised());
