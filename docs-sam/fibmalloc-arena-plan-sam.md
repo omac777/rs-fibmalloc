@@ -114,22 +114,22 @@ Re-run it rather than trusting this table; the command is in §11.
 | 207–217 | `unlink_run` | U3 | port |
 | 220–226 | `list_run` | U3 | port |
 | 229–244 | `can_reclaim` | U3 | port |
-| 247–273 | `reclaim_subtree` | U3 | port |
+| 247–273 | `reclaim_subtree` | U3b | skip: `SUBTREE_RECLAIM` false (`config.rs:316`, asserted `:448`), upstream `if constexpr` no-op |
 | 276–293 | `reclaim_for` | U3 | port |
 | 296–339 | `reserve_run` | U3 | port |
 | 342–348 | `publish_run` | U4 | port; `start[]` release writes |
 | 351–366 | `advance_window` | U2 | port |
 | 369–374 | `untrack_window` | U2 | port |
 | 377–398 | `discard_window` | U2 | port |
-| 401–431 | `release_run` | U4 | port; hint + `start[]` clears |
+| 401–431 | `release_run` | U3 | port; hint + `start[]` clears (pulled forward, see lane §2) |
 | 434–458 | `new_small` | U4 | port |
-| 462–467 | `spill_hot` | U4 | port |
-| 470–481 | `vacate_slot` | U4 | port |
+| 462–467 | `spill_hot` | U3b | port (pulled forward with `take_parked`, lane §2 item 4) |
+| 470–481 | `vacate_slot` | U3b | port (pulled forward; `release_run`+`list_run` are its floor) |
 | 484–491 | `cache_slot` | U4 | port |
-| 494–497 | `store_slot` | U4 | port |
+| 494–497 | `store_slot` | U3b | port (pulled forward; bottoms out in `Magazine::put`, `runs.rs:655`) |
 | 500–525 | `take_slot` | U4 | port |
 | 528–533 | `small` | U4 | port |
-| 536–549 | `take_parked` | U3 | port |
+| 536–549 | `take_parked` | U3b | port; with `spill_hot`->`store_slot`->`vacate_slot` as one chain |
 | 552–559 | `park` | U3 | port |
 | 562–573 | `cache_whole` | U5 | port |
 | 576–595 | `whole` | U5 | port |
@@ -169,7 +169,7 @@ Re-run it rather than trusting this table; the command is in §11.
 | 1170–1176 | `total_usage_of_class<Sz>` | U9 | atomics, §3 |
 | 1179–1182 | `__available_buffer` | U9 | atomics, §3 |
 | 1185–1217 | `resize` | U10 | port; owns a gate for the whole body |
-| 1221–1256 | `evict` | U10 | port |
+| 1221–1256 | `evict` | U3 | port (pulled forward; `reclaim_for` calls it at `arena.rs:2732`) |
 | 1259–1282 | `freeze(byte*)` | U11 | port; takes `Exclusive` |
 | 1285–1288 | `freeze(chunk)` | U11 | port |
 | 1291–1294 | `freeze(byte*, usize)` | U11 | port |
