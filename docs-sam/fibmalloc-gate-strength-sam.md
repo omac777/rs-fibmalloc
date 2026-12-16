@@ -56,6 +56,17 @@ chapter was renamed; it lives under `src/unpriv/`, not `src/`, which is why the 
 - `ztso-sam.adoc` (2236 bytes) - Ztso/RVTSO.
 - `rvwmo-sam.adoc` (30082 bytes), `memory-models-sam.adoc` (510 bytes).
 
+Those are scratch paths, so they are disposable and their *line numbers* are the fragile
+part of the citations below. Two defences, both recorded: the canonical upstream fetch
+path is
+`https://raw.githubusercontent.com/riscv/riscv-isa-manual/main/src/unpriv/<name>.adoc`
+(the same convention `docs-sam/riscv-fence-encodings-sam.md:253` uses for
+`zihintpause.adoc`), and the quoted text is reproduced verbatim in this document, so the
+prose does not depend on the scratch copy surviving. `§1.1` and `§1.4`'s quotes are
+additionally carried by the committed
+`docs-sam/riscv-fence-encodings-sam.md:201-203` and `:217`; `§1.2`'s is not, so that one
+quote stands on this document alone.
+
 ### 1.1 FENCE has ten meaningful encodings; the other seven are no-ops
 
 `mm-explanatory-sam.adoc:651-655`, quoted verbatim:
@@ -96,6 +107,50 @@ in the bare `store(Release)`/`load(Acquire)` spelling supplies that edge on a
 weakly-ordered hart. That is why `gate.rs` carries a separate fence rather than
 relying on the Acquire load. §3 measures this: the unfenced pair violates
 violently.
+
+**Measured, not just argued** (§2.4.1, `probes-sam/cas-lowering-sam.rs`). The
+compiler agrees with the paragraph above in a way that is easy to miss. The function
+there writes `load(Acquire)` then `store(Release)` then `swap(AcqRel)` on an
+`AtomicUsize`, and that is what comes out:
+
+```
+load_release_store:
+    ld     a1, 0(a0)            # scalar load, no ordering bit of its own
+    fence  r,rw                 # 0x0230000f  = the "acquire", a separate instruction
+    fence  rw,w                 # 0x0310000f  = the "release"
+    addi   a1, a1, 1
+    sd     a1, 0(a0)            # scalar store, no ordering bit of its own
+    amoswap.d.aqrl a0, a1, (a0) # an RMW *does* carry ordering in its encoding
+```
+
+The fences come out adjacent because the two accesses are adjacent in the source and
+the order is preserved: `ld`, then its acquire fence, then the release fence, then `sd`,
+exactly the source order `load`/`store`/`swap` with nothing sunk or reordered. Each fence
+sits on the correct side of its access, which is what the pred/succ sets require: an
+acquire needs the fence *after* the load, a release needs it *before* the store. Note the
+probe's order is the reverse of the gate's (`gate.rs:440` does store-then-fence-then-load,
+this function does load-then-store), so this listing is evidence about the *encodings* a
+scalar acquire and a scalar release compile to, and not about the ordering of the gate's
+own pair. The hazard shape is §3's job; what matters here is that neither one-sided
+encoding can express it.
+
+Read those encodings against the pred/succ layout in
+`docs-sam/riscv-fence-encodings-sam.md` §"The values": `fence r,rw` is pred={r},
+succ={r,w} and `fence rw,w` is pred={r,w}, succ={w}. Neither can carry a
+store-to-load edge. A fence orders accesses *before* it against accesses *after* it,
+so to hold a store above a load a single fence needs w in pred **and** r in succ. The
+fence-a-compiler-uses-for-`acquire` and the one it uses for `release` both fail that
+test: `fence r,rw` has no w in pred, so a preceding store is not in the set it orders;
+`fence rw,w` has no r in succ, so a following load is not in it. Enumerating the nine
+non-trivial forms (§1.1) gives exactly four that qualify, and §3.1 independently
+reports the same four from the measurement side: `fence w,r`, `fence w,rw`,
+`fence rw,r`, `fence rw,rw`. The other five non-trivial forms lack one of the two
+bits. `fence.tso` (`fm=8`, pred={rw}, succ={rw}) is the tenth encoding, outside the
+nine, and it does have both bits.
+So the fence the gate writes is not decoration around an ordering the accesses already
+carry: for a scalar access the one-sided fence *is* the whole mechanism, and the
+acquire/release pair still does not close the StoreLoad corner. This is the ISA half of
+§3's measurement, obtained without a board.
 
 ### 1.4 What Ztso actually is, and why it is not available here
 
@@ -219,15 +274,24 @@ and `grep -c ztso` / `grep -c zihintpause` over it both return **0**.
 ### 2.4.1 The risk is latent, not live: nothing in this crate emits `fence.tso`
 
 The lowering rule in §2.2 is real but unused, and that distinction changes what the
-measurement is evidence for. Reproduced this session on an isolated scratch probe
-(`$JCODE_SCRATCH_DIR/strength-sam/casprobe-sam.rs`, built `rustc -O --edition 2021
---crate-type=cdylib --emit asm`):
+measurement is evidence for. Reproduced this session and committed as
+`probes-sam/cas-lowering-sam.rs` (build line in its header; `--crate-type=lib
+--emit asm --emit obj`, no board needed):
 
 - `compare_exchange_weak(.., AcqRel, Acquire)` emits `lr.d.aq` / `sc.d.rl` and **no
-  fence instruction at all** (0 matches for `fence` in that function body). On this
-  target a CAS carries its ordering in the LR/SC bit encoding, not in a FENCE.
+  fence instruction at all**. On this target a CAS carries its ordering in the
+  LR/SC bit encoding, not in a FENCE.
+- `compare_exchange` (the strong spelling) emits the **same two instructions with the
+  same bit fields** (`0x140536af` / `0x1ab5372f`), so the weak/strong distinction
+  changes nothing here. Measured rather than assumed, because the first draft of this
+  sentence said `compare_exchange` while the probe had only ever run `compare_exchange_weak`.
+- `compare_exchange(.., SeqCst, SeqCst)` emits `lr.d.aqrl` (`0x160536af`) / `sc.d.rl`, i.e.
+  the backend *can* encode a stronger RMW. The plain `aq` above is therefore a
+  consequence of the AcqRel spelling, not a backend limitation.
 - an explicit `core::sync::atomic::fence(Ordering::AcqRel)` compiled in the same crate
-  *does* emit `fence.tso`.
+  *does* emit `fence.tso` (`0x8330000f`).
+- the scalar `load(Acquire)` / `store(Release)` pair emits `fence r,rw` and `fence rw,w`
+  as separate instructions, quoted in §1.3.
 
 So the defensible statement is: **LLVM would lower an explicit `fence(AcqRel)` to
 `fence.tso`, and this crate does not write one.** `grep` over `fibmalloc-core/src/`
@@ -245,19 +309,123 @@ repo `target/` untouched), then `ar x` on
 (215,996 bytes, 3 members) and `objdump -d` over the members:
 
 ```
-29  0x0230000f  fence r,rw      (acquire, from acquire/release atomic ops)
-28  0x0310000f  fence rw,w      (release)
- 3  0x0330000f  fence rw,rw     (SeqCst: the gate fences)
+29  0x0230000f  fence r,rw      (acquire: the ordering std emits per acquire load)
+28  0x0310000f  fence rw,w      (release: same, per release store)
+ 3  0x0330000f  fence rw,rw     (SeqCst: the gate fences, gate.rs:303 and :440)
  0  0x8330000f  fence.tso       <-- none
 ```
 
-The scan is sensitive rather than vacuously empty: it finds 60 fences in total, and
-the three `fence rw,rw` disassemble one apiece inside `Gate::acquire`,
-`Gate::try_acquire_exclusive`, and `Gate::exclusive_with_barrier_result` - all three
-`pub` and all defined before the `#[cfg(test)]` block at `gate.rs:460`, so they are
-production code. Three instances from two source sites is what inlining `owner_barrier`
-and `Exclusive::new` into multiple entry points predicts. No `fence.tso` anywhere, and
-the other two members (`lib.rmeta`, `lib.rmeta-link`) contribute 0 fences each.
+The first two lines are now *explained* rather than merely labelled. 29 acquire and
+28 release fences outnumber the 3 hand-written SeqCst fences by an order of magnitude
+because they are not hand-written: `probes-sam/cas-lowering-sam.rs` shows that a
+scalar `load(Acquire)` / `store(Release)` compiles to a plain `ld` / `sd` plus a
+one-sided FENCE (§1.3, §2.4.1). The census is therefore counting the compiler's
+ordering mechanism for acquire/release atomics, and only the 3 `fence rw,rw` trace to
+a `fence(Ordering::SeqCst)` in the source. A reader who assumed 57 source-level
+acquire/release fences exist in this crate would be wrong; the number is a property
+of the lowering, and it scales with how many acquire/release *accesses* get inlined,
+which is the same artifact-sensitivity the encodings doc records for its own counts.
+
+The scan is sensitive rather than vacuously empty: it finds 60 fences in total. Re-derived
+here from the extracted member (`ar x`, one `rcgu.o` of 211,072 bytes plus `lib.rmeta` and
+`lib.rmeta-link`, which contribute 0 fences each), and the census reproduces exactly: 29
+`fence r,rw`, 28 `fence rw,w`, 3 `fence rw,rw`, 0 `fence.tso`.
+
+Which functions hold the three sites needs care, because I got it wrong in this paragraph
+in *both* directions before settling it. The three `fence rw,rw` instructions live in three
+ELF sections, named after the function rustc was codegen'ing:
+`.text...gateNtB2_4Gate7acquire`, `...4Gate21try_acquire_exclusive`, and
+`...4Gate29exclusive_with_barrier_result`. But the symbol *label* objdump prints at offset 0
+of the first section is `gateNtB5_5Owner3new`, and `llvm-nm` lists `Gate::acquire`,
+`Owner::new`, and both borrower entry points as `T` symbols in this object. There is no
+section named `Owner3new` at all (`llvm-objdump -h | grep -c Owner3new` is 0), so
+`Owner::new` has no separate code of its own here: `Gate::acquire` (`gate.rs:215-217`) is a
+one-line forwarder whose body *is* the inlined `Owner::new`, whose body calls
+`owner_barrier()` at `gate.rs:345`. So "`Gate::acquire`" is correct at section level and
+"`Owner::new`" is correct at inlined-frame level, and they are the same code. The mapping
+that actually matters is to the two source sites:
+
+| source site | instances | sections holding them |
+|---|---|---|
+| `gate.rs:303` `owner_barrier()` | 1 | `Gate::acquire` (inlined `Owner::new`, called at `:345`) |
+| `gate.rs:440` `Exclusive::new` | 2 | `Gate::try_acquire_exclusive`, `Gate::exclusive_with_barrier_result` |
+
+All three carrying functions are `pub` and all are defined before the `#[cfg(test)]` block
+at `gate.rs:460`, so they are production code. The two borrower entry points differ only in
+that one injects the barrier outcome, which is why the same `Exclusive::new` fence appears
+twice.
+
+The owner side, `Gate::acquire` section, `a0` = `&self`, byte 1 = `active`, byte 2 =
+`requested` (`gate.rs:133` and `:135`, field 0 being the `borrowers` spin lock at `:119`).
+Loads, stores, and fences only:
+
+```
+ 0: lb    a1, 0x1(a0)                <- active.load(Relaxed)   gate.rs:339, emits no fence
+ c: li    a2, 0x1
+ e: fence rw, w        0x0310000f   <- ordering std adds for the Release store below
+12: sb    a2, 0x1(a0)                <- active = true          gate.rs:344
+16: fence rw, rw       0x0330000f   <- owner_barrier(), gate.rs:303, inlined at :345
+1a: lb    a3, 0x2(a0)                <- requested.load(Acquire) gate.rs:346
+1e: fence r, rw        0x0230000f   <- ordering std adds for that Acquire load
+...
+24: fence rw, w        0x0310000f
+28: sb    zero, 0x1(a0)              <- active = false          gate.rs:351
+2e: fence w, 0         0x0100000f   <- pause, Zihintpause (section 2.3)
+32: lb    a3, 0x2(a0)                <- requested.load(Acquire) gate.rs:352, once per iteration
+36: fence r, rw        0x0230000f
+```
+
+The borrower side, `Gate::try_acquire_exclusive`, same register and offset conventions:
+
+```
+30: li    a1, 0x1
+32: fence rw, w        0x0310000f   <- ordering for requested.store(true, Release) :423
+36: sb    a1, 0x2(a0)                <- requested = true        gate.rs:423
+3a: fence rw, rw       0x0330000f   <- the gate's fence(SeqCst), gate.rs:440
+3e: lb    a1, 0x1(a0)                <- active.load(Acquire)     gate.rs:441
+42: fence r, rw        0x0230000f
+...
+48: fence w, 0         0x0100000f   <- pause, reload loop head
+4c: lb    a1, 0x1(a0)                <- reload active, per iteration
+50: fence r, rw        0x0230000f
+```
+
+Both Dekker halves are therefore present in the shipped object rather than only asserted
+from a source reading: the owner publishes `active` then reads `requested` across a
+`fence rw,rw`, and the borrower publishes `requested` then reads `active` across the same
+encoding.
+
+Branch targets are deliberately left out of both listings, because in this **unlinked** `.o`
+objdump does not apply the relocations and prints impossible targets. The section carries 3
+entries (`llvm-readelf -r`): 1 `R_RISCV_RVC_BRANCH` at offset `0x4` -> `0xc`, and 2
+`R_RISCV_RVC_JUMP` at `0x2c` -> `0x32` and `0x3c` -> `0xe`. Against that, objdump prints
+`beqz a1, 0x4` (a branch to itself) and `j 0x2c` / `j 0x3c` (also self-loops). So the printed
+targets are not merely unclear, they are wrong; only the relocation records are trustworthy.
+Applying them, `0x3c -> 0xe` is the back-off re-asserting `active`, which matches the comment
+at `gate.rs:350`: "clear, wait for the borrower to finish, then re-assert". So the
+relocations independently corroborate the source structure. The instruction offsets,
+encodings, and operand registers quoted above are unaffected by all of this. Full bodies for
+all three sections, plus the relocation table, are in
+`docs-sam/data/gate-strength-rlib-dis-sam.txt`.
+
+Three things fall out of that listing, none of them visible from the source alone:
+
+1. The gate's `fence(SeqCst)` is *not* the only fence on the path. A scalar
+   `store(Release)` and a scalar `load(Acquire)` each cost their own one-sided fence, so
+   the fast path pays three FENCE instructions where the source writes one. That is the
+   mechanism behind 57 of the 60 in the census, and the reason the field comment at
+   `gate.rs:131-132` ("Only acquire and release cost a fence, and those are the sites
+   upstream asked for a fence at anyway") is describing this exact lowering rather than a
+   CAS bit field.
+2. The Dekker pair is genuinely present in shipped codegen on both sides: `sb 0x1(a0)`
+   (active) then `lb 0x2(a0)` (requested) across `fence rw,rw` in `Gate::acquire`, and
+   `sb 0x2(a0)` (requested) then `lb 0x1(a0)` (active) across the same encoding in
+   `Gate::try_acquire_exclusive`. That is the shape §0 and §2.1 claim, read out of the
+   object rather than inferred from the source.
+3. The two flags are `0x1(a0)` and `0x2(a0)`: adjacent *bytes* of one struct, so one cache
+   line, which is the adjacent layout of §3, not the split one. The split layout is the
+   sensitivity amplifier, and this listing is the independent confirmation of why §3.0
+   treats the split result as the conservative one.
 
 Artifact identity, since a bare "29/28/3" is not reproducible without it: this is the
 rustc-produced rlib in the build directory
@@ -619,28 +787,65 @@ context; the contended barrier-cost analysis is a settled, separate lane and is 
 re-run here.
 
 ```
-release+acquire (no barrier)        43.93 ns/round   <- baseline, but broken pair
-control: empty asm clobber          44.07 ns/round
-control: nop                        43.89 ns/round
-control: nop x3                     43.86 ns/round
-control: nop x8                     43.75 ns/round
-control: fence 0,0                  50.76 ns/round   <- no-op fence, still pays fence cost
-release+fence(Acquire)              50.76 ns/round
-release+fence(Release)              50.61 ns/round
-raw fence r,rw                      50.58 ns/round
-raw fence w,r                       50.61 ns/round
-raw fence rw,r                      50.56 ns/round
-raw fence w,rw                      50.66 ns/round
-raw fence w,w                       50.77 ns/round
-raw fence r,r                       50.92 ns/round
-raw fence rw,rw                     50.77 ns/round
-gate today (fence SeqCst)           50.76 ns/round
-fence(AcqRel) -> fence.tso          50.94 ns/round
-SC store + SC load                  58.58 ns/round
-AcqRel swap + Acq load              38.42 ns/round   <- cheapest correct RMW form
-SeqCst swap + Relaxed load          31.36 ns/round   <- payload-broken, do not use
-SC ops PLUS fence(SeqCst)           66.21 ns/round
+shape (fences emitted)             fences  ns/round
+release+acquire (no barrier)           3    43.93   <- baseline, but broken pair
+control: empty asm clobber             3    44.07
+control: nop                           3    43.89
+control: nop x3                        3    43.86
+control: nop x8                        3    43.75
+control: fence 0,0                     4    50.76   <- no-op fence, still pays fence cost
+release+fence(Acquire)                 4    50.76
+release+fence(Release)                 4    50.61
+raw fence r,rw                         4    50.58
+raw fence w,r                          4    50.61
+raw fence rw,r                         4    50.56
+raw fence w,rw                         4    50.66
+raw fence w,w                          4    50.77
+raw fence r,r                          4    50.92
+raw fence rw,rw                        4    50.77
+gate today (fence SeqCst)              4    50.76
+fence(AcqRel) -> fence.tso             4    50.94
+SC store + SC load                     6    58.58
+AcqRel swap + Acq load                 2    38.42   <- cheapest correct RMW form
+SeqCst swap + Relaxed load             1    31.36   <- payload-broken, do not use
+SC ops PLUS fence(SeqCst)              7    66.21
 ```
+
+The `fences` column is new and it changes how the table should be read. It is the count of
+FENCE instructions actually emitted, measured by disassembly this session on isolated
+per-shape transcriptions of the probe's `owner_round` arms
+(`probes-sam/cost-shapes-sam.rs`, `--crate-type=lib --emit obj`, no board needed; the shape
+labels map to the probe's `cost_one::<BAR, MODE>` instantiation order at
+`probes-sam/gate-strength-sam.rs:506-526`).
+
+The consequence: the row labelled "release+acquire (no barrier)" is true of the source and
+**false of the object**. It already contains three fences, because a scalar
+`store(Release)` and `load(Acquire)` each cost their own one-sided FENCE on this target
+(§1.3, §2.5). Nothing here is a fence-free baseline. So:
+
+- Every row in the middle block (the twelve fence spellings, including `fence 0,0` and
+  `fence.tso`) emits *exactly four* fences: the three the MODE=0 accesses always cost, plus
+  one barrier. All twelve land in 50.56-50.94 ns. That is why "no fence form is cheaper than
+  another" holds so tightly: they are not twelve different costs measured to agree, they are
+  the same fence count twelve times, and one of those twelve (`fence 0,0`) is an encoding the
+  ISA calls a no-op.
+- The four nop/clobber controls emit three fences and land in 43.75-44.07, i.e. the same
+  range as the MODE=0 baseline. Adding an instruction changes nothing; the step from 3 fences
+  to 4 is the 6.8 ns the probe header already records per fence.
+- Sorted by count, the whole table is strictly monotonic in ns/round, at roughly 6-7 ns per
+  additional fence.
+
+So §4 is measuring how many FENCE instructions the compiler emitted, not which fence spelling
+is cheap. The gate's marginal cost is the 3-to-4 step, 43.93 -> 50.76 = 6.83 ns, which the
+old table already implied but labelled as "the cost of a barrier" when it is the cost of one
+FENCE instruction on top of three that were always there. The lever is therefore to *remove*
+one of the four (§5 notes the RMW form at 2 fences, 38.42 ns), not to pick a weaker spelling,
+which cannot help because all four-fence spellings already cost identically.
+
+Caveat on the monotonicity claim: the two AMO rows publish with `amoor.w.aqrl` (an
+`AtomicBool` RMW is a word AMO, not a doubleword one), so they differ from the scalar rows in
+access width *and* fence count at once. The correlation survives that; a causal per-fence
+price does not, which is why the counts are reported rather than a fitted slope.
 
 No fence form is cheaper than another: every FENCE encoding costs 50.6-50.9 ns,
 **including `fence 0,0`** - a no-op still pays the full drain. So there is no
@@ -804,15 +1009,26 @@ above the single-hart cost.
 
 Verified this session (file lengths checked before citation):
 `gate.rs` 515 lines; `gate-strength-sam.rs` 699; `gate-fence-codegen-sam.rs` 184;
-`extract-lowering-sam.sh` 38; `fence-relaxed-rejected-sam.rs` 10.
+`extract-lowering-sam.sh` 38; `fence-relaxed-rejected-sam.rs` 10; `cas-lowering-sam.rs`
+116; `cost-shapes-sam.rs` 130. The three new `probes-sam/` files are cited by name rather
+than by line range, and all four files are pinned in `scripts/pins-sam.txt` so a future
+in-place edit that renumbers them fails the gate. `gate-strength-sam.rs` is pinned at 699
+because this document cites four coordinates into it (`:96`, `:263-315`, `:506-526`,
+`:666-674`).
 
-Rust source citations below come from the only installed tree that ships
-`rust-src`, `~/.rustup/toolchains/nightly-2026-08-02-riscv64gc-unknown-linux-gnu/`. The
-binaries were built by the default `nightly-riscv64gc-unknown-linux-gnu` (rustc
-1.102.0-nightly, 2026-12-12), which has no source component installed. That is a
+Rust source citations below come from
+`~/.rustup/toolchains/nightly-2026-08-02-riscv64gc-unknown-linux-gnu/`, one of *two*
+installed trees that ship `rust-src`. The other is
+`nightly-2026-04-16-riscv64gc-unknown-linux-gnu`, and naming the tree matters: its
+`core/src/sync/atomic.rs` is 4508 lines against 4621 here, so `:4489` is a blank line
+there and every `atomic.rs` number below belongs to 2026-08-02. The `mpmc` files, by
+contrast, are 569 and 668 lines in both trees with the cited pairs identical, so those
+citations are not tree-sensitive. Neither the `1.9x`/`stable` toolchains nor the default
+`nightly-riscv64gc-unknown-linux-gnu` has a source component installed. That is a
 version gap worth stating: these *prose* citations are from 2026-08-02, while every
 *lowering* claim in §2 was read directly out of the binary the building toolchain
-produced, so none of it depends on the two trees agreeing.
+produced (rustc 1.102.0-nightly, 2026-12-12), so none of it depends on the two trees
+agreeing.
 
 `core/src/sync/atomic.rs` 4621 lines: `pub const fn fence(order)` at `:4489`, arms
 `:4493-4496`, `Relaxed => panic!("there is no such thing as a relaxed fence")` at

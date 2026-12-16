@@ -1,0 +1,208 @@
+# Gate fence-site disassembly, production release rlib (riscv64gc).
+# Source: libchk-target-sam/release/build/fibmalloc-core/09ebe0f72feca9f7/out/
+#   libfibmalloc_core-09ebe0f72feca9f7.rlib (215,996 bytes, 3 members)
+# Commands: ar x <rlib> ; llvm-objdump -d fibmalloc_core-*.rcgu.o > dis.txt ; this script
+# Toolchain: rustc 1.102.0-nightly (fb83c26bd 2026-12-12), --release, riscv64gc-unknown-linux-gnu
+# Members lib.rmeta (600 B) and lib.rmeta-link (544 B) hold no code, hence 0 fences.
+# Cited by docs-sam/fibmalloc-gate-strength-sam.md section 2.5.
+
+## fence census over the single rcgu.o
+     29 fence r, rw
+     28 fence rw, w
+      3 fence rw, rw
+(total fences = 60; 0 fence.tso; the 3 fence rw,rw are the source-level gate fences)
+
+## section-name vs symbol-label disagreement (why attribution needs care)
+# llvm-nm lists all four as T symbols at object-relative address 0:
+  0000000000000000 T _RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive
+  0000000000000000 T _RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate29exclusive_with_barrier_result
+  0000000000000000 T _RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate7acquire
+  0000000000000000 T _RNvMs1_NtCs6RwetMtIVKu_14fibmalloc_core4gateNtB5_5Owner3new
+# But there is NO section named Owner3new:
+  llvm-objdump -h | grep -c Owner3new = 0
+# Owner::new is inlined into the section named after its only caller, Gate::acquire.
+
+## every fence with its owning section
+      1 _14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive:         14: 0100000f     	fence	w, 0
+      1 _14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive:         1c: 0230000f     	fence	r, rw
+      1 _14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive:         32: 0310000f     	fence	rw, w
+      1 _14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive:         3a: 0330000f     	fence	rw, rw
+      1 _14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive:         42: 0230000f     	fence	r, rw
+      1 _14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive:         48: 0100000f     	fence	w, 0
+      1 _14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive:         50: 0230000f     	fence	r, rw
+      1 6RwetMtIVKu_14fibmalloc_core4syncNtB2_8SpinLock7acquire:         14: 0100000f     	fence	w, 0
+      1 6RwetMtIVKu_14fibmalloc_core4syncNtB2_8SpinLock7acquire:         1c: 0230000f     	fence	r, rw
+      1 6RwetMtIVKu_14fibmalloc_core4syncNtB2_8SpinLock7release:          0: 0310000f     	fence	rw, w
+      1 _9ExclusiveNtNtNtCs76hugqryu85_4core3ops4drop4Drop4drop:          2: 0310000f     	fence	rw, w
+      1 Cs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate9is_active:          8: 0230000f     	fence	r, rw
+      1 lloc_core4gateNtB2_4Gate29exclusive_with_barrier_result:         14: 0100000f     	fence	w, 0
+      1 lloc_core4gateNtB2_4Gate29exclusive_with_barrier_result:         1c: 0230000f     	fence	r, rw
+      1 lloc_core4gateNtB2_4Gate29exclusive_with_barrier_result:         32: 0310000f     	fence	rw, w
+      1 lloc_core4gateNtB2_4Gate29exclusive_with_barrier_result:         3c: 0330000f     	fence	rw, rw
+      1 lloc_core4gateNtB2_4Gate29exclusive_with_barrier_result:         44: 0230000f     	fence	r, rw
+      1 lloc_core4gateNtB2_4Gate29exclusive_with_barrier_result:         4c: 0100000f     	fence	w, 0
+      1 lloc_core4gateNtB2_4Gate29exclusive_with_barrier_result:         54: 0230000f     	fence	r, rw
+      1 lloc_core4gateNtB2_4Gate29exclusive_with_barrier_result:         62: 0310000f     	fence	rw, w
+      1 lloc_core4gateNtB2_4Gate29exclusive_with_barrier_result:         6a: 0310000f     	fence	rw, w
+      1 NtB5_5GuardNtNtNtCs76hugqryu85_4core3ops4drop4Drop4drop:          2: 0310000f     	fence	rw, w
+      1 NtB5_5OwnerNtNtNtCs76hugqryu85_4core3ops4drop4Drop4drop:          8: 0310000f     	fence	rw, w
+      1 NtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate7acquire:         16: 0330000f     	fence	rw, rw
+      1 NtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate7acquire:         1e: 0230000f     	fence	r, rw
+      1 NtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate7acquire:         24: 0310000f     	fence	rw, w
+      1 NtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate7acquire:         2e: 0100000f     	fence	w, 0
+      1 NtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate7acquire:         36: 0230000f     	fence	r, rw
+      1 NtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate7acquire:          e: 0310000f     	fence	rw, w
+      1 p_glueNtNtCs6RwetMtIVKu_14fibmalloc_core4sync5GuardEBF_:          2: 0310000f     	fence	rw, w
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va14carve_reserved:         50: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va4base:                    18: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va4base:                    22: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va4base:                    34: 0100000f     	fence	w, 0
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va4base:                    3c: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va4base:                    cc: 0310000f     	fence	rw, w
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va4base:                    d6: 0310000f     	fence	rw, w
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va5carve:                   6a: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va5reuse:                   10: 0100000f     	fence	w, 0
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va5reuse:                  110: 0310000f     	fence	rw, w
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va5reuse:                  142: 0310000f     	fence	rw, w
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va5reuse:                   18: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va5reuse:                  18a: 0310000f     	fence	rw, w
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va5reuse:                   5e: 0310000f     	fence	rw, w
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va7release:                10a: 0310000f     	fence	rw, w
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va7release:                 64: 0100000f     	fence	w, 0
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va7release:                 6c: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core2va7release:                 de: 0310000f     	fence	rw, w
+      1 RNvNtCs6RwetMtIVKu_14fibmalloc_core6region11index_range:        100: 0310000f     	fence	rw, w
+      1 RNvNtCs6RwetMtIVKu_14fibmalloc_core6region11index_range:        128: 0310000f     	fence	rw, w
+      1 RNvNtCs6RwetMtIVKu_14fibmalloc_core6region11index_range:        176: 0310000f     	fence	rw, w
+      1 RNvNtCs6RwetMtIVKu_14fibmalloc_core6region11index_range:        1e6: 0310000f     	fence	rw, w
+      1 RNvNtCs6RwetMtIVKu_14fibmalloc_core6region11index_range:         6e: 0310000f     	fence	rw, w
+      1 RNvNtCs6RwetMtIVKu_14fibmalloc_core6region11index_range:         cc: 0310000f     	fence	rw, w
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core6region4back:                88: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core6region6lookup:              34: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core6region6lookup:              54: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core6region6lookup:              6c: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core6region6lookup:              84: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core6region6lookup:              9c: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core6region6lookup:              b4: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core6region6lookup:              d2: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core6region7publish:             34: 0100000f     	fence	w, 0
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core6region7publish:             3c: 0230000f     	fence	r, rw
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core6region7publish:             74: 0310000f     	fence	rw, w
+      1 _RNvNtCs6RwetMtIVKu_14fibmalloc_core6region7publish:             c6: 0310000f     	fence	rw, w
+      1 s2_NtCs6RwetMtIVKu_14fibmalloc_core4syncNtB5_5Guard3new:         14: 0100000f     	fence	w, 0
+      1 s2_NtCs6RwetMtIVKu_14fibmalloc_core4syncNtB5_5Guard3new:         1c: 0230000f     	fence	r, rw
+      1 vMs2_NtCs6RwetMtIVKu_14fibmalloc_core4runsNtB5_3Run3has:         12: 0230000f     	fence	r, rw
+      1 vMs2_NtCs6RwetMtIVKu_14fibmalloc_core4runsNtB5_3Run3set:          a: 0310000f     	fence	rw, w
+      1 wetMtIVKu_14fibmalloc_core4gateNtB2_4Gate12is_requested:          8: 0230000f     	fence	r, rw
+
+## branch relocations for the Gate::acquire section (WHY objdump's printed targets are wrong)
+# Unlinked .o: R_RISCV_RVC_BRANCH entries exist, and objdump does not apply them.
+# objdump prints 'beqz a1, 0x4' at offset 0x4 (a self-branch); the reloc at 0x4 names
+# target 0xc, which is the 'li a2, 0x1' starting the publish path. Trust the relocs.
+Relocation section '.rela.text._RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate7acquire' at offset 0x195e8 contains 3 entries:
+0000000000000004  000000980000002c R_RISCV_RVC_BRANCH     000000000000000c .L0  + 0
+000000000000002c  000000a50000002d R_RISCV_RVC_JUMP       0000000000000032 .L0  + 0
+000000000000003c  0000009d0000002d R_RISCV_RVC_JUMP       000000000000000e .L0  + 0
+
+## full body: section .text._RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate7acquire
+Disassembly of section .text._RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate7acquire:
+
+0000000000000000 <_RNvMs1_NtCs6RwetMtIVKu_14fibmalloc_core4gateNtB5_5Owner3new>:
+       0: 00150583     	lb	a1, 0x1(a0)
+       4: c181         	beqz	a1, 0x4 <_RNvMs1_NtCs6RwetMtIVKu_14fibmalloc_core4gateNtB5_5Owner3new+0x4>
+       6: 0015b593     	seqz	a1, a1
+       a: 8082         	ret
+       c: 4605         	li	a2, 0x1
+       e: 0310000f     	fence	rw, w
+      12: 00c500a3     	sb	a2, 0x1(a0)
+      16: 0330000f     	fence	rw, rw
+      1a: 00250683     	lb	a3, 0x2(a0)
+      1e: 0230000f     	fence	r, rw
+      22: d2f5         	beqz	a3, 0x6 <_RNvMs1_NtCs6RwetMtIVKu_14fibmalloc_core4gateNtB5_5Owner3new+0x6>
+      24: 0310000f     	fence	rw, w
+      28: 000500a3     	sb	zero, 0x1(a0)
+      2c: a001         	j	0x2c <_RNvMs1_NtCs6RwetMtIVKu_14fibmalloc_core4gateNtB5_5Owner3new+0x2c>
+      2e: 0100000f     	fence	w, 0
+      32: 00250683     	lb	a3, 0x2(a0)
+      36: 0230000f     	fence	r, rw
+      3a: faf5         	bnez	a3, 0x2e <_RNvMs1_NtCs6RwetMtIVKu_14fibmalloc_core4gateNtB5_5Owner3new+0x2e>
+      3c: a001         	j	0x3c <_RNvMs1_NtCs6RwetMtIVKu_14fibmalloc_core4gateNtB5_5Owner3new+0x3c>
+
+
+## full body: section .text._RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive
+Disassembly of section .text._RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive:
+
+0000000000000000 <_RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive>:
+       0: 4685         	li	a3, 0x1
+       2: ffc57593     	andi	a1, a0, -0x4
+       6: 00351713     	slli	a4, a0, 0x3
+       a: 01877613     	andi	a2, a4, 0x18
+       e: 00e696bb     	sllw	a3, a3, a4
+      12: a001         	j	0x12 <_RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive+0x12>
+      14: 0100000f     	fence	w, 0
+      18: 00050703     	lb	a4, 0x0(a0)
+      1c: 0230000f     	fence	r, rw
+      20: fb75         	bnez	a4, 0x14 <_RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive+0x14>
+      22: 44d5a72f     	amoor.w.aq	a4, a3, (a1)
+      26: 00c7573b     	srlw	a4, a4, a2
+      2a: 0ff77713     	zext.b	a4, a4
+      2e: e301         	bnez	a4, 0x2e <_RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive+0x2e>
+      30: 4585         	li	a1, 0x1
+      32: 0310000f     	fence	rw, w
+      36: 00b50123     	sb	a1, 0x2(a0)
+      3a: 0330000f     	fence	rw, rw
+      3e: 00150583     	lb	a1, 0x1(a0)
+      42: 0230000f     	fence	r, rw
+      46: c181         	beqz	a1, 0x46 <_RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive+0x46>
+      48: 0100000f     	fence	w, 0
+      4c: 00150583     	lb	a1, 0x1(a0)
+      50: 0230000f     	fence	r, rw
+      54: f9f5         	bnez	a1, 0x48 <_RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate21try_acquire_exclusive+0x48>
+      56: 85aa         	mv	a1, a0
+      58: 8082         	ret
+
+
+## full body: section .text._RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate29exclusive_with_barrier_result
+Disassembly of section .text._RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate29exclusive_with_barrier_result:
+
+0000000000000000 <_RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate29exclusive_with_barrier_result>:
+       0: 862a         	mv	a2, a0
+       2: 9971         	andi	a0, a0, -0x4
+       4: 00361713     	slli	a4, a2, 0x3
+       8: 4785         	li	a5, 0x1
+       a: 01877693     	andi	a3, a4, 0x18
+       e: 00e7973b     	sllw	a4, a5, a4
+      12: a001         	j	0x12 <_RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate29exclusive_with_barrier_result+0x12>
+      14: 0100000f     	fence	w, 0
+      18: 00060783     	lb	a5, 0x0(a2)
+      1c: 0230000f     	fence	r, rw
+      20: fbf5         	bnez	a5, 0x14 <_RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate29exclusive_with_barrier_result+0x14>
+      22: 44e527af     	amoor.w.aq	a5, a4, (a0)
+      26: 00d7d7bb     	srlw	a5, a5, a3
+      2a: 0ff7f793     	zext.b	a5, a5
+      2e: e381         	bnez	a5, 0x2e <_RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate29exclusive_with_barrier_result+0x2e>
+      30: 4505         	li	a0, 0x1
+      32: 0310000f     	fence	rw, w
+      36: 00a60123     	sb	a0, 0x2(a2)
+      3a: c181         	beqz	a1, 0x3a <_RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate29exclusive_with_barrier_result+0x3a>
+      3c: 0330000f     	fence	rw, rw
+      40: 00160583     	lb	a1, 0x1(a2)
+      44: 0230000f     	fence	r, rw
+      48: 8532         	mv	a0, a2
+      4a: c181         	beqz	a1, 0x4a <_RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate29exclusive_with_barrier_result+0x4a>
+      4c: 0100000f     	fence	w, 0
+      50: 00160503     	lb	a0, 0x1(a2)
+      54: 0230000f     	fence	r, rw
+      58: f975         	bnez	a0, 0x4c <_RNvMNtCs6RwetMtIVKu_14fibmalloc_core4gateNtB2_4Gate29exclusive_with_barrier_result+0x4c>
+      5a: 8532         	mv	a0, a2
+      5c: 85b2         	mv	a1, a2
+      5e: 8082         	ret
+      60: 4501         	li	a0, 0x0
+      62: 0310000f     	fence	rw, w
+      66: 00060123     	sb	zero, 0x2(a2)
+      6a: 0310000f     	fence	rw, w
+      6e: 00060023     	sb	zero, 0x0(a2)
+      72: 85b2         	mv	a1, a2
+      74: 8082         	ret
+
+
