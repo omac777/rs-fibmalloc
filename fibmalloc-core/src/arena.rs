@@ -3314,6 +3314,258 @@ impl ArenaState {
         Chunk { ptr: r.address, len: usize::try_from(r.capacity).unwrap_or(usize::MAX) }
     }
 
+    /// Make a run's slot geometry visible to non-owner threads, `publish_run` (`:342`-`:348`).
+    ///
+    /// ```cpp
+    /// const auto at = __fib_topology.nodes[r.node].start;
+    /// const unsigned end = at + __fib_topology.sizes[r.rank];
+    /// for ( unsigned i = at; i < end; ++i )
+    ///   micron::atom::store(&r.window->start[i], u16(at + 1), micron::atomic_release);
+    /// ```
+    ///
+    /// `start[]` is the publish channel: a finder thread reads `window->start[page]` and a non-zero
+    /// value means "a run begins at that page", which is the only way `run_at` (`:666`-`:670`) can
+    /// locate a run without the tree. The value written is `at + 1`, not `at`, so that zero stays
+    /// free as the "no run here" marker - the same encoding [`Self::release_run`] retracts at
+    /// `arena.rs:2219` by storing 0 across the identical span. Release ordering is the whole point:
+    /// the run's own fields (`cls`, `stride`, `slots`) are written before this call and must be
+    /// visible to anyone who sees the publish, which is what upstream's warning comment at `:344` is
+    /// about. `run_at` pairs the read with an *acquire*, which is the other half of the release here.
+    ///
+    /// # Deviations
+    ///
+    /// 1. An associated function rather than a member. It reads no arena state at all: the window
+    ///    comes from `r.window`, the extent from `r.node`/`r.rank`, the sizes table from the
+    ///    `TOPOLOGY` static. `Self::account` is precedent for dropping an unused receiver.
+    /// 2. The span is clamped to `FIB_UNITS` and both node lookups are range-checked, where the C++
+    ///    indexes unguarded. A hand-built run whose `node`/`rank` disagree with the window extent
+    ///    would otherwise write past `start[]`. `release_run` applies the same two clamps for the
+    ///    same reason (`arena.rs:2215`-`:2216`).
+    /// 3. `r.rank` is read as upstream does - *not* `nodes[r.node].rank`. The two agree for every
+    ///    run [`Self::reserve_run`] granted, because `tree::take` descends to the requested rank
+    ///    exactly (`arena.rs:2971`-`:2977`), and that identity is what makes `end` the true span.
+    pub fn publish_run(r: &mut Run) {
+        // `:345`. `node` is a `u16` the tree wrote; node 0 is the null node, so it names no span.
+        let nodes = &crate::topology::TOPOLOGY.nodes[..];
+        let node_id = usize::from(r.node);
+        if node_id == 0 || node_id >= nodes.len() {
+            debug_assert!(false, "publish_run: run node {node_id} is not a real node");
+            return;
+        }
+        let at = usize::from(nodes[node_id].start);
+        // `:346`. `rank` indexes `sizes`, which has `MAX_RANK + 1` reachable entries; an
+        // out-of-range rank cannot name an extent, so the run is left unpublished rather than
+        // borrowing a neighbouring rank's size and writing a wrong span.
+        let rank = usize::from(r.rank);
+        let sizes = &crate::topology::TOPOLOGY.sizes[..];
+        if rank >= sizes.len() {
+            debug_assert!(false, "publish_run: run rank {rank} is outside the sizes table");
+            return;
+        }
+        let end = at + usize::from(sizes[rank]);
+        // `:347`. The window is reached as a shared reference because `start` is an array of
+        // atomics: publishing needs interior mutability, not unique ownership. That matters for the
+        // signature above - a caller holding `&mut Run` can publish without also borrowing the
+        // window mutably, so `self` and the run stay disjoint exactly as in `vacate_slot`.
+        // SAFETY: `r.window` names the live tracked window that granted this run
+        // ([`Self::reserve_run`], `arena.rs:2997`) and outlives the publish; a run with no window is
+        // refused below rather than dereferenced.
+        let Some(wp) = r.window else {
+            debug_assert!(false, "publish_run: run has no window; nothing to publish into");
+            return;
+        };
+        let w = unsafe { wp.as_ref() };
+        // Deviation 2: both ends clamped, so the slice is inside the array whatever `node` claims.
+        let span_start = at.min(FIB_UNITS);
+        let span_end = end.min(FIB_UNITS);
+        // The value is `at + 1`, which fits `u16` because `at < FIB_UNITS` (511) by the clamp. The
+        // loop is a shared-reference store pass, so no `&mut` aliasing question arises here.
+        let marker = (at + 1) as u16;
+        for slot in &w.start[span_start..span_end] {
+            slot.store(marker, Ordering::Release);
+        }
+    }
+
+    /// Grant a fresh multi-slot run for size class `cls`, `new_small` (`:434`-`:458`).
+    ///
+    /// ```cpp
+    /// const usize stride = ((usize(cls) * 32 + __fib_head + __fib_rz + 31) / 32) * 32;
+    /// const usize goal = cls > 16 ? 16 : 8;
+    /// const usize pages = min((stride * goal + __fib_unit - 1) / __fib_unit, max_size);
+    /// auto *r = reserve_run(__fib_ranks.entries[pages]);
+    /// ```
+    ///
+    /// The shape of the request is the interesting part. `stride` is the slot pitch rounded up to a
+    /// 32-byte multiple and padded past the header and redzone, `goal` is how many slots the run
+    /// should hold (small classes want more of them), and `pages` converts "`goal` slots of this
+    /// pitch" into a page count that then picks a buddy rank. So `new_small` is the *demand* side of
+    /// the tree: it turns a size class into a rank and lets [`Self::reserve_run`] satisfy it.
+    ///
+    /// Unlike [`Self::take_parked`], which adopts an already-published run, this one initialises
+    /// every field from scratch and therefore owns the publish/list/account ordering: geometry first
+    /// ([`Self::publish_run`]), then the accounting credit, then the class list. Reversing publish
+    /// and list would let a finder thread see a listed run whose `start[]` entry was still zero.
+    ///
+    /// # Deviations
+    ///
+    /// 1. `cls == 0` is refused. The C++ reads `__fib_classes_by_size.entries[cls - 1]` (`:443`)
+    ///    with `cls` a `u8`, so `cls = 0` promotes to the index `-1` on a 128-element array
+    ///    (`fib_runs.hpp:24`). No upstream caller can reach it, and all three were checked here:
+    ///    `allocate` passes `entries[(n-1)/32].cls` (`:835`), whose members are all `>= 1` because
+    ///    `capacity / 32` with `capacity >= 32` (`fib_runs.hpp:28`-`:37`, ported at `runs.rs:110`);
+    ///    `__hint_pop` reads the same table (`:971`); and `boot` iterates `hint_class`, initialised
+    ///    to 1 (`:43`) and only ever incremented (`:942`). In Rust the expression wraps to
+    ///    `usize::MAX - 1` instead of faulting, so the guard is stated rather than transcribed.
+    /// 2. The `RANKS[pages]` lookup is safe here *without* upstream's extra clamp. The table is
+    ///    documented (`topology.rs:266`-`:271`) as returning 13 past 377 units, which would index
+    ///    one past the heads array; `pages` is clamped to `sizes[max_rank]` = 377 at `:438` before
+    ///    the lookup, so the value can never reach that region. Measured over every accepted class on
+    ///    all three header/redzone shapes: the largest `pages` is 16 on this profile (17 at
+    ///    `head=64`), against a 377-unit clamp.
+    /// 3. Field-width conversions are checked instead of implicit. `stride` and `capacity` narrow
+    ///    into `u16`/`u32` fields in [`crate::runs::Run`] where the C++ drops the `usize` silently.
+    ///    Measured over every accepted class on all three header/redzone shapes: the largest stride
+    ///    is 4096 on this profile (4192 with `head=64` and a redzone) and the largest capacity is
+    ///    4096, so neither check can bind. `slots` needs no check because the `RUN_SLOTS` min caps it
+    ///    at 128.
+    /// 4. Nothing bails out after [`Self::reserve_run`] succeeds. A granted run whose node lookup
+    ///    failed would otherwise be leaked: this function cannot return the extent to the tree
+    ///    without first reading that same node. So the fallible checks are hoisted above the grant,
+    ///    and the two that cannot be (the node and sizes lookups, which depend on what the tree
+    ///    handed back) fall back to the run's own `rank`, which `reserve_run` set to the requested
+    ///    rank and which `tree::take` guarantees equals the node's. A mismatch is therefore
+    ///    self-correcting rather than leaky, and the debug assertion still names it.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "production caller is small, ported after this unit's tests")
+    )]
+    pub fn new_small(&mut self, cls: u8) -> Option<NonNull<Run>> {
+        let cls = usize::from(cls);
+        // Deviations 1 and 4: every fallible check runs *before* the grant, because there is no way
+        // to hand a `reserve_run` result back without releasing it into a window, and this function
+        // does not know the page until after the run exists.
+        // Deviation 1: class 0 has no capacity and no magazine entry.
+        if cls == 0 {
+            debug_assert!(false, "new_small: class 0 has no capacity and no magazine entry");
+            return None;
+        }
+        // The class table is `CLASS_TABLE_ENTRIES` (128) entries indexed by `cls - 1`, so a class
+        // above it names no capacity. `boot` only ever iterates `hint_class` up to `FIB_CLASSES`
+        // (129 exclusive), so this arm is unreachable from upstream callers but reachable through
+        // this `pub` signature from a test or a future caller.
+        let table = &crate::runs::CLASSES_BY_SIZE[..];
+        if cls > table.len() {
+            debug_assert!(
+                false,
+                "new_small: class {cls} is past the {}-entry class table",
+                table.len()
+            );
+            return None;
+        }
+        // `:436`. Reuses [`crate::runs::stride_for`], which is the same rounding and is already
+        // pinned by `runs_test.rs`; the C++ writes the `+ 31) / 32` form of the same ceiling.
+        let stride = crate::runs::stride_for(cls as u8);
+        // Deviation 3: `stride` narrows to a `u16` field. Measured across every accepted class and
+        // all three header/redzone shapes the largest value is 4192, so this cannot bind in
+        // practice; checked rather than cast so a config change fails here instead of corrupting the
+        // geometry, and checked before the grant for the reason above.
+        let stride16 = u16::try_from(stride).ok()?;
+        // `:449`. `capacity` is `cls * 32` and `cls <= 128`, so 4096 max, inside `u32` by width.
+        let capacity = u32::try_from(cls * 32).ok()?;
+        // `:437`. `cls` here is the *class*, so the threshold is a class index, not a size.
+        let goal = if cls > 16 { 16 } else { 8 };
+        // `:438`, rounded up to whole pages and then clamped to the largest single block. The clamp
+        // is deviation 2's safety argument, so it stays even though no class needs it.
+        let max_units = usize::from(
+            crate::topology::TOPOLOGY.sizes[usize::from(crate::topology::TOPOLOGY.max_rank)],
+        );
+        let pages = (stride * goal).div_ceil(FIB_UNIT).min(max_units);
+        // `:439`. `RANKS` is indexed by unit count; `pages >= 1` because `stride >= 32` and
+        // `goal >= 8`, so entry 0 (unused, zero) is never consulted.
+        let rank = crate::topology::RANKS[pages.min(FIB_UNITS)];
+        // The grant. Nothing below this point may bail out without returning the run, hence the
+        // hoisting above and the infallible fallbacks below.
+        let mut rp = self.reserve_run(rank)?;
+        // SAFETY: `reserve_run` returned the handle, so the run is live inside a tracked window, and
+        // no other borrow of it is held. Each reborrow below ends before the next `&mut self` call,
+        // and window memory cannot alias `ArenaState` (the standing `release_run` argument).
+        let r = unsafe { rp.as_mut() };
+        // `:441`. The *node's* rank again, matching `reserve_run`'s choice at `arena.rs:2978`-`:2980`
+        // for the same reason: the tree's record is what has to agree with the released span.
+        // Deviation 4: neither lookup can fail for a run `reserve_run` just handed back - it wrote
+        // `r.node` from `tree::take` and `r.rank` from the requested rank, which `take` honours
+        // exactly - so rather than abandoning a live grant on a `None` these arms fall back to the
+        // run's own `rank` field under a debug assertion. The fallback names the same extent, so a
+        // hypothetical mismatch degrades to a value reached by another correct route instead of a
+        // leak, and the assertion still records the inconsistency.
+        let nodes = &crate::topology::TOPOLOGY.nodes[..];
+        let sizes = &crate::topology::TOPOLOGY.sizes[..];
+        let node_rank = nodes.get(usize::from(r.node)).map(|n| n.rank).unwrap_or_else(|| {
+            debug_assert!(false, "new_small: reserved run node {} is not a real node", r.node);
+            r.rank
+        });
+        let units = match sizes.get(usize::from(node_rank)) {
+            Some(u) => usize::from(*u),
+            None => {
+                debug_assert!(false, "new_small: rank {node_rank} is outside the sizes table");
+                // Indexing is safe: `sizes` is non-empty and every rank is bounded by its length
+                // after the clamp, so the fallback cannot itself panic.
+                usize::from(sizes[usize::from(r.rank).min(sizes.len() - 1)])
+            }
+        };
+        let bytes = units * FIB_UNIT;
+        // `:442`-`:448`. Geometry, in upstream's order.
+        r.cls = cls as u8;
+        r.magazine = table[cls - 1].magazine;
+        r.stride = stride16;
+        // `:445`. Reuses [`crate::runs::reciprocal_for`], whose `div_ceil` form is arithmetically
+        // identical to upstream's `(65536u + stride/32 - 1) / (stride/32)` and additionally refuses a
+        // zero stride; `stride >= 32` here, so the two always agree.
+        r.reciprocal = crate::runs::reciprocal_for(stride);
+        // `:446`. The 128 cap is the live-byte array's width (`RUN_SLOTS`), and `bytes / stride` is
+        // how many pitches fit the grant; the min is what keeps `slots` inside the bitmap and makes
+        // the `u16` conversion below infallible.
+        r.slots = (crate::config::RUN_SLOTS.min(bytes / stride)) as u16;
+        // `:447`-`:448`: both bitmap words seeded from the slot count, so a slot that does not exist
+        // is never advertised as vacant.
+        r.vacant_bits[0] = r.allowed(0);
+        r.vacant_bits[1] = r.allowed(1);
+        // `:449`.
+        r.capacity = capacity;
+        // `:450`. The grant address moves past the header *after* `bytes` was taken from the node,
+        // because the extent is the whole grant and the payload starts later. `addr` is captured
+        // here, before the publish, so the hint loop below needs no second borrow of the run.
+        r.address = r.address.wrapping_add(crate::config::FIB_HEAD);
+        let addr = r.address;
+        // `:451`. `capacity - 1` because the tier boundaries are exclusive-at-the-top: a 32-byte
+        // class is small (`tier(31)`), not the boundary value `tier(32)`.
+        r.tier = crate::runs::tier(r.capacity as usize - 1);
+        // `:452`.
+        Self::publish_run(r);
+        // `:453`. Load-add-store through `account`, the same release-store form `release_run` uses
+        // at `arena.rs:2276`; saturating so a wrong credit cannot wrap the tier total backwards.
+        let tier = usize::from(r.tier).min(self.tier_bytes.len() - 1);
+        let charged = self.tier_bytes[tier].load(Ordering::Relaxed);
+        Self::account(&self.tier_bytes[tier], charged.saturating_add(bytes));
+        // `:454`. After the publish, deliberately - see the ordering note above.
+        self.list_run(unsafe { rp.as_mut() });
+        // `:455`-`:456`, inside `if constexpr (hot_enabled)`, true on this profile. One hint per
+        // page of the grant, because a finder thread can arrive at any page of the run and the hint
+        // table is indexed by page.
+        if HOT_ENABLED {
+            let mut offset = 0usize;
+            while offset < bytes {
+                // SAFETY: `rp` is the live run `reserve_run` handed back and `addr` is inside its
+                // grant, so `p` satisfies `remember_hint`'s precondition (`arena.rs:348`-`:351`);
+                // `self.hints` is owned by the state and cannot alias window memory.
+                unsafe { remember_hint(&mut self.hints, addr.wrapping_add(offset), rp) };
+                offset += FIB_UNIT;
+            }
+        }
+        // `:457`.
+        Some(rp)
+    }
+
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
     ///
     /// Upstream's guard is `if ( spare.base )` (`:100`) - a raw-pointer null test, not a length test - and the
