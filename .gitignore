@@ -16,3 +16,10 @@
 .vscode/
 *.swo
 *.swp
+
+# Python bytecode from the probe and mutation-battery scripts in probes-sam.
+# Running probes-sam/mutate-u3a-sam.py drops __pycache__/ beside it, which shows up
+# as untracked board dirt right after a clean gate pass. Board dirt is the signal the
+# coordination check reads, so a per-run artefact would train us to ignore it.
+__pycache__/
+*.pyc
