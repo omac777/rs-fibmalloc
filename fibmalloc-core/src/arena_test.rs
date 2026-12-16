@@ -1561,3 +1561,294 @@ fn advance_window_caps_the_batch_at_sixty_four() {
     assert!(st.prepare_window(FIB_UNITS, 0), "and it must still be resumable afterwards");
     unsafe { drain_windows(&mut st) };
 }
+
+// ---------------------------------------------------------------------------------------
+// U3a: the four list operations - `unlink_run` (`arena.hpp:207`-`:217`), `list_run`
+// (`:220`-`:226`), `can_reclaim` (`:229`-`:244`), `park` (`:552`-`:559`).
+//
+// Nothing here publishes to `region` or carves the process-wide reservation, so unlike the
+// provisioning tests above these need no `serialise()` guard: they are pure pointer surgery on
+// heap objects this file owns and releases.
+// ---------------------------------------------------------------------------------------
+
+/// Read a run's links and membership bits while the arena still holds a `NonNull` into it. A
+/// long-lived `&mut Run` cannot coexist with that, so the assertions go through the raw pointer.
+///
+/// Returns `(next, prev, listed, parked)`.
+///
+/// # Safety
+///
+/// `p` must be live and not concurrently borrowed.
+unsafe fn run_state(p: *mut Run) -> (Option<NonNull<Run>>, Option<NonNull<Run>>, bool, bool) {
+    // SAFETY: caller's precondition; this is a read-only snapshot with no reference kept alive.
+    let r = unsafe { &*p };
+    (r.next, r.prev, r.listed, r.parked)
+}
+
+/// Reclaim a run this test created with `Box::into_raw`.
+///
+/// # Safety
+///
+/// Each pointer must come from `Box::into_raw` and be unreachable from any arena list.
+unsafe fn free_runs(runs: &[*mut Run]) {
+    for &p in runs {
+        // SAFETY: caller's precondition; each is reclaimed exactly once and no list still names it.
+        unsafe { drop(Box::from_raw(p)) };
+    }
+}
+
+/// `Box::into_raw` a count of fresh runs, so their addresses stay stable while `active[]` holds them.
+fn boxed_runs(n: usize) -> Vec<*mut Run> {
+    (0..n).map(|_| Box::into_raw(Box::new(Run::new()))).collect()
+}
+
+#[test]
+fn unlink_run_is_idempotent_and_reports_whether_it_detached() {
+    let mut st = ArenaState::new();
+    let runs = boxed_runs(1);
+    let p = runs[0];
+    // SAFETY: `p` is live for the whole test and each call borrows it exclusively.
+    unsafe {
+        // `arena.hpp:209`: an unlisted run is a no-op. Upstream returns `void`; the Rust `bool`
+        // makes the branch observable, which is what lets `release_run:418` keep its own
+        // `if ( r.listed )` guard without double-unlinking silently.
+        assert!(!(*p).listed, "a fresh run is not listed");
+        assert!(!st.unlink_run(&mut *p), "unlinking an unlisted run must report no work");
+        assert_eq!(run_state(p), (None, None, false, false), "and change nothing");
+
+        st.list_run(&mut *p);
+        assert!(st.active[usize::from((*p).cls)].is_some(), "the class anchor names it");
+        assert!(st.unlink_run(&mut *p), "a listed run must report the detach");
+
+        // `:215`-`:216`: both links clear *with* the bit. A stale `next` left behind would be
+        // followed as a live list edge by the next walk of this class.
+        assert_eq!(run_state(p), (None, None, false, false), "links and `listed` clear together");
+        assert_eq!(st.active[usize::from((*p).cls)], None, "the sole element empties the anchor");
+
+        // Idempotent again, which is the property U3b's `evict` loop leans on.
+        assert!(!st.unlink_run(&mut *p), "a second unlink must be a no-op");
+    }
+    unsafe { free_runs(&runs) };
+}
+
+#[test]
+fn list_run_pushes_at_the_head_and_unlink_splices_the_middle() {
+    let mut st = ArenaState::new();
+    let runs = boxed_runs(3);
+    let (a, b, c) = (runs[0], runs[1], runs[2]);
+    // SAFETY: three live runs, each call borrowing exactly one exclusively.
+    unsafe {
+        for p in runs.iter() {
+            (**p).cls = 7;
+        }
+        // Listed a, b, c: each push takes the head (`:222` then `:224`), so the list reads c -> b -> a.
+        st.list_run(&mut *a);
+        st.list_run(&mut *b);
+        st.list_run(&mut *c);
+        assert_eq!(st.active[7], NonNull::new(c), "the last listed run is the head");
+        assert_eq!(run_state(c).0, NonNull::new(b), "c reaches b");
+        assert_eq!(run_state(b).0, NonNull::new(a), "b reaches a");
+        assert_eq!(run_state(a).0, None, "a is the tail");
+        assert_eq!(run_state(a).1, NonNull::new(b), "a points back at b (`:223`)");
+        assert_eq!(run_state(b).1, NonNull::new(c), "b points back at c");
+        assert_eq!(run_state(c).1, None, "the head has no predecessor");
+
+        // Middle removal: `:211` gives the predecessor our successor, `:214` gives the successor
+        // our predecessor, so c and a become adjacent and b leaves fully detached.
+        assert!(st.unlink_run(&mut *b));
+        assert_eq!(st.active[7], NonNull::new(c), "a middle removal must not move the head");
+        assert_eq!(run_state(c).0, NonNull::new(a), "c reaches a directly now");
+        assert_eq!(run_state(a).1, NonNull::new(c), "a points back at c directly");
+        assert_eq!(run_state(b), (None, None, false, false), "b comes out clean");
+
+        // Head removal writes the anchor instead of a neighbour (`:213`).
+        assert!(st.unlink_run(&mut *c));
+        assert_eq!(st.active[7], NonNull::new(a), "a becomes the head");
+        assert_eq!(run_state(a).1, None, "a has no predecessor now");
+        assert!(st.unlink_run(&mut *a));
+        assert_eq!(st.active[7], None, "the last removal empties the anchor");
+    }
+    unsafe { free_runs(&runs) };
+}
+
+#[test]
+fn active_lists_are_per_class_so_one_unlink_cannot_reach_another() {
+    let mut st = ArenaState::new();
+    let runs = boxed_runs(2);
+    let (a, b) = (runs[0], runs[1]);
+    // SAFETY: two live runs, borrowed exclusively one at a time.
+    unsafe {
+        (*a).cls = 3;
+        (*b).cls = 4;
+        st.list_run(&mut *a);
+        st.list_run(&mut *b);
+        // Two classes are two anchors. A shared `next` field makes a cross-class splice the
+        // obvious failure mode here, so both successors must be null, not each other.
+        assert_eq!(st.active[3], NonNull::new(a));
+        assert_eq!(st.active[4], NonNull::new(b));
+        assert_eq!(run_state(a).0, None, "class 3 holds only a");
+        assert_eq!(run_state(b).0, None, "class 4 holds only b");
+
+        assert!(st.unlink_run(&mut *a));
+        assert_eq!(st.active[4], NonNull::new(b), "class 4 survives a class-3 unlink");
+        assert_eq!(st.active[3], None);
+        assert!(st.unlink_run(&mut *b), "b is still listed and removable");
+    }
+    unsafe { free_runs(&runs) };
+}
+
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "is outside the 129-entry active list"))]
+fn list_run_names_a_corrupt_class_instead_of_writing_out_of_bounds() {
+    let mut st = ArenaState::new();
+    let runs = boxed_runs(1);
+    let p = runs[0];
+    // `cls` is a raw `u8`; its valid 0..=128 range is emergent (`classes_by_size` over a 4096-byte
+    // table) against a 129-entry array (`config.rs:162`), so the guard is real and not redundant.
+    // The release profile must NOT panic: it takes the early return, and that half is asserted
+    // below, which the `cfg_attr` pair makes explicit rather than hiding.
+    unsafe {
+        (*p).cls = FIB_CLASSES as u8;
+        st.list_run(&mut *p);
+        // Release profile reaches here.
+        assert!(!(*p).listed, "a rejected run must not be marked listed");
+        assert_eq!(run_state(p), (None, None, false, false), "and nothing else may change");
+    }
+    unsafe { free_runs(&runs) };
+}
+
+#[test]
+fn park_pushes_on_the_rank_list_and_bumps_the_count() {
+    let mut st = ArenaState::new();
+    let runs = boxed_runs(2);
+    let (a, b) = (runs[0], runs[1]);
+    // SAFETY: two live runs, borrowed exclusively one at a time.
+    unsafe {
+        for p in runs.iter() {
+            (**p).rank = 6;
+            (**p).cls = 0;
+        }
+        assert!(st.park(&mut *a));
+        assert_eq!(st.parked[6], NonNull::new(a), "a lone parked run is the head (`:556`)");
+        assert_eq!(st.parked_count[6], 1, "the count U3b compares against PARKED_LIMIT (`:557`)");
+        assert!((*a).parked, "`parked` is set after the list is consistent (`:558`)");
+        assert_eq!(run_state(a).0, None, "nothing was on the list, so no successor");
+
+        assert!(st.park(&mut *b));
+        assert_eq!(st.parked[6], NonNull::new(b), "singly-linked push: last in is head");
+        assert_eq!(st.parked_count[6], 2);
+        assert_eq!(run_state(b).0, NonNull::new(a), "the old head becomes b's successor (`:555`)");
+        assert_eq!(run_state(a).0, None, "a is the tail");
+        // `park` never writes `prev`: the parked list is singly linked, unlike the class list.
+        assert_eq!(run_state(b).1, None, "park must not leave a prev pointer set");
+        assert_eq!(run_state(a).1, None);
+        // Note what the two lists share: both thread through `next`, so `listed` and `parked`
+        // cannot both be true for one run. Upstream keeps them apart at the *call sites*
+        // (`cache_whole` only for `!cls`, `list_run` only inside `if ( r->cls )`), never inside
+        // `park` itself - recorded here so a later reader does not "fix" it by adding a test.
+    }
+    unsafe { free_runs(&runs) };
+}
+
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "outside the 13-entry parked arrays"))]
+fn park_refuses_an_out_of_range_rank_without_touching_state() {
+    let mut st = ArenaState::new();
+    let runs = boxed_runs(1);
+    let p = runs[0];
+    // Upstream indexes off the end of both `parked` and `parked_count` (`:556`-`:557`); this port
+    // refuses. Release must not panic, and must leave the state bit-for-bit alone.
+    unsafe {
+        (*p).rank = RANK_COUNT as u8;
+        assert!(!st.park(&mut *p), "release profile: refused, not written");
+        assert_eq!(st.parked_count[RANK_COUNT - 1], 0, "no counter was incremented");
+        assert!(!(*p).parked, "and the flag was not set");
+        assert_eq!(run_state(p), (None, None, false, false), "no link was written either");
+    }
+    unsafe { free_runs(&runs) };
+}
+
+#[test]
+fn can_reclaim_passes_an_empty_window_and_skips_unpublished_slots() {
+    // Not `mut`: `can_reclaim` takes `&self`, matching upstream's `const`.
+    let st = ArenaState::new();
+    let w = Box::into_raw(Box::new(Window::new()));
+    // SAFETY: `w` is live for the rest of the test and nobody else holds it.
+    unsafe {
+        // `:231` with an empty range is the vacuous C++ loop, so "reclaimable", not a failure.
+        assert!(st.can_reclaim(&*w, 0, 0), "an empty page range is reclaimable");
+        assert!(st.can_reclaim(&*w, 4, 4), "including away from the start");
+        // A fresh window has no runs at all: every slot reads `node == 0`, which `:232` skips.
+        assert!(st.can_reclaim(&*w, 0, FIB_UNITS), "an all-empty window is reclaimable");
+
+        // A slot that carries blockers but was never published to the tree must still be skipped,
+        // because `:232`'s `continue` precedes every other test. This is the ordering the C++
+        // depends on: an unpublished slot's other fields are uninitialised garbage.
+        (*w).runs[9].node = 0;
+        (*w).runs[9].temporal = true;
+        (*w).runs[9].retired = 3;
+        assert!(st.can_reclaim(&*w, 9, 10), "node == 0 short-circuits before any other blocker");
+    }
+    unsafe { drop(Box::from_raw(w)) };
+}
+
+#[test]
+fn can_reclaim_blocks_on_each_of_the_four_predicates() {
+    let mut st = ArenaState::new();
+    let w = Box::into_raw(Box::new(Window::new()));
+    // SAFETY: `w` is live throughout; each mutation below is a plain field write on an owned box.
+    unsafe {
+        let r = &mut (*w).runs[4];
+        r.node = 1; // published, so every later predicate is now in play
+        r.cls = 0;
+        r.rank = 2;
+        r.slots = 4;
+        r.used = 0;
+        assert!(st.can_reclaim(&*w, 4, 5), "a published, idle, unblocked run is reclaimable");
+
+        // `:233` blocker 1 of 3.
+        r.temporal = true;
+        assert!(!st.can_reclaim(&*w, 4, 5), "a temporal run is still reachable by time key");
+        r.temporal = false;
+
+        // blocker 2: `retired` slots are draining and must not be handed back.
+        (*w).runs[4].retired = 1;
+        assert!(!st.can_reclaim(&*w, 4, 5), "a retiring run blocks reclaim");
+        (*w).runs[4].retired = 0;
+
+        // blocker 3: quarantine, which is an *identity* test on this exact run, not a rank-level
+        // flag - a different run of the same rank must not block it.
+        (*w).runs[7].node = 1;
+        (*w).runs[7].cls = 0;
+        (*w).runs[7].rank = 2;
+        (*w).runs[7].slots = 4;
+        (*w).runs[7].used = 0;
+        st.quarantined[2] = NonNull::new(&mut (*w).runs[7]);
+        assert!(
+            st.can_reclaim(&*w, 4, 5),
+            "quarantine is pointer identity: run 4 is not the quarantined run of rank 2"
+        );
+        st.quarantined[2] = NonNull::new(&mut (*w).runs[4]);
+        assert!(!st.can_reclaim(&*w, 4, 5), "but the quarantined run itself blocks");
+        st.quarantined[2] = None;
+
+        // `:238`-`:239`: `used` is only the cheap gate in front of the per-slot scan. A run that
+        // claims used slots but has none live passes - which is why the scan cannot be replaced by
+        // `used == 0`, and why a stale `used` stalls reclaim instead of corrupting it.
+        (*w).runs[4].used = 2;
+        assert!(st.can_reclaim(&*w, 4, 5), "used with no live slot is still reclaimable");
+        (*w).runs[4].live[1].store(1, Ordering::Release);
+        assert!(
+            !st.can_reclaim(&*w, 4, 5),
+            "a live slot blocks, and NOTE `:237` says a remote free stays live until the owner drains it"
+        );
+        (*w).runs[4].live[1].store(0, Ordering::Release);
+        assert!(st.can_reclaim(&*w, 4, 5), "clearing it unblocks");
+
+        // Out-of-range `end` is clamped rather than fatal, and the demand arm cannot fire on this
+        // profile (`PROVISIONED` is const-asserted false at `config.rs:469`).
+        assert!(st.can_reclaim(&*w, 0, FIB_UNITS + 50), "end is clamped to the run array");
+        assert!(st.can_reclaim(&*w, FIB_UNITS + 50, FIB_UNITS + 60), "first past the end is empty");
+    }
+    unsafe { drop(Box::from_raw(w)) };
+}
