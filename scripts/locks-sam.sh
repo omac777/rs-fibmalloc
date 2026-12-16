@@ -393,10 +393,31 @@ do_board() {
       "$(git -C "$wt" symbolic-ref --short -q HEAD 2>/dev/null || echo detached)" "$(git -C "$wt" rev-parse --short HEAD 2>/dev/null)" "$behind" "$note"
   done <<< "$(worktrees)"
   col=0
-  while IFS="$(printf '\t')" read -r o p; do
+  # Two defects lived here and cancelled each other out, which is why the branch never fired. (1) The table
+  # row has more columns than the loop named, so `read` put the path AND its trailing tabs, timestamp and note
+  # into $p; `grep -qxF` against a bare dirty path could then never match. (2) The owner-vs-tree skip compared a
+  # worktree basename to an agent identity, so it skipped nothing. Fixing only (1) makes every lane report a
+  # COLLISION on its own claimed file, which turns a clean board into a gate VIOLATION at run-gates-sam.sh:421.
+  # Both are fixed here together, and the skip is now keyed on the row's recorded checkout path (field 5), the
+  # same attribution do_list uses.
+  #
+  # Note what this means for the current topology: with the lane worktrees retired there is exactly one tree,
+  # every claim records that tree, so the loop scans nothing and `collisions=0` is vacuous by construction. The
+  # real cross-agent protection moved into do_acquire, which denies a path that is already dirty in the shared
+  # tree under someone else's nose. This loop only becomes meaningful again if worktrees return. Keeping it
+  # correct rather than deleting it, because the day two trees exist the accident is back.
+  while IFS="$(printf '\t')" read -r o p ts note wt_own; do
     [ -n "$p" ] || continue
     for wt in $(worktrees); do
-      n=$(basename "$wt"); [ "$n" = "$o" ] && continue
+      n=$(basename "$wt")
+      if [ -n "$wt_own" ]; then
+        [ "$wt_own" = "$wt" ] && continue
+      else
+        # Legacy 4-field row written before attribution existed. Its owner was a basename, and with no
+        # recorded checkout the only safe reading is that it belongs to the shared tree we are in.
+        [ "$n" = "$o" ] && continue
+        [ "$wt" = "$top" ] && continue
+      fi
       dirty_in "$wt" | grep -qxF "$p" && { echo "COLLISION: $p claimed by $o, dirty in $n"; col=$((col + 1)); }
     done
   done < "$TABLE"
