@@ -194,7 +194,7 @@ raw `fence 0,0` asm form, which LLVM does assemble.
 `0x0100000f` = `pause` = what `core::hint::spin_loop()` lowers to. Objdump renders it
 `fence w,unknown` because the `-march` in play does not advertise `Zihintpause`; the
 field layout (`pred=W, succ=0`) is the reason, see
-`docs-sam/riscv-fence-encodings-sam.md`. Its 5 sites in the primary binary are std paths,
+`docs-sam/riscv-fence-encodings-sam.md:34` and `:100-110`. Its 5 sites in the primary binary are std paths,
 not the gate: 2 in `std::sys::sync::rwlock::futex::RwLock::read_contended`, 2 in
 `std::sys::sync::mutex::futex::Mutex::lock_contended`, 1 in
 `std::sys::pal::unix::stack_overflow::handler_signal` (attributed by function via
@@ -259,8 +259,18 @@ production code. Three instances from two source sites is what inlining `owner_b
 and `Exclusive::new` into multiple entry points predicts. No `fence.tso` anywhere, and
 the other two members (`lib.rmeta`, `lib.rmeta-link`) contribute 0 fences each.
 
+Artifact identity, since a bare "29/28/3" is not reproducible without it: this is the
+rustc-produced rlib in the build directory
+(`$SC/libchk-target-sam/release/build/fibmalloc-core/09ebe0f72feca9f7/out/`
+`libfibmalloc_core-09ebe0f72feca9f7.rlib`, 215,996 bytes, 3 members), not the
+post-link `target/release/libfibmalloc_core.rlib`. `docs-sam/riscv-fence-encodings-sam.md:141-145`
+reports **the same 29 / 28 / 3 and zero `fence.tso`** for two other release artifacts
+(658,236 and 618,524 bytes), using a `perl -0777` byte match where I used `xxd -p` plus
+`objdump -d`. Different artifacts and different scan implementations agreeing on the
+census is real corroboration, though both ultimately lean on the same objdump decoding.
+
 The debug unit-test binary does contain one `0x8330000f`, but
-`docs-sam/riscv-fence-encodings-sam.md` attributes it to the un-inlined four-way
+`docs-sam/riscv-fence-encodings-sam.md:126-133` attributes it to the un-inlined four-way
 dispatch body of `core::sync::atomic::fence` (holding `0x0310000f`, `0x0230000f`,
 `0x8330000f`, `0x0330000f`), where the ordering argument is not a constant, rather than
 to allocator code requesting TSO. That debug-binary attribution is cited to that
@@ -270,7 +280,13 @@ document; my own scan above is of the release artifact.
 
 `probes-sam/extract-lowering-sam.sh` (38 lines) walks each `litmus::<OWNER,
 BORROWER, MODE>` monomorph and prints the memory-op skeleton. Output for the primary
-build is committed as `gate-strength-g4lower.log` (41 rows). For every two-sided
+build is committed as `gate-strength-g4lower.log` (41 lines: header plus 40 data rows).
+Of those 40, 26 place a FENCE instruction in the barrier slot; the other 14 are the
+no-barrier and nop/clobber controls, where objdump shows `sb` immediately followed by
+`lb` because nops do not disassemble as fences, plus the atomic-op modes, where the
+ordering comes from an AMO or SC pair instead of a FENCE. Per-row first-slot census:
+6 rows `fence rw,rw`, 4 `r,rw`, 2 each of `rw,w`, `rw,r`, `w,rw`, `w,r`, `w,w`, `r,r`,
+`fence.tso`, and `fence unknown,unknown`. For every two-sided
 raw-fence variant the barrier instruction sits exactly between `sb` and `lb`:
 
 ```
@@ -476,6 +492,13 @@ follow-up, if anyone wants it, is `pause` in the barrier slot: it shares `succ=0
 `fence 0,0`, so the drain theory predicts it closes the pair, while a decoder that keys on
 a non-empty successor set predicts it does not. This lane did not run it.
 
+That follow-up is cheap if anyone wants it: add one arm `14 => raw_fence!("fence w,0")`
+next to the existing `13 => raw_fence!("fence 0,0")` at `probes-sam/gate-strength-sam.rs:96`,
+plus matching VARIANTS entries. `docs-sam/riscv-fence-encodings-sam.md:21-22` records
+`llvm-mc -show-encoding` accepting `fence w,0` as `[0x0f,0x00,0x00,0x01]`, which makes it
+likely the integrated assembler accepts the mnemonic too, but this session did not compile
+that spelling, so it needs a one-line check before use.
+
 Note the asymmetry that makes §3.3 stronger than a bare zero: the same encoding is a
 full barrier *two-sided* and useless *one-sided*. If the hardware simply ignored the
 instruction, two-sided would fire. If it always enforced full RVWMO-plus ordering
@@ -645,8 +668,11 @@ Reasoning, in order of strength:
    `0,0` is a spec no-op (§1.1). RVWMO gives the bare store-release/load-acquire pair
    no StoreLoad edge at all (§1.3). So five spellings that the ISA says must *not*
    close the pair measured clean, and nothing in the manual licenses weakening to them.
-   Note the field layout and encodings are pinned in `docs-sam/riscv-fence-encodings-sam.md`;
-   I cite it rather than restating bit fields.
+   Note the field layout and encodings are pinned in
+   `docs-sam/riscv-fence-encodings-sam.md:28-34`, and its `:205-209` works the same
+   arithmetic independently (3x3 = nine both-non-empty forms, +1 TSO = 10, of 4x4 = 16
+   possible nibble pairs the remaining seven have an empty set); I cite it rather than
+   restating bit fields.
 
 2. **The empirical zeros are not evidence of correctness.** The strongest single
    finding (§3.3): a fence the ISA mandates be a no-op closes the pair here, while
@@ -669,7 +695,7 @@ Reasoning, in order of strength:
    (§2.4.1), so nothing in `gate.rs` depends on TSO semantics today.
    Also worth keeping distinct from that: `pause` (`0x0100000f`, `pred=W, succ=0`)
    grants no ordering *by design on every implementation*, per the normative Zihintpause
-   text quoted in `docs-sam/riscv-fence-encodings-sam.md` - "because the successor set
+   text quoted in `docs-sam/riscv-fence-encodings-sam.md:185-187` - "because the successor set
    is null, however, `pause` does not *mandate* any particular memory ordering—hence, it
    truly is a HINT". That is a different claim from Ztso absence, and `pause` is one of
    the seven spec no-op encodings, whereas `fence.tso` is an encoding whose extension
