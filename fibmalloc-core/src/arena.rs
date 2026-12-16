@@ -1481,9 +1481,10 @@ impl ArenaState {
     /// Pre-touch the free-list supply so later grants come from an already-populated window, `advance_window`
     /// (`:351`-`:366`).
     ///
-    /// Upstream's only caller is `reserve_run` (`:337`), which is U3, so this is deliberately not wired into the
-    /// window path yet: calling it from `prepare_window` would be an invention. It lands here because U2 owns the
-    /// function per the plan's U2 row, and because its two early-outs read `standby`, which U2 also owns.
+    /// Upstream's only caller is `reserve_run` (`:337`), inside `if constexpr ( !__default_persistent_mode ) if (
+    /// provisioned )` (`:336`-`:337`), which is U3. So this is deliberately not wired into the window path yet:
+    /// calling it from `prepare_window` would be an invention. It lands here because U2 owns the function per the
+    /// plan's U2 row, and because both early-outs read `standby`, which U2 also owns.
     ///
     /// `w` is a const reference upstream (`:351`) and only `pages_in_use` and `region.bytes` are read from it, so
     /// it stays `&Window` here and the read-only status becomes part of the signature. The arena itself has to be
@@ -1521,17 +1522,26 @@ impl ArenaState {
             }
             None => self.next_layout,
         };
-        let next = usize::from(LAYOUTS[standby_layout].pages);
+        // `standby->layout` is only ever assigned from `next_layout` (`:148`), and `next_layout` starts at
+        // `NEXT_LAYOUT_INITIAL` (0 on this profile, since `PROVISIONED` measured false) and has two writers: the
+        // `:200` advance, which is explicitly clamped (`if ( next_layout < 3 )`), and `prepare_window`'s `:147`
+        // ladder walk, which is *not* clamped upstream and is bounded here by the `minimum_rank` precondition
+        // assert in that function. So a reachable `next_layout` is 0..=3 unless `prepare_window` ran with a rank no
+        // shape serves. The ladder has 4 entries (`:116`, four `__fib_layout` constructors), *not* `RANK_COUNT` -
+        // an earlier draft of this comment said 13, having taken the number from the rank tables instead.
         debug_assert!(
-            usize::from(standby_layout) < LAYOUTS.len(),
+            standby_layout < LAYOUTS.len(),
             "advance_window: layout {standby_layout} is outside the {}-entry ladder",
             LAYOUTS.len()
         );
+        let next = usize::from(LAYOUTS[standby_layout].pages);
         // `:354`-`:359`: the supply walk. `~0u << rank` becomes `u32::MAX << rank`, matching `rank_mask`'s width.
-        // Upstream indexes `inventory` and `entries` by whatever `rank` and `countr_zero` produce; the two guards
-        // below turn that into a skipped iteration with a loud debug failure instead of a release out-of-bounds
-        // panic, for inputs `reserve_run` cannot produce (`rank <= MAX_RANK` = 12 < RANK_COUNT = 13, and
-        // `rank_mask` bits only ever set below RANK_COUNT because `sync_ranks` bounds them).
+        // Upstream indexes `inventory` and `entries` by whatever `rank` and `countr_zero` produce and leaves the
+        // out-of-range case undefined. The guards below keep it in range without changing what a well-formed
+        // caller sees: `rank` comes from a run's rank and is bounded by `MAX_RANK` (12, since `RANK_COUNT` =
+        // `MAX_RANK + 1` = 13), and `rank_mask` bits are bounded because `sync_ranks` only ever sets bit `i` for
+        // `i = countr_zero(previous ^ current)` where both operands are a window's own `mask()` (`tree.rs:111`, a
+        // `u16` whose top set bit is at most `LAYOUTS[3].max_rank` = 12 - measured, not assumed).
         let mut supply = 0usize;
         let rank_idx = usize::from(rank);
         if rank_idx < RANK_COUNT {
@@ -1575,6 +1585,13 @@ impl ArenaState {
             }
             None => 0,
         };
+        // Upstream subtracts unguarded (`:361`). `touched` is only ever advanced to `end` within the standby's own
+        // layout, so it cannot pass `pages` for a live standby; the assert names that as an invariant rather than
+        // trusting it, because a release-mode underflow here would feed a huge `batch` to `prepare_window`.
+        debug_assert!(
+            already_touched <= next,
+            "advance_window: standby touched {already_touched} exceeds its layout's {next} pages"
+        );
         let remaining = next - already_touched;
         // `:362`-`:364`: "spread the first writes over the grants left at this rank". `micron::min`/`max` map to
         // the inherent methods; the `64` and `2` literals are upstream's own caps on batch size.
