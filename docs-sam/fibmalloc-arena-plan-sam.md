@@ -23,13 +23,24 @@ Working tree state at the time of writing (all re-checked this session):
 
 | worktree | branch | HEAD | relevance |
 |---|---|---|---|
-| `davidmarceau-projects-sam/rs-fibmalloc-sam` | `master` | `3b02671` | coordinator; has the phase 4 ordering doc |
-| `arena-plan-sam` | `phase4-arena-plan` | `75ce0d4` | this plan; `gate.rs`/`mpsc.rs` are 1-line stubs |
-| `gate-lane-sam` | `phase4-gate` | `f1411f6` | `gate.rs`, 515 lines, done, **fence decision applied** |
-| `mpsc-lane-sam` | `phase4-mpsc` | `d216dde` | `mpsc.rs`, 594 lines, done |
+| `davidmarceau-projects-sam/rs-fibmalloc-sam` | `master` | `bc22a73` | **all three lanes merged; this is the arena lane's base** |
+| `gate-lane-sam` | `phase4-gate` | `f1411f6` | merged: `gate.rs`, 515 lines, **fence decision applied** |
+| `mpsc-lane-sam` | `phase4-mpsc` | `d216dde` | merged: `mpsc.rs`, 594 lines at that commit, 596 on master after doc fixes |
+| `arena-plan-sam` | `phase4-arena-plan` | `9267d5f` | this plan; merged at `bc22a73` |
 
-The arena lane branches from the merge of the two sibling branches, not from `75ce0d4`. The
-`pub mod gate;` / `pub mod mpsc;` lines already exist in `lib.rs` at `75ce0d4` (confirmed by
+**Written before the merges; the following supersedes the plan's own next two paragraphs.** Both siblings landed on
+master and the full gate pipeline passed on the merge (`102` lib + `11` gate + `11` mpsc tests, `--all-features`
+`101`, cold clippy 0, `cargo doc` 0 warnings, rustfmt clean, clang-driver/wild-backend evidence, footprint ok). The
+lane worktrees are now stale relative to master and should not be used as bases; branch `phase4-arena` from
+`bc22a73` in the main repo or a fresh worktree.
+
+One thing that changed under this plan while it was being written, and it affects section 4: the borrower no longer
+issues `membarrier` in production. See `PRODUCTION_MEMBARRIER` in `gate.rs` and section 10 of
+`fibmalloc-gate-lane-sam.md`. The `Owner`/`Exclusive` shapes, the re-entry behaviour, and every `gate.rs:NNN`
+coordinate cited below have been re-checked against the merged 515-line file, not the 479-line one this plan was
+drafted against.
+
+The `pub mod gate;` / `pub mod mpsc;` lines already exist in `lib.rs` at `75ce0d4` (confirmed by
 reading it), which is what keeps the three lanes off each other's files.
 
 ---
