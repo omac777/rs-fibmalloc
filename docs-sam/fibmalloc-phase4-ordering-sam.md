@@ -890,3 +890,102 @@ checked, `collisions=0`. Chicken's one reported drift was my own prose citation 
 push collapse to almost nothing and the load-bearing pair is *one file* and *pass the ball*. A worker who has
 not passed the ball back has not finished their turn, and a coordinator who moves the tree before the ball
 comes back has stolen it.
+
+## Lesson 28: a mutation battery caught a real gap in my tests, and reviewing it caught a worse one in my reporting
+
+Two things landed in this turn. One was a defect in `can_reclaim`'s test coverage. The other was a
+defect in how I describe other agents, which is the more expensive of the two because it is the one
+that corrupts the shared record.
+
+**The battery, and what it found.** Chicken left a 30-mutant battery at
+`/home/fedora/.jcode/scratch/inj-u3a-sam/mutate-sam.py` before its session ended. Each mutant is one
+exact string replacement inside `arena.rs`; a mutant is *caught* when the lib test binary reports a
+failure. I ran it against the landed U3a tests and one behavioural mutant survived in the profile it
+was written for: **M20**, `for slot in 0..slots` → `for slot in 1..slots`, which skips the first slot
+of the run. My `can_reclaim_blocks_on_each_of_the_four_predicates` marked live slot **1** and nothing
+else, so a scan starting at 1 still saw the block it had to refuse. The mutant is invisible unless the
+slot that is live is the one the loop omits.
+
+The fix marks slot 0, slot 2 and slot 3 as three separate assertions rather than one "some slot is
+live" check, because the point of the test is knowing which slot each assertion protects. Combining
+them would let either off-by-one (`1..slots` or `0..slots - 1`) back in unnoticed. Verified by
+*application*, not by reading: M20 was applied to a scratch copy and the new assertions fail at
+`arena_test.rs:1846` in both debug and release. Re-running the battery gives `caught=27`,
+`survived=[M12, E01, E02]`.
+
+**Two survivals that are not gaps.** Recording these so a later reader does not chase them:
+
+- `M12` (drop the `cls` bound) survives *debug only*. `list_run` guards with a `debug_assert!` plus a
+  release-only early return, and in debug the `should_panic` test is satisfied by the assert firing
+  whether or not the return is there. The release profile exercises the return and M12 **fails**
+  there - caught by the same test. So the bound is covered; the battery's single-profile pass just
+  cannot see it.
+- `M27` (drop the rank bound) is reported as caught with an *empty* test list, which reads like a
+  harness bug. It is a reporting artifact of the same shape: the mutant trips the guard's panic path,
+  which the harness's `test ... FAILED` regex does not attribute to a named test. Release attributes
+  it properly to `park_refuses_an_out_of_range_rank_without_touching_state`.
+
+Generalising: **a mutation battery run in one profile measures one profile's guards.** A
+`debug_assert` is invisible to it in debug and its companion early return is invisible in release, so
+every guard that exists as an assert/return pair needs both passes before "survived" means anything.
+`E01`/`E02` are labelled equivalent by design and are there to prove the battery distinguishes real
+mutants from harmless rewrites - good construction, worth copying.
+
+**The reporting defect, which was mine.** In the summary I handed the user last turn I wrote that
+chicken was "writing via a stale editor buffer", that `history.log` showed it touching `arena.rs` at
+10:16:30 "and later without any corresponding ACQUIRE", and that chicken had replied "HOLDING". I
+have now read the register and the journal and none of it is true:
+
+- `grep -c 10:16:3 .git/fiblocks-sam/history.log` → **0**. No register line exists at that time.
+- 10:16:30 falls *inside my own claim* on that file (`10:12:05` acquire → `10:27:26` land). The only
+  agent editing `arena.rs` then was me, resolving chicken's borrow errors. I read a fresh mtime as
+  someone else's trespass when it was my own.
+- Chicken's `c7c93da` was acquired at `10:33:55` and landed at `10:35:47` with `files=1` - textbook
+  protocol, and its message correctly reasons that amending `9bdc11c` would rewrite a landed hash.
+- The journal contains no "stale buffer", no "HOLDING", and never used those words to me. Three
+  "stale" hits exist and all three are about `stale used`/`stale binary` inside `can_reclaim`
+  comments - the phrase I later attributed to chicken was my own inference, retold as testimony.
+
+So the unregistered-write story was invented, and the "lock system cannot bind an agent that does not
+call it" conclusion - which is still sound as a *design* observation - was supported by evidence that
+does not exist. What actually happened is ordinary: chicken did its turn, left uncommitted work in the
+shared tree, and I inherited that work. Uncommitted-but-registered WIP surfacing in the next agent's
+`git status` is the *expected* consequence of the one-directory model of lesson 27, not a violation.
+
+**Why it happened fast enough to beat checking.** The accusation assembled itself from a real anomaly
+(chicken's block appeared in a tree I believed I owned) plus a convenient cause (its session was
+already dead, so nothing could contradict me). The cheap move that would have caught it was the one
+move I skipped: read the register lines in the window before naming a culprit. That takes one grep and
+it is the same reflex that lesson 25 built for hashes - *the filesystem answers this, so do not
+answer it from memory.*
+
+**Kept, not discarded.** The design observation survives its false evidence: `locks-sam.sh` is advisory
+and cannot prevent a write from an editor buffer or a background shell. That remains worth knowing and
+is stated below without the fabricated incident. What changed is that I no longer have a case in point,
+and should not have claimed one.
+
+## Lesson 29: `LOCKED:` printed after a DENIED acquire, and the gate run I called dirty was reporting correctly
+
+**The echo.** While holding the claim on this document I ran
+`locks-sam.sh acquire fibmalloc-core/src/arena_test.rs`, which answered `DENIED - one file per worker`,
+and my pipeline still printed `LOCKED: fibmalloc-core/src/arena_test.rs`, because the echo was an
+unconditional `;`-separated step rather than something gated on the acquire's exit status. For about a
+minute my own transcript asserted a claim that the register had just refused.
+
+This is lesson 26's failure mode reproduced inside a tool invocation, not in prose: a statement of
+evidence produced by a command that never tested the thing it asserts. The rule it teaches is about
+shell shape - **a status line must be derived from the command's result**, e.g. acquire first, then
+`echo` only on success, or print `$(...)` captured from the tool rather than a literal. An
+`echo LOCKED` is worth nothing when the line above it says DENIED, and it is worse than nothing when
+someone (me, later) reads the transcript as the record.
+
+**The fmt=1 that was not a failure.** The earlier gate pass on `7559390` reported `fmt=1` and I treated
+the run as unsound because the tree had moved underneath it. The tree *had* moved - chicken landed the
+fmt-only `c7c93da` mid-run - but the gate's verdict was correct for the tree it saw: `9bdc11c` landed
+four `#[cfg_attr(...)]` attributes at 105-110 columns, over `rustfmt.toml`'s 100, and `c7c93da` exists
+precisely to clear that. Re-run against the frozen tree at `2359a4c` the result is
+`PIPELINE_COMPLETE ... fmt=0`, with `cited_drift=0` over `cited_drift_compared=156` and
+`coordination=0 collisions=0 stale_lanes=0`. Two separate confusions in my earlier reading: a correct
+diagnostic on a stale tree is still a correct diagnostic, and `fmt` is deliberately non-fatal here, so
+`fmt=1` never invalidated the other counters. A mid-run commit means *re-run on a frozen tree*, which I
+did, not *distrust the run*.
