@@ -6,7 +6,7 @@ are considered, the changed line is printed, and classification comes from the l
 (not the presence of "error:", which a *failing* suite also prints). Each mutant is a single plausible
 wrong-logic edit to one line of the two functions. The kill signal is both battery prefixes in one
 cargo-test invocation (`-- publish_run_ new_small_`); libtest ORs the filters, so one pass exercises
-all twenty-two tests of the pair.
+all twenty-seven tests of the pair.
 
 Upstream coordinates and side effects:
 
@@ -32,6 +32,12 @@ Two ordering properties cannot be reached by a one-line mutant, and are recorded
 - release ordering: a single-threaded test cannot observe it, so the ordering argument lives in the
   doc comment and the `Ordering::Release` mutant below is classified [equiv] on purpose, to flip to
   KILLED if a concurrent test is ever added.
+
+First pass: `killed=36 survived=9 invalid=1`. Three survivors were real gaps and are closed by tests
+(`publish_run_refuses_the_nil_node_zero`, the two `..._exactly_at_the_..._length` bound tests, and
+`new_small_tier_bytes_accumulate_across_grants`); two were measured equivalences moved to the block
+below; one was a mutant that did not compile. Final pass: `killed=41 survived=5 invalid=0 restored=yes`,
+five survivors all `[equiv]`, listed below with the measurement that makes each one so.
 
 Mutants marked [equiv] are semantically equivalent on *this* profile and are expected to SURVIVE; the
 reason is stated inline. They are kept so a profile change that breaks the equivalence flips them to
