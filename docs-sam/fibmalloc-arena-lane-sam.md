@@ -110,7 +110,7 @@ Each row was checked against the header text and against our side's actual type.
 | `rank_mask` (`:29`) | `u16` | `FibTree::mask()` returns `u16` (`tree.rs:111`). C++ declares `unsigned`, but `sync_ranks` only ever sets bits below `__fib_rank_count` = 13, so 16 bits is lossless and keeps the two types identical without a cast at every `tree.mask()` handoff |
 | `next_layout` (`:30`) | `usize`, seeded `PROVISIONED ? 3 : 0` | indexes `topology::LAYOUTS: [FibLayout; 4]` (`topology.rs:425`); `usize` avoids a cast at every index and matches `Window::layout: usize` (`runs.rs:491`) |
 | `parked_count[]` (`:32`) | `[usize; RANK_COUNT]` | `usize` to match `parked_count[rank]`'s decrement/compare against `2` and the §9.2 length assertion; C++ uses `unsigned` but the value is a list length |
-| run-head arrays (`:33`) | `active`/`vacant`: `[Option<NonNull<Run>>; FIB_CLASSES]`; `parked`/`quarantined`: `[Option<NonNull<Run>>; RANK_COUNT]` | `FIB_CLASSES` = 129 (`config.rs:158`), `RANK_COUNT` = 13 (`topology.rs:218`) |
+| run-head arrays (`:33`) | `active`/`vacant`: `[Option<NonNull<Run>>; FIB_CLASSES]`; `parked`/`quarantined`: `[Option<NonNull<Run>>; RANK_COUNT]` | `FIB_CLASSES` = 129 (`config.rs:162`), `RANK_COUNT` = 13 (`topology.rs:218`) |
 | direct lists (`:34`) | `Option<NonNull<runs::Direct>>` ×3 + `[Option<NonNull<Direct>>; usize::BITS as usize]` | `direct_cache` is 64 bins on riscv64 (`sizeof(usize)*8`, `:34`); `runs::Direct` exists (`runs.rs:533`) |
 | `spare` (`:36`) | `region::Region` | `runs::Window` embeds `region: Region`, so `static_cast<__fib_region &>(*w) = spare` at `:157`/`:389` becomes `w.region = spare` |
 | `last_temporal[]` (`:37`) | needs a `Chunk` type — **not yet defined anywhere in the crate** | see §3.1 |
@@ -331,11 +331,11 @@ first pass needs:
 | runs | `Run::has(slot)` (`runs.rs:398`), `Run::set(slot,on,&Window)` (`:415`), `Window::new()` (`:504`), `Magazine::put/take/refill/evict` (`:655`, `:669`, `:676`, `:693`), `tier(n)` (`:194`), `class_bytes(cls)` (`:180`) |
 | gate | `Gate::acquire() -> Owner` (`gate.rs:215`), `try_acquire_exclusive() -> Option<Exclusive>` (`:224`), `is_active()` (`:188`) |
 | mpsc | `MpscFreeQueue<N>` (`mpsc.rs:175`), `new()` (`:189`), `push(ptr,size)` (`:260`), `ready_at(distance)` (`:228`, `unsafe`), `pop`/`drain`/`drain_snapshot` (`:317`, `:357`, `:393`, all `unsafe`), `consumed()`/`reserved()` (`:431`, `:443`) |
-| sync | `SpinLock::new/acquire/release/locked` (`sync.rs:33-59`), `Guard` (`:79`) |
+| sync | `SpinLock::new/acquire/release/locked` (`sync.rs:33-64`), `Guard` (`:81`) |
 
 ## 9. Non-negotiables this lane inherits (from plan §11, restated as obligations)
 
-- `no_std`: the crate is `#![cfg_attr(not(test), no_std)]` (`lib.rs:29`). No `thread_local!`. Note
+- `no_std`: the crate is `#![cfg_attr(not(test), no_std)]` (`lib.rs:26`). No `thread_local!`. Note
   `plan §11`'s correction: `ts_pop` is *not* thread-local storage, it is the gate-taking variant.
 - Do not edit `runs.rs` to add `Send`/`Sync`; phase 4 owns that decision but must express it in
   `arena.rs`.

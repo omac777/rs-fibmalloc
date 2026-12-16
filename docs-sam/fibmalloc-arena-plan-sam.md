@@ -184,7 +184,7 @@ Re-run it rather than trusting this table; the command is in §11.
 | 1448–1478 | `drain_inbox<Budget>` | U12 | port |
 | 1482–1496 | `__poll_remote` | U12 | port |
 | 1499–1504 | `__maybe_drain` | U8 | port |
-| 1508–1515 | `__doctor_tier_kind` | — | skip: `ABCMALLOC_DOCTOR_HELP` only (`:1506`), `config::DOCTOR == false` (`config.rs:128`) |
+| 1508–1515 | `__doctor_tier_kind` | — | skip: `ABCMALLOC_DOCTOR_HELP` only (`:1506`), `config::DOCTOR == false` (`config.rs:130`) |
 | 1518–1525 | `__is_cached` | — | skip: same guard |
 | 1529–1547 | `__doctor_check_struct` | — | skip: same guard |
 | 1551–1561 | `__doctor_walk_blocks` | — | skip: same guard |
@@ -205,7 +205,7 @@ doctor-only bodies that get skipped. Net port targets: **80**.
 | 30 | `next_layout` | `usize` | seeded from `PROVISIONED`, §2.3 |
 | 31 | `parked_limit = 256` | `const PARKED_LIMIT: usize = 256` | |
 | 32 | `parked_count[__fib_rank_count]` | `[usize; RANK_COUNT]` | |
-| 33 | `active[]`, `vacant[]`, `parked[]`, `quarantined[]` | run-head arrays | sizes `FIB_CLASSES` (`config.rs:158` = 129) / `RANK_COUNT` |
+| 33 | `active[]`, `vacant[]`, `parked[]`, `quarantined[]` | run-head arrays | sizes `FIB_CLASSES` (`config.rs:162` = 129) / `RANK_COUNT` |
 | 34 | `large`, `idle_direct`, `retired_direct`, `direct_cache[]` | `Option<NonNull<Direct>>`, `[..; usize::BITS as usize]` | `direct_cache` is 64 bins on riscv64 |
 | 35 | `idle_window` | `Option<NonNull<Window>>` | |
 | 36 | `spare` | `Region` | written at `:157`, `:389`, cleared at `:102`, `:158`; `unback` at `:101` |
@@ -224,7 +224,7 @@ doctor-only bodies that get skipped. Net port targets: **80**.
 | 79–83 | `hot_enabled`, `window_limit` | `const bool` / `const usize` | needs 10 new config switches, §2.3 |
 | 84 | `__mpsc_free_queue<64> inbox` | `MpscFreeQueue<64>` | `mpsc.rs:175`; the lane doc notes capacity 64 comes from here |
 | 85 | `atomic_token<usize> pending` | `AtomicUsize` | §5 thread-role table |
-| 86 | `atomic_flag overflow_lock` | `sync::SpinLock` | `sync.rs:29`; pairs with `free_guard<>` at `:1359`, `:1431`, `:1457` |
+| 86 | `atomic_flag overflow_lock` | `sync::SpinLock` | `sync.rs:31`; pairs with `free_guard<>` at `:1359`, `:1431`, `:1457` |
 | 87 | `overflow_head`, `overflow_tail` | `Option<NonNull<Deferred>>` | `runs::Deferred` (`runs.rs:236`); lock-protected |
 | 89–95 | `metadata<T>()` | free generic fn | uses `va::carve` + `prot_read|prot_write` |
 
@@ -234,9 +234,9 @@ doctor-only bodies that get skipped. Net port targets: **80**.
 
 `arena.hpp:30`, `:39`, `:40`, `:60`, `:83` and `:942` reference `__fib_provisioned`,
 `__fib_bytes_per_worker`, `__fib_retain_bytes`, `__fib_hint_count` and `__fib_class_demand`. The
-port has `FIB_CLASSES` (`config.rs:158`), `CLASS_SMALL/MEDIUM/LARGE` (`:151`–`:155`),
-`RUN_SLOTS` (`:163`), `CLASS_TABLE_ENTRIES` (`:168`), `MAGAZINE_DEPTH` (`:171`) and
-`MULTITHREAD_SAFE` (`:146`), but a `grep -nE "^pub "` over `config.rs` in the master worktree
+port has `FIB_CLASSES` (`config.rs:162`), `CLASS_SMALL/MEDIUM/LARGE` (`:155`–`:159`),
+`RUN_SLOTS` (`:167`), `CLASS_TABLE_ENTRIES` (`:172`), `MAGAZINE_DEPTH` (`:175`) and
+`MULTITHREAD_SAFE` (`:150`), but a `grep -nE "^pub "` over `config.rs` in the master worktree
 returns 34 items and none of them are `PROVISIONED`, `BYTES_PER_WORKER`, `RETAIN_BYTES`,
 `HINT_COUNT`, or `CLASS_DEMAND`.
 
@@ -251,7 +251,7 @@ switches, and only two of them exist in Rust. Verified by reading `arena.hpp:79-
 | `__default_per_class_free_cache` | **no** | `PER_CLASS_FREE_CACHE` |
 | `__default_persistent_mode` | **no** | `PERSISTENT_MODE` |
 | `__default_launder` | **no** | `LAUNDER` |
-| `__default_redzone` | yes, `REDZONE` (`:131`) | reuse |
+| `__default_redzone` | yes, `REDZONE` (`:135`) | reuse |
 | `__default_zero_on_alloc` | **no** | `ZERO_ON_ALLOC` |
 | `__default_zero_on_free` | **no** | `ZERO_ON_FREE` |
 | `__default_poison_on_free` | **no** | `POISON_ON_FREE` |
@@ -263,7 +263,7 @@ So ten of the twelve. `hot_enabled` gates `window_limit` (`:83`) and therefore t
 retention/spill policy, so it cannot be approximated: a wrong `hot_enabled` silently changes how
 many windows the arena keeps. Read each switch's `#if` block in `config_amd64.hpp` / `config_fib.hpp`
 and port it with the same form the two existing ones use (`DOCTOR` cites `config_fib.hpp:108-112`,
-`REDZONE` cites `config_amd64.hpp:228-232`). Follow `RUN_BATCH`'s precedent (`config.rs:133-138`)
+`REDZONE` cites `config_amd64.hpp:228-232`). Follow `RUN_BATCH`'s precedent (`config.rs:137-141`)
 where the upstream switch is a preprocessor define that changes behaviour but not layout: a `pub
 const` is enough, and only switches that change struct layouts need to be cargo features.
 
@@ -468,7 +468,7 @@ porting bug, it is an existing constraint the Rust port must not accidentally ma
 thread holds an `Owner` (so `active == true`) and then builds an `Exclusive`, the borrower spins
 forever on `active` (`gate.rs`, `Exclusive::new`'s `while gate.active.load(Acquire)`) waiting for an
 owner that is itself. Independently, `Exclusive` also takes `gate.borrowers`, which is
-`sync::SpinLock`, and `SpinLock::acquire` (`sync.rs:38-49`) is a plain test-and-test-and-set with no
+`sync::SpinLock`, and `SpinLock::acquire` (`sync.rs:40-53`) is a plain test-and-test-and-set with no
 owner tracking, so a second claim from the same thread spins forever too. Two layers of the same
 deadlock.
 
@@ -669,7 +669,7 @@ claim (fewer instructions, no retry loop), not a nanosecond figure. Before this 
 for a performance decision, one microbenchmark is warranted. The existing invariants harness
 already has a place for it: the cost model lives in
 `docs-sam/fibmalloc-test-invariants-sam.md` §5.5.4 and the pinned-binary, median-of-7, two-harts
-methodology described at `fibmalloc-rust-port-design-sam.md:221-222` is the one to reuse. Also
+methodology described at `fibmalloc-rust-port-design-sam.md:224-225` is the one to reuse. Also
 respect §7.2's measured caveat that AMO-vs-CAS is thread-count dependent (CAS wins at 2 threads,
 0.81 ns vs 1.68 ns), so benchmark at 1, 2, and 8 harts, not one number.
 
@@ -808,7 +808,7 @@ switches flipped so `hot_enabled` is false (`arena.hpp:79-82`), because that fli
 (`:83`) and disables the `spare`/`retained` fast paths at `:156`, `:388` and `:430`. `hot_enabled`
 is a `const`, so this needs a cfg-gated test build rather than a runtime toggle, and ten of the
 twelve switches are not in `config.rs` yet (§2.3). Of the ones that already exist, `REDZONE`
-(`config.rs:131`) is the cheapest way to exercise the non-hot path.
+(`config.rs:135`) is the cheapest way to exercise the non-hot path.
 
 ### 9.5 Gate re-entrancy (U8)
 The important one, and it must use the chains §4(i) actually found, not a plausible-looking one.
@@ -882,7 +882,7 @@ panic on a path the other tests never reach.
 
 ### 9.11 Skipped bodies: leave a marker
 The 4 doctor-only bodies (`:1508`, `:1518`, `:1529`, `:1551`) are skipped because `config::DOCTOR
-== false` (`config.rs:128`). Put a comment at the end of `arena.rs` naming all four ranges and the
+== false` (`config.rs:130`). Put a comment at the end of `arena.rs` naming all four ranges and the
 guard at `arena.hpp:1506`, so the omission is auditable rather than looking like an oversight. The
 same reasoning applies to the `ABCMALLOC_DOCTOR`-wrapped statements *inside* ported bodies
 (e.g. `:854`, `:1209`): drop them, and say so once in the module doc.

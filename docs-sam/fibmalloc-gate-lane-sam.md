@@ -156,7 +156,7 @@ value than the C++ one on a kernel where registration fails. Three constraints s
    several threads; racing resolvers can only write the same value.
 2. **It is a runtime property, not a target property.** Availability depends on the running kernel, so no
    `#[cfg]` can express it. The commands are hand constants (`PRIVATE_EXPEDITED = 1 << 3`,
-   `REGISTER_EXPEDITED = 1 << 4`, from `:18`) and pinned by `const` asserts at `gate.rs:59-60`, because
+   `REGISTER_EXPEDITED = 1 << 4`, from `:18`) and pinned by `const` asserts at `gate.rs:60-61`, because
    `libc` exposes the `MEMBARRIER_CMD_*` names only in a module this crate's dependency declaration does
    not enable.
 3. **Registration is memoised process-wide**, through `PRIVATE_EXPEDITED_SUPPORTED`, rather than done per
@@ -198,7 +198,7 @@ which skips the real syscall and so forgoes the ordering it provides on that pat
 
 `multithread_safe` is handled differently than upstream's `if constexpr` (`:32`, `:51`, `:70`). Rust has
 no per-instantiation compile-time branch of that kind, so the port pins the configuration instead:
-`const _: () = assert!(MULTITHREAD_SAFE, ...)` at `gate.rs:50`. A profile with threading off fails to
+`const _: () = assert!(MULTITHREAD_SAFE, ...)` at `gate.rs:51-52`. A profile with threading off fails to
 build rather than quietly running the bodies or quietly skipping them. This matches the crate's existing
 assert that threading is on, since the arena hands out per-thread state.
 

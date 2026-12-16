@@ -127,7 +127,7 @@ ported here for the same lane's benefit (see Q2):
 `CLASS_DEMAND`'s upstream default is the empty brace initialiser, which value-initialises every
 element to zero. `[0; FIB_CLASSES]` is the literal Rust spelling of that same default, not a
 substitute for a value that could not be found. The plan's expectation of a populated 129-entry
-shape table (`fibmalloc-arena-plan-sam.md:256`) does not exist upstream: there is no nonzero table to
+shape table (`fibmalloc-arena-plan-sam.md:273`) does not exist upstream: there is no nonzero table to
 port, and `grep -rn FIBMALLOC_CLASS_DEMAND` over the whole checkout returns only `config_fib.hpp`,
 `fib_runs.hpp:59` (in an assert message), and two `README.md` examples.
 
