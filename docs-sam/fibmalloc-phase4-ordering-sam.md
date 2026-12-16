@@ -250,7 +250,7 @@ Two hazards came out of actually running it this way, both worth repeating.
    evidence about a new claim.** Herb's barrier audit was right and I adopted it, having checked it myself.
    Its closing message then contained a false lead and a false statement about the merged tree, both checkable
    in one command each:
-   - It suggested extending the three-mechanism analysis to "`mpsc_free.hpp:490-494`, SeqCst fence plus
+   - It suggested extending the three-mechanism analysis to "`mpsc_free.hpp:490-494`, SeqCst fence plus <!-- citation-check:ignore: this line quotes the fabricated citation in order to refute it -->
      conditional membarrier on the borrow path". `mpsc_free.hpp` is **162 lines long**, and `grep` for
      `membarrier`, `thread_fence`, `signal_fence` or `seq_cst` in it returns **nothing**. `membarrier` occurs in
      exactly one upstream file, `fib_gate.hpp`, at lines 14, 21 and 74. `arena.hpp:490-494` is `store_slot`,
