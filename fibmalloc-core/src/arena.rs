@@ -2459,14 +2459,14 @@ impl ArenaState {
         // currently writes `Run::window`, so every slot satisfies the `is_none()` arm and the loop is free
         // of false positives today. What it buys is the day `reserve_run` lands: if that function ever
         // stores a window other than the one whose array holds the run, this fires here instead of leaving
-        // slot containment and `r.window == &w` (`:1227`) quietly disagreeing until teardown.
+        // slot containment and `r.window == &w` (`:1225`) quietly disagreeing until teardown.
         debug_assert!(
             (0..FIB_UNITS).all(|q| {
                 let slot = &w.runs[q];
                 slot.window.is_none() || slot.window == Some(NonNull::from(&*w))
             }),
             "evict: a run in `w.runs` carries a `window` that is not `w`. Slot containment is standing in \
-             for `r.window == &w` (arena.hpp:1227) and that substitution is only sound while the field is \
+             for `r.window == &w` (arena.hpp:1225) and that substitution is only sound while the field is \
              otherwise unwritten - see the deviation note above this function"
         );
         let nodes = &crate::topology::TOPOLOGY.nodes;
