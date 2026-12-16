@@ -12,13 +12,21 @@
 #
 # Rules, which are the point of the tool rather than commentary on it:
 #   1. One file per worker at a time. `acquire` enforces this and refuses a second claim.
-#   2. Acquire before editing a tracked file. If another lane holds it, stop and wait for it to land, then pull.
-#      Do not hand-merge, and do not work around a denial by editing a copy of the file.
+#   2. Acquire before editing a tracked file. Refused if another lane claims it, and also refused if another
+#      worktree merely has it dirty unclaimed, because the unannounced collision is the one that actually happened.
+#      If denied: wait, pull again, retry. Do not hand-merge and do not work around a denial by editing a copy.
 #   3. Edits are sequenced, not batched: change one file, commit it, `land` it, and only then take the next file.
 #      A sweep that rewrites many files in one pass makes every other lane's line numbers stale by construction.
-#   4. Every status report pastes a literal `LOCKED: <path>` line naming the file currently claimed.
+#   4. Every status report pastes the literal `LOCKED: <path>` line that acquire itself prints, plus its board row.
 #   5. `land` releases the claim and records the commit; `sync` records what a lane pulled. Staleness becomes a
 #      measured number instead of an assertion that a lane rebased onto current master.
+#
+# THE CYCLE, which is the whole protocol and nothing more complicated is required (the user's formulation):
+#   1. pull            git pull, then `scripts/locks-sam.sh sync`      never start work from a stale base
+#   2. work ONE file   `scripts/locks-sam.sh acquire <path>` first     if denied, wait; do not work around it
+#   3. commit it       `scripts/locks-sam.sh land <path>`              releases the claim, records the commit
+#   4. notify          message the coordinator with the literal LOCKED: line and your board row
+#   then pull again and repeat. That is the cycle of life.
 #
 # Usage:
 #   scripts/locks-sam.sh list
