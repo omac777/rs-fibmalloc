@@ -326,10 +326,30 @@ acquire/release fences exist in this crate would be wrong; the number is a prope
 of the lowering, and it scales with how many acquire/release *accesses* get inlined,
 which is the same artifact-sensitivity the encodings doc records for its own counts.
 
-The scan is sensitive rather than vacuously empty: it finds 60 fences in total. Re-derived
-here from the extracted member (`ar x`, one `rcgu.o` of 211,072 bytes plus `lib.rmeta` and
-`lib.rmeta-link`, which contribute 0 fences each), and the census reproduces exactly: 29
-`fence r,rw`, 28 `fence rw,w`, 3 `fence rw,rw`, 0 `fence.tso`.
+The scan is sensitive rather than vacuously empty: it finds 60 fences in total. Regenerated
+on this rebased tip with `scripts/gen-rlib-dis-sam.sh` (committed, so the artifact is no
+longer a transcription of a scratch directory that can vanish) from
+`libfibmalloc_core-f491e355dc354157.rlib`, 928,102 bytes, whose `ar t` listing is
+`lib.rmeta`, `lib.rmeta-link`, and **two** `rcgu.o` members of 248,520 and 118,088 bytes.
+The two rmeta members hold no code and contribute 0 fences. The census reproduces exactly:
+29 `fence r,rw`, 28 `fence rw,w`, 3 `fence rw,rw`, 0 `fence.tso`.
+
+Two things that script caught, both worth recording because they are easy to get wrong twice.
+The first is a tool trap: `llvm-objdump` renders encoding `0x0100000f` as `fence w, 0`, but
+that opcode is **`pause`** (`fm=0, pred=W, succ=empty`, the Zihintpause hint that
+`spin_loop` lowers to), not a memory fence - see
+`docs-sam/riscv-fence-encodings-sam.md:110`, which states exactly this rule and gives 27
+such instructions for its own build. A naive `grep fence` census therefore reports 71 here
+instead of 60, and the extra 11 are spin hints carrying no ordering at all. The generator
+filters `0100000f` out and prints the excluded count separately, so the trap is visible in
+the artifact rather than silently avoided. The second is a selection trap: `llvm-objdump -h`
+lists both `.text.<sym>` and `.rela.text.<sym>`, so a `grep -o '\.text\.'` scan matches the
+relocation section too, double-lists every function, and then asks objdump to disassemble a
+section containing no instructions. Filtering on the name column finds three code sections,
+`.text...Gate7acquire`, `...Gate21try_acquire_exclusive`, and
+`...Gate29exclusive_with_barrier_result`, each holding exactly one `fence rw,rw`, all three
+in cgu.0 and none in cgu.1. That per-section count is printed in the artifact so the
+"three sites" claim is checked rather than asserted.
 
 Which functions hold the three sites needs care, because I got it wrong in this paragraph
 in *both* directions before settling it. The three `fence rw,rw` instructions live in three
