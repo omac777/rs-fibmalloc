@@ -1980,9 +1980,10 @@ impl ArenaState {
     /// Return one run's whole grant to the buddy tree, `release_run` (`:401`-`:431`).
     ///
     /// The only path by which a page stops belonging to a run, so it is what every reclaim arm leans
-    /// on: `reclaim_subtree` (`:266`), `reclaim_for` (`:289`), the parked-victim walk (`:308`),
-    /// `vacate_slot` (`:475`), `take_slot`'s neighbour path (`:712`), the destructor walk (`:870`) and
-    /// `freeze` (`:1281`).
+    /// on: `reclaim_subtree` (`:266`), `reclaim_for` (`:289`), `reserve_run`'s parked-victim arm (`:308`),
+    /// `vacate_slot` (`:475`), `quarantine_run` (`:712`), three arms of `release` (`:799`, `:809`, `:820`)
+    /// and `freeze` (`:1279`). The destructor is not one of them: `~__arena` (`:870`) calls
+    /// `discard_window` per window, which reaches this through the runs it drops, not directly.
     ///
     /// # Why the window is an argument, not read from `r.window`
     ///
@@ -1992,7 +1993,7 @@ impl ArenaState {
     /// - [`Run::window`] is `Option<NonNull<Window>>` (`runs.rs:294`) and **nothing in this tree ever
     ///   assigns it**: every construction site leaves it `None` (`runs.rs:348`). Reading it here would
     ///   either unwrap-panic or silently skip the whole body, in code that looks correct.
-    /// - [`Run::set`] made the same choice a phase earlier and documented it (`runs.rs:399`-`:414`):
+    /// - [`Run::set`] made the same choice a phase earlier and documented it (`runs.rs:406`-`:409`):
     ///   passing the window "makes the write explicit and lets the borrow checker confirm the window
     ///   is live". `release_run` needs that more than `set` does, because it writes `w.start[..]`,
     ///   `w.tree`, `w.pages_in_use` and `w.runs_in_use`, and can then hand `w` to
@@ -2004,10 +2005,12 @@ impl ArenaState {
     ///
     /// # Ordering, which is load-bearing in three places
     ///
-    /// 1. **Hints before any teardown** (`:406`-`:414`). The comment at `:417` - "release_run clears
-    ///    the page hints as it reclaims each run" - is what lets `evict` (`:1236`) omit its own hint
-    ///    walk. Moving this loop after the `discard_window` call at the end would read the hints of a
-    ///    window whose pages have gone back to the reservation.
+    /// 1. **Hints before any teardown** (`:406`-`:414`). The comment at `:1234` - "release_run clears
+    ///    the page hints as it reclaims each run" - is why `evict` sweeps the whole table only in the
+    ///    `Whole` case (`:1235`-`:1236`): a partial eviction leaves the runs it does not reclaim, and
+    ///    their hints stay valid because each run's own `release_run` cleared its entries. Moving this
+    ///    loop after the `discard_window` call at the end would read the hints of a window whose pages
+    ///    have gone back to the reservation.
     /// 2. **`w.start[..]` before `tree.release`** (`:419`-`:420`). `start` is the publish channel: a
     ///    foreign thread does an acquire load on it (`:670`) to find the run for a page, and must never
     ///    see an index whose node has already rejoined the free lists. Release ordering kept.
@@ -2067,7 +2070,8 @@ impl ArenaState {
     /// # `units` come from the *node's* rank, never from `r.rank`
     ///
     /// `:404`-`:405` reads `nodes[r.node].rank` and takes `sizes` of *that*. A run's own `rank` normally
-    /// agrees, but `park`/`take_parked` index `parked[]` by `r.rank` (`:540`, `:555`) while the tree keys
+    /// agrees, but `park` puts a run in `parked[r.rank]` (`:554`-`:555`) and `take_parked` removes from
+    /// `parked[rank]` using its own argument (`:536`-`:538`), while the tree keys
     /// the block by its node; if the two ever diverge the tree must win, because releasing the wrong span
     /// corrupts the buddy lists. So `r.rank` is deliberately not consulted here, and [`Self::park`]'s own
     /// bound guard is not a substitute for that choice.
@@ -2086,9 +2090,10 @@ impl ArenaState {
     ///   looks correct.
     ///
     /// So the window is a parameter and the run is addressed by page within it. Every upstream call site
-    /// already has the page in hand - `:266`, `:289` and `:1246` all get `r` from `w.runs[page]` inside a
-    /// page loop - and the two that do not (`vacate_slot` `:475`, `quarantine_run` `:712`) can recover it
-    /// as `nodes[r.node].start`, which is the same value `:410` uses.
+    /// already has the page in hand - `:266`, `:289` and `evict`'s loop at `:1239` all get `r` from
+    /// `w.runs[page]` inside a page loop - and the two that do not (`vacate_slot` `:475`,
+    /// `quarantine_run` `:712`) can recover it as `nodes[r.node].start`, which is the same value `:409`
+    /// uses.
     ///
     /// # No pointer to the run is kept across a window access
     ///
@@ -2121,7 +2126,7 @@ impl ArenaState {
         let node_id = w.runs[page].node;
 
         // `:404`. `node_id == 0` is the "no run here" marker (`runs.rs:313`) and every upstream caller
-        // filters on it first (`:266`, `:289`, `:1246`); releasing node 0 would hand back the forest
+        // filters on it first (`:266`, `:289`, `:1239`); releasing node 0 would hand back the forest
         // root's block, so it is refused rather than trusted.
         let nodes = &crate::topology::TOPOLOGY.nodes[..];
         debug_assert!(node_id != 0, "release_run: page {page} has no run (node 0)");
@@ -2145,7 +2150,8 @@ impl ArenaState {
             let pages = if cls != 0 { units } else { 1 };
             let me = Some(r_id);
             for i in 0..pages {
-                // `hint_index` masks to `HINT_COUNT - 1` (`:318`-`:323`), so this cannot leave the table.
+                // `hint_index` masks to `hint_count - 1` (`:63`-`:68`, the mask is `:68`), so this cannot
+                // leave the table.
                 let slot = hint_index(first + i) as usize;
                 if self.hints.peek(slot).run == me {
                     *self.hints.slot(slot) = RunHint::EMPTY;
@@ -2200,7 +2206,7 @@ impl ArenaState {
             // SAFETY: `self.inventory` is a field of the arena, not of the window, so it keeps its
             // address across this call - the property `arena.rs:1450` records as the reason
             // `ArenaState` must never move, and the same borrow `prepare_window` hands to `track` at
-            // `:1455`. `w.tree` is a separate allocation, so `w` and `self.inventory` are not two
+            // `arena.rs:1455`. `w.tree` is a separate allocation, so `w` and `self.inventory` are not two
             // borrows of one object; see deviation 2 on `prepare_window` (`arena.rs:1172`).
             w.tree.release(Some(&mut self.inventory), node_id);
         } else {
@@ -2216,8 +2222,8 @@ impl ArenaState {
 
         // `:426`-`:427`. Both counters are `u16` (`runs.rs:485`, `:487`) and both go down by amounts
         // the grant itself added, so a borrow past zero means the bookkeeping was already wrong; the
-        // saturating form is chosen for the same reason `park`'s count is (`:1952`-`:1954`) - a clamped
-        // counter stalls reclaim, a wrapped one can discard a window that still has runs on it.
+        // saturating form is chosen for the same reason `park`'s count is (`arena.rs:1952`-`:1954`) - a
+        // clamped counter stalls reclaim, a wrapped one can discard a window that still has runs on it.
         debug_assert!(
             usize::from(w.pages_in_use) >= units && w.runs_in_use >= 1,
             "release_run: window counters ({}, {}) cannot absorb a {units}-unit release",
