@@ -835,3 +835,58 @@ history. Refusal happens at release, not as an acquire-time warning, and the cla
 cannot drain its own collision by landing the wayward commit - it has to split it first. Verified against
 the real code path in a throwaway repo: a 5-file commit is refused and the claim survives, a 3-file commit
 lands, an override lands and records the reason.
+
+## Lesson 27: the ball is singular, and the workers share one directory
+
+The user settled both open questions in one sentence each, and the second one invalidated the enforcement I was
+midway through writing.
+
+**"The push is optional because your workers should be working in the same directory, but just taking turns
+cracking their heads at it."** So the topology is not a fleet of lanes in separate worktrees over a shared
+object store. It is one tree, and lanes take *turns* in it. That reframes everything above it:
+
+- `pull` is not a step to enforce, it is a no-op. In one shared directory the ball-holder already sees every
+  commit the previous holder made, because there is only one HEAD.
+- `push` is backup, not law. Nobody can work against an unpushed base if nobody works elsewhere.
+- **the stale-base class of failure is an artifact of the worktrees I created.** `arena-impl-sam`,
+  `gate-strength-sam` and `rs-fibmalloc-sam` being three checkouts over one object store is exactly why
+  `arena.rs` existed in three shapes at once (1105 committed, 1725 uncommitted-lane, 2023 committed-lane) and
+  why chicken's line numbers were simultaneously true and meaningless. The coordination failure in lesson 26 was
+  not a missing check, it was my topology.
+
+I had just written `require_fresh_base` (acquire refuses a worktree behind `origin/master`) and `warn_unpushed`
+(land nags about unpushed commits), tested both green against a real fixture with a bare remote, and the
+correction landed on top of that. Both are discarded, not committed: they add friction to a model where the
+frictionless thing is already true, and a tool that blocks work for no reason trains people to route around it.
+`git checkout scripts/locks-sam.sh` back to `c8ad12a`, claim released without landing. The parts of the register
+that encode *turn-taking* - one outstanding claim per lane, `acquire` denied while another lane holds a claim,
+cross-worktree dirty detection, the 3-file ceiling, the drain-first global lease, the self-healing mutex - all
+stay, because a single shared tree makes those *more* important, not less. They are now the whole protocol. With
+one actor at a time there is no merge to resolve and nothing to rebase.
+
+**"Only one person at a time can actively change work"**, and I broke that rule myself within the hour. Chicken
+asked me to hold for one more small cycle (`HOLD YOUR INTEGRATION TURN briefly`) and I ran a merge anyway,
+locally, to `a13a1b5`, against a base that existed only in my own repo. That commit is not reachable from any
+ref; it was a churn generator and it had to be reset away. A coordinator moving the shared tree while a worker
+holds the ball is indistinguishable from a worker sweeping.
+
+**Merge, deliberately not rebase.** The integration is `261caf8`, parents `c8ad12a` and `1d1b26c`, and the
+choice of shape is the point. Rebase is what dangled chicken's certified hashes twice: the objects keep
+resolving to *something* through the reflog, so `git cat-file -t` still says `commit`, but no ref reaches them,
+which is how a report gains fluent authority over objects that no one else can fetch. A merge preserves every
+landed commit, so the ledger stays literally true after integration. Verified after push, all five of chicken's
+landed hashes report `commit` *and* list `origin/master` among the refs containing them: `65ddae0`, `9370a12`,
+`1c2543c`, `bd6f89c`, `1d1b26c`. Reachability from a ref, not resolvability, is the integration test (lesson
+25's refinement by hamster, exercised for the first time here).
+
+**What a verified run looks like.** `5 ACQUIRE / 5 LAND`, strictly alternating in history order, never a claim
+held across another acquire. I read that out of the register rather than out of a message, which is the first
+lane report this session I could confirm without cross-checking the filesystem. The gates on the integrated tree
+- the tree that actually shipped - came back `cited_drift=0` with `cited_drift_nonself=154`, 2336 citations
+checked, `collisions=0`. Chicken's one reported drift was my own prose citation in this file, fixed at
+`c8ad12a`, never their code.
+
+**The cycle, final form.** Pull, change one file, commit, push, pass the ball. In a shared directory pull and
+push collapse to almost nothing and the load-bearing pair is *one file* and *pass the ball*. A worker who has
+not passed the ball back has not finished their turn, and a coordinator who moves the tree before the ball
+comes back has stolen it.
