@@ -898,7 +898,9 @@ defect in how I describe other agents, which is the more expensive of the two be
 that corrupts the shared record.
 
 **The battery, and what it found.** Chicken left a 30-mutant battery at
-`/home/fedora/.jcode/scratch/inj-u3a-sam/mutate-sam.py` before its session ended. Each mutant is one
+`/home/fedora/.jcode/scratch/inj-u3a-sam/mutate-sam.py` before its session ended; it is now kept in-repo
+as `probes-sam/mutate-u3a-sam.py`, because scratch is disposable and the session that wrote it no longer
+exists to re-run it. Each mutant is one
 exact string replacement inside `arena.rs`; a mutant is *caught* when the lib test binary reports a
 failure. I ran it against the landed U3a tests and one behavioural mutant survived in the profile it
 was written for: **M20**, `for slot in 0..slots` → `for slot in 1..slots`, which skips the first slot
