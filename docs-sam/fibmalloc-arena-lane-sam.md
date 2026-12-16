@@ -604,7 +604,7 @@ of the constant shows up as a missing symbol. U3b is complete with it absent.
 
 ## 13. U4 opened with the dependency-clean pair, and two claims that needed measuring
 
-`publish_run` and `new_small` land at `arena.rs:3347` and `:3442`, implemented in `1feff79`, pinned by
+`publish_run` and `new_small` land at `arena.rs:3343` and `:3434`, implemented in `1feff79`, pinned by
 27 tests in `ebde679`, and swept by `scripts/mutate-new-small-sam.py` (`14990cc`, final:
 `killed=41 survived=5 invalid=0 restored=yes`). That leaves 254 tests in the default profile, 253 under
 `--all-features`. The rest of U4 is deliberately not here: `cache_slot` calls `purge`, which is planned
@@ -691,7 +691,7 @@ warning under `cargo build`, `cargo build --release`, or clippy on `--lib --all-
 `-D warnings`: the allow suppresses a lint that cannot fire on this function. The reason
 is visibility, and it is exactly why section 10's `advance_window` case went the other way. This crate
 exposes the module (`lib.rs:28` `pub mod arena`) and the type (`arena.rs:704` `pub struct ArenaState`),
-so a `pub fn` on it (`arena.rs:3442`) is externally reachable and therefore never dead. `advance_window`
+so a `pub fn` on it (`arena.rs:3434`) is externally reachable and therefore never dead. `advance_window`
 is a plain private `fn` (`arena.rs:1563`), which is why its allow was load-bearing and had to go
 unconditional once the test target lost interest. `store_slot` (`:3109`), `vacate_slot` (`:3160`) and
 `spill_hot` (`:3216`) are private too, so if any of them ever loses its callers the lint will genuinely
@@ -719,7 +719,7 @@ so `take_slot` and `small` wait behind it. The rest of U4 is therefore blocked, 
 unlike `cache_whole` it never calls `purge`. One correction to the paragraph above, which I wrote before
 measuring: `whole` gives `publish_run` a second non-test caller but cannot clear `new_small`'s allow, and
 not for the reason I first assumed. The allow is inert either way, because `new_small` is `pub` on a
-`pub` type in a `pub` module and so is externally reachable. `publish_run` (`arena.rs:3347`) carries no
+`pub` type in a `pub` module and so is externally reachable. `publish_run` (`arena.rs:3343`) carries no
 attribute at all. Worth deleting `new_small`'s inert `cfg_attr` while `whole` is in the tree anyway, so
 the file does not keep carrying a suppression that no longer suppresses anything. The two other U5
 candidates are worse first choices:
@@ -745,15 +745,18 @@ belongs to `cache_whole` (`:565`) and `release` (`:808`) - and `whole` never cal
 entire reason it is unblocked while `cache_whole` is not.
 
 The one borrow question is `r->set(0, true)`. [`crate::runs::Run::set`] takes the window as an argument
-(`runs.rs:415`), and `take_parked` already solved the identical problem at `arena.rs:3286`-`:3296`: read
+(`runs.rs:415`), and `take_parked` already solved the identical problem at `arena.rs:3282`-`:3292`: read
 `r.window` into a local `NonNull` copy, `unsafe { wp.as_ref() }`, call `set`, and skip the call under a
 debug assertion when the field is absent, because only the `live_objects` count is lost, not the liveness
 byte. `reserve_run` sets `r.window` on the grant path (`arena.rs:2997`), so a run `whole` obtained always
 has one.
 
 `Chunk::EMPTY` (`arena.rs:433`), `HotSlot`'s four fields (`arena.rs:478`-`:488`), and the nearest style
-models are `take_parked` (`arena.rs:3267`), which carries the same `if HOT_ENABLED` hot block at
-`:3302`-`:3312`, and `spill_hot` (`arena.rs:3216`), which is what that block calls rather than a holder of
-one itself. `FIB_DIAGNOSTIC` exists (`config.rs:120`) but is not yet imported into `arena.rs`, so `whole`
-needs a path-qualified reference or a new `use`. And while in that file: delete `new_small`'s inert
-`cfg_attr` at `arena.rs:3438`-`:3441`, per section 13's measurement.
+models are `take_parked` (`arena.rs:3263`), which carries the same `if HOT_ENABLED` hot block at
+`:3298`-`:3308`, and `spill_hot` (`arena.rs:3216`), which is what that block calls rather than a holder of
+one itself. `FIB_DIAGNOSTIC` lives in `config.rs:120`; `whole` reached for it as `crate::config::FIB_DIAGNOSTIC`
+rather than adding an import. The follow-up this section anticipated is now done in `d43d7b0`: `whole`
+landed, and it gave `take_parked` its first production caller, so `take_parked`'s and `new_small`'s inert
+`cfg_attr(not(test), allow(dead_code, ...))` were both deleted, per section 13's measurement. Those 8
+removed attribute lines are what shifted every `arena.rs:3xxx` coordinate in this section up by 4 (and by
+8 past the old `new_small`), which the drift gate caught.
