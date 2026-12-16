@@ -2012,7 +2012,7 @@ impl ArenaState {
     /// for two independent reasons:
     ///
     /// - [`Run::window`] is `Option<NonNull<Window>>` (`runs.rs:294`) and is written in exactly one place,
-    ///   [`Self::reserve_run`] (`arena.rs:2992`). Every other run - hand-built, magazine-held, or a page never
+    ///   [`Self::reserve_run`] (`arena.rs:2997`). Every other run - hand-built, magazine-held, or a page never
     ///   granted - has `None`, and the write is never undone, so the field cannot distinguish a live grant from
     ///   a released one either. Reading it here would panic on the `None` cases and be uninformative on the
     ///   released one, in code that looks correct.
@@ -2109,7 +2109,7 @@ impl ArenaState {
     ///   mutable borrows of one allocation: the caller could not write it, and a raw-pointer version would
     ///   be a stacked-borrows violation on top of the tree writes this function performs.
     /// - **`r.window` is written only on the grant path** in this port (`runs.rs:294`, assigned by
-    ///   [`Self::reserve_run`] at `arena.rs:2992` and never cleared), so it is `None` for an un-granted page and
+    ///   [`Self::reserve_run`] at `arena.rs:2997` and never cleared), so it is `None` for an un-granted page and
     ///   cannot say whether a set one is still live. Reading it would panic or be uninformative, in code that
     ///   looks correct.
     ///
@@ -2132,7 +2132,7 @@ impl ArenaState {
     /// live. Every actual read or write of the run takes a fresh borrow of `w.runs[page]` at its own point of
     /// use, which is also why `node`, `cls` and `tier` are read into locals up front.
     ///
-    /// `Run::window` is populated for granted runs by [`Self::reserve_run`] (`arena.rs:2992`), so a caller that
+    /// `Run::window` is populated for granted runs by [`Self::reserve_run`] (`arena.rs:2997`), so a caller that
     /// reaches a run without its page can read it. That is deliberately *not* how this port resolves the
     /// argument: the field is only ever written on the grant path, so a run a test parked directly has no
     /// window to name, and a parameter that works for both is easier to reason about than a field that works
@@ -2306,7 +2306,7 @@ impl ArenaState {
     /// # The predicate is the one real departure, and it is forced
     ///
     /// Upstream tests `r->window == &w` (`:1225`). `Run::window` exists (`runs.rs:294`) but is written in one
-    /// place only, [`Self::reserve_run`] at `arena.rs:2992`. A port written against that field would compare
+    /// place only, [`Self::reserve_run`] at `arena.rs:2997`. A port written against that field would compare
     /// `None` for every run that never went through `reserve_run` - which includes every run a test builds - and
     /// would evict nothing at all; the worst available failure mode, since the allocator keeps working and the
     /// first teardown faults. The alternatives were considered and rejected:
@@ -2476,7 +2476,7 @@ impl ArenaState {
         // them before calling `unlink_run`, because that call clears `listed` and nulls both links
         // (`arena.rs:1822`-`:1824`). C++ has the same exposure and dodges it by hoisting the rank only.
         // Tripwire for the interim deviation above, not a correctness check for this function. `reserve_run`
-        // now writes the field (`arena.rs:2992`), so this is live: any run that reaches `evict` carrying a
+        // now writes the field (`arena.rs:2997`), so this is live: any run that reaches `evict` carrying a
         // `window` other than the one whose array holds it fires here, rather than leaving slot containment
         // and `r.window == &w` (`:1225`) quietly disagreeing until teardown. Runs that never went through
         // `reserve_run` are still `None`, which the `is_none()` arm accepts - that is the population the
@@ -2968,8 +2968,13 @@ impl ArenaState {
         let after = w.tree.mask();
         self.sync_ranks(w, u32::from(before), u32::from(after));
 
-        // `:324`-`:325`. Both read the *node*, not the requested rank: `take` may have descended from a larger
-        // block, so the granted extent is whatever the landed node covers. `at` is the page within the window.
+        // `:324`-`:325`. Both read the *node*, not the requested rank, because that is what the C++ does. The
+        // two agree by construction here: `take` (`tree.rs:354`) loops until `source == want`, so the node it
+        // hands back is always at `rank` exactly - a descent from a larger block ends on a node of the asked
+        // size, never a bigger one. Reading the node is therefore a faithfulness choice, not a semantic
+        // difference, and it is the robust one: the tree's own record is what has to stay consistent, so
+        // deriving the extent from it matches [`Self::release_run`], which sizes the span the same way. `at`
+        // is the page within the window.
         let nodes = &crate::topology::TOPOLOGY.nodes[..];
         let node = nodes[usize::from(id)];
         let units = usize::from(crate::topology::TOPOLOGY.sizes[usize::from(node.rank)]);
