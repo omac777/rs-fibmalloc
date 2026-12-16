@@ -65,7 +65,18 @@ MU=$DIR/.mutex
 mkdir -p "$DIR"; touch "$TABLE" "$HIST"
 
 top=$(git rev-parse --show-toplevel 2>/dev/null || echo "?")
-OWNER=${OWNER:-$(basename "$top")}
+# IDENTITY IS THE AGENT, NOT THE CHECKOUT. Under one shared tree every lane resolved OWNER to
+# basename "$top", so two agents claiming the same path BOTH got exit 0 and the register showed a single
+# row: the one-file rule and cross-claim denial were inert exactly when they mattered. In the old topology
+# basename distinguished lanes; retiring the worktrees silently removed a property the script depended on.
+# Taken from JCODE_SESSION_ID, shortened when it has the jcode shape (session_chicken_1797.. -> chicken) so the
+# board stays readable, and used VERBATIM for any other id. That verbatim branch is not cosmetic: a harness or a
+# non-jcode caller passes ids like agent-one, and deriving only from the session shape returns empty for those,
+# so every agent would collapse back onto basename and the register would go blind again. basename is the last
+# resort, used only when there is no session id at all, which keeps a plain shell usable.
+_SID=${JCODE_SESSION_ID:-}
+_SHORT=$(printf '%s' "$_SID" | awk -F_ '$1=="session" && $2!="" {print $2}')
+OWNER=${OWNER:-${_SHORT:-${_SID:-$(basename "$top")}}}
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 short() { git rev-parse --short "$1" 2>/dev/null || echo "??"; }
@@ -120,8 +131,8 @@ dirty_in() { git -C "$1" status --porcelain 2>/dev/null | awk '$1!="??"{print $2
 other_dirty() {
   local p=$1 wt n
   for wt in $(worktrees); do
+    [ "$wt" = "$top" ] && continue
     n=$(basename "$wt")
-    [ "$n" = "$OWNER" ] && continue
     if dirty_in "$wt" | grep -qxF "$p"; then echo "$n"; return 0; fi
   done
   return 1
@@ -166,12 +177,40 @@ do_acquire() {
   other=$(awk -F'\t' -v p="$path" '$2==p{print $1}' "$TABLE")
   if [ -n "$other" ]; then echo "locks: DENIED - $path claimed by $other. Wait for it to land, then pull." >&2; return 3; fi
   # a claim is voluntary; a dirty file in another worktree is a fact. Check the fact too.
+  # SHARED-TREE CASE. other_dirty skips this checkout, which was harmless while one checkout meant one
+  # lane. With every agent in one tree that skip hides the exact collision it exists to catch: an
+  # unannounced edit by another agent is indistinguishable from my own, so dirt here that I do not
+  # already claim is refused rather than silently inherited. Owning a claim on the path is the proof it
+  # is mine, which is why the check is gated on it and not applied blindly.
+  #
+  # Two exemptions, both found by testing rather than by thinking:
+  #   sweeping  - a lease holder is BY DEFINITION about to touch many unclaimed files, so applying this
+  #               guard to it defeats the lease entirely. chicken hit this first and named it; without the
+  #               flag the holder is DENIED on its own sweep, which is the guard attacking the thing it
+  #               exists to protect.
+  #   own claim - re-acquiring a path you already hold while it is dirty must stay legal, or the cycle
+  #               breaks mid-edit. Hence a negative LOOKUP for my claim on this path, not a test for
+  #               holding no claims at all.
+  if [ "$sweeping" -eq 0 ] && [ -n "$(git -C "$top" status --porcelain -- "$path" 2>/dev/null)" ]; then
+    if ! awk -F'\t' -v o="$OWNER" -v p="$path" '$1==o && $2==p{f=1} END{exit !f}' "$TABLE"; then
+      if [ "${3:-}" != "--adopt" ]; then
+        echo "locks: DENIED - $path is dirty in the SHARED tree and you do not hold its claim" >&2
+        echo "  one tree means uncommitted edits carry no owner. Acquiring as-is would sweep someone" >&2
+        echo "  else's work into your commit, and 'git checkout' would destroy it. Decide which it is:" >&2
+        echo "    yours -> scripts/locks-sam.sh acquire $path \"you edited it\" --adopt" >&2
+        echo "    not yours -> find the ball-holder and let them land it. Do not discard it yourself." >&2
+        return 3
+      fi
+      printf '%s\tADOPT\t%s\t%s\tshared-tree dirt declared mine\n' "$(now)" "$OWNER" "$path" >> "$HIST"
+      echo "locks: $OWNER adopted pre-existing shared-tree dirt on $path (recorded in history)" >&2
+    fi
+  fi
   if dirtyby=$(other_dirty "$path"); then
     echo "locks: DENIED - $path is dirty in $dirtyby right now, though unclaimed" >&2
     echo "  ask $dirtyby to commit or discard before touching it, so the two edits cannot overwrite each other." >&2
     return 3
   fi
-  printf '%s\t%s\t%s\t%s\n' "$OWNER" "$path" "$(now)" "$note" >> "$TABLE"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$OWNER" "$path" "$(now)" "$note" "$top" >> "$TABLE"
   printf '%s\tACQUIRE\t%s\t%s\t%s\n' "$(now)" "$OWNER" "$path" "$note" >> "$HIST"
   echo "locks: $OWNER acquired $path"
   echo "LOCKED: $path"
@@ -259,12 +298,17 @@ do_lease() {
   # THE HALT PROOF. The lease is only granted once every other lane is drained: no claim outstanding and no
   # tracked file dirty. This is what makes the user's second approach safe rather than merely announced - the
   # sweep then happens against a tree no one else is mid-edit on, which is precisely the state lesson 26 lacked.
-  local blockers="" wt n dirty cl
+  local blockers="" wt n dirty fc
+  # read foreign claims straight from the table. Keying them on a worktree basename was correct while one
+  # checkout meant one lane; with a shared tree it silently matched nothing and granted the sweep anyway.
+  fc=$(awk -F'\t' -v o="$OWNER" '$1!=o {printf "%s@%s ", $1, $2}' "$TABLE")
+  [ -n "$fc" ] && blockers="  claims outstanding: $fc"
+  # dirt in a tree several agents share cannot be attributed to one of them, so it blocks
+  dirty=$(dirty_in "$top" | tr '\n' ' ')
+  [ -n "$dirty" ] && blockers="${blockers:+$blockers\n}  shared tree dirty, unattributable: $dirty"
   for wt in $(worktrees); do
-    n=$(basename "$wt"); [ "$n" = "$OWNER" ] && continue
-    cl=$(awk -F'\t' -v o="$n" '$1==o{printf "%s ", $2}' "$TABLE")
-    dirty=$(dirty_in "$wt" | tr '\n' ' ')
-    [ -n "$cl" ] && blockers="${blockers:+$blockers\n}  $n claims: $cl"
+    [ "$wt" = "$top" ] && continue
+    n=$(basename "$wt"); dirty=$(dirty_in "$wt" | tr '\n' ' ')
     [ -n "$dirty" ] && blockers="${blockers:+$blockers\n}  $n dirty: $dirty"
   done
   if [ -n "$blockers" ]; then
@@ -338,7 +382,7 @@ do_board() {
     n=$(basename "$wt")
     behind="?"; [ -n "$master" ] && behind=$(git -C "$wt" rev-list --count "$(git -C "$wt" rev-parse HEAD)..$master" 2>/dev/null || echo "?")
     dirty=$(dirty_in "$wt" | tr '\n' ' ')
-    claims=$(awk -F'\t' -v o="$n" '$1==o{printf "%s ", $2}' "$TABLE")
+    claims=$(awk -F'\t' -v w="$wt" '$5==w || $1==w {printf "%s ", $2}' "$TABLE")
     note=""
     [ -n "$claims" ] && note="claim:[$claims]"
     [ -n "$dirty" ] && note="$note dirty:[$dirty]"
