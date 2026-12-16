@@ -1,5 +1,17 @@
 # Gate barrier: cost and sufficiency, measured
 
+> **Adopted, and superseded on the mechanism.** The coordinator accepted the finding and the recommendation. The
+> change landed as `PRODUCTION_MEMBARRIER: bool = false` in `gate.rs` (`80a662c`), not as the literal edit in
+> `probes-sam/variantA-skip-prod-membarrier.patch`, because that one-liner (`injected_barrier.is_some() &&
+> gate.resolve_expedited()`) leaves `unwrap_or_else(private_expedited)` in the source with no reachable caller: the
+> `&&` short-circuits past `resolve_expedited()` for a production `None`, and inside the arm the argument is always
+> `Some`, so the closure can never run. The syscall call site survives as a lint-suppression artefact that reads as
+> live code. The adopted form makes the same arm reachable by flipping one constant, precondition and failure return
+> included, so `private_expedited` stays genuinely callable rather than structurally dead. **That patch file no
+> longer applies to the merged tree; read it as the audit's proposal, not as a to-do.**
+> Decision, adoption rationale, and an independent reproduction of the numbers are in
+> `fibmalloc-gate-lane-sam.md` section 10.
+
 Companion to `fibmalloc-gate-lane-sam.md`, which is the port's field/site audit. That document is authoritative on
 what each upstream line does; this file only supplies the hardware numbers, because its section 8 explicitly leaves
 one question open: "is upstream's premise at `fib_gate.hpp:13-15`, that letting the borrower pay for the hardware
