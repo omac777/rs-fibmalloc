@@ -3313,7 +3313,7 @@ fn evict_takes_the_rank_from_the_node_and_not_the_run() {
     // `:1241` is `auto rank = __fib_topology.nodes[r.node].rank;`, and this port follows it at `:2497`, even
     // though `Run::rank` carries the same value for any run `reserve_run` built (`:331`). The two tests
     // below are what makes that a real choice rather than a comment: a run whose `rank` field disagrees
-    // with its node is handled under the *node's* rank. `park` reads `r.rank` (`arena.rs:1975`), so the
+    // with its node is handled under the *node's* rank. `park` reads `r.rank` (`arena.rs:1979`), so the
     // disagreement is reachable through the public API and is not a hand-fabricated state.
     // SAFETY: one live window; every pointer addresses an element of its inline array.
     unsafe {
@@ -3352,5 +3352,474 @@ fn evict_takes_the_rank_from_the_node_and_not_the_run() {
         assert_eq!(st.quarantined[node_rank], None, "cleared under the node's rank");
         assert_eq!(st.quarantined[bogus], Some(me), "not under the run's stale one");
         release_teardown(w);
+    }
+}
+
+// =============================================================================================
+// reclaim_for (`arena.hpp:275`-`:293`)
+//
+// This is `evict` and `release_run`'s first production caller, so the shape under test is a real
+// window list reached through `ArenaState::windows`, which the two callees' own batteries never
+// build (they pass a single `&mut Window` directly). Three facts the battery is built around, all
+// measured against this profile rather than assumed:
+//
+// * Geometry: `FIB_UNITS` = 511, `LAYOUTS` = [(15,5),(63,8),(255,11),(511,12)] as (pages, max_rank).
+//   A `release_setup` window keeps `layout` 0, so its reclaim extent is 15 pages - a rank-4 grant
+//   sitting at page ~487 is outside it. Tests set `layout` explicitly to choose the extent.
+// * Grant placement on a fresh depth-3 tree: rank 10 lands at page 0 (144 units), rank 11 at page 0
+//   (233 units), rank 4 at page ~487-500 (8 units). The two-run extent test uses the page-0 grant
+//   because it is the only large block that fits inside a narrow layout.
+// * `reclaim_subtree` (`:246`-`:273`) is not ported (`SUBTREE_RECLAIM` false, `config.rs:448`), so
+//   the `can_reclaim`-false arm always continues; there is no partial reclaim to reach.
+//
+// Teardown discipline: windows come from `release_setup` (a `Box<Window>`) and are linked into
+// `st.windows` by [`reclaim_link`], which sets only `.next` - `reclaim_for` reads `.next` and never
+// `.prev`. `reclaim_for` calls `release_run(r, false)`, so it never runs `discard_window`, so the
+// list links survive the call and each window is unlinked and dropped by [`reclaim_unlink`] /
+// [`release_teardown`]. A successfully reclaimed window leaves its `NonNull` in `st.ranks` via
+// `sync_ranks`; that is the same tolerated hand-built-window state the `release_run` battery already
+// produces (no `Drop` scans it, and `serialise()` keeps the tests sequential).
+// =============================================================================================
+
+/// Link `w` at the head of `st.windows`, keeping `head` as the tail of the built list.
+///
+/// `reclaim_for` walks the list through `.next` only (`:279`), so this deliberately touches nothing
+/// else: no `.prev`, no `window_count`, no rank lists. Those belong to `prepare_window`, and hand-
+/// built windows never ran it.
+unsafe fn reclaim_link(st: &mut ArenaState, w: *mut Window) {
+    // SAFETY: `w` is a live `Box` window owned by the caller, which drops it via [`release_teardown`]
+    // after [`reclaim_unlink`] takes it back out of the list.
+    unsafe {
+        (*w).next = st.windows;
+        st.windows = NonNull::new(w);
+    }
+}
+
+/// Take every window back out of `st.windows` so each can be dropped independently.
+unsafe fn reclaim_unlink(st: &mut ArenaState) -> Vec<*mut Window> {
+    let mut out = Vec::new();
+    let mut cur = st.windows;
+    while let Some(p) = cur {
+        out.push(p.as_ptr());
+        // SAFETY: the list is the `.next` chain `reclaim_link` built from live windows.
+        cur = unsafe { p.as_ref() }.next;
+    }
+    st.windows = None;
+    out
+}
+
+/// One reclaimable run on a hand-built tracked window, with `layout` forced to `layout`.
+///
+/// Returns the window and the page the grant landed on. The run is clean (`cls` 0, nothing live) so
+/// `can_reclaim` passes it, which is what makes "skipped" and "reclaimed" differ only by whatever
+/// condition the test is targeting.
+unsafe fn reclaim_grant(st: &mut ArenaState, rank: u8, layout: usize) -> (*mut Window, usize) {
+    // SAFETY: `release_setup` owns the contract - a `Box` window the caller frees with
+    // [`release_teardown`].
+    let (w, _id, page, _units) = unsafe { release_setup(st, rank, 0, 4, true) };
+    // SAFETY: `w` is live.
+    unsafe { (*w).layout = layout };
+    (w, page)
+}
+
+/// Make a window's single run un-reclaimable without touching the eligibility filter at `:280`.
+///
+/// `retired` is read by `can_reclaim` (`:234`) but by nothing in that filter, so the window stays
+/// eligible and only fails the `can_reclaim` gate - which is the arm that distinguishes a real
+/// reclaim from a skipped candidate.
+unsafe fn reclaim_poison(w: *mut Window, page: usize) {
+    // SAFETY: `w` is live and `page` is the run's own slot.
+    unsafe { (*w).runs[page].retired = 1 };
+}
+
+#[test]
+fn reclaim_for_empty_window_list_is_false() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // No windows at all: the walk terminates immediately and reports nothing reclaimed.
+    assert!(!st.reclaim_for(4), "nothing to reclaim when the list is empty");
+}
+
+#[test]
+fn reclaim_for_releases_the_whole_of_an_eligible_window() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, linked for the block, `st` outlives it.
+    unsafe {
+        let (w, page) = reclaim_grant(&mut st, 4, 3);
+        reclaim_link(&mut st, w);
+        let units = usize::from(crate::topology::TOPOLOGY.sizes[4]);
+        assert_eq!(units, 8, "rank 4 is eight units here, the value the release must credit");
+        let free_before = st.free_pages.load(Ordering::Relaxed);
+        assert_ne!((*w).runs[page].node, 0, "setup: the run is live");
+
+        assert!(st.reclaim_for(4), "a clean eligible window must be reclaimed");
+
+        // `:289`: the run's node is voided, which is `release_run`'s `:429`, not `evict`'s work. It is
+        // the single observable that separates "evict ran" from "release ran".
+        assert_eq!((*w).runs[page].node, 0, "the reclaim released the run");
+        assert_eq!((*w).runs_in_use, 0, "and the last-run counter dropped with it");
+        assert_eq!(
+            usize::from((*w).pages_in_use),
+            0,
+            "pages_in_use went by the run's units, not a hardcoded width"
+        );
+        let free_after = st.free_pages.load(Ordering::Relaxed);
+        assert_eq!(
+            free_after - free_before,
+            units,
+            "`release_run` credited the run's units back to `free_pages` (`:424`)"
+        );
+        // The window stays linked: `reclaim_for` passes `discard_idle` false, so an emptied sheet is
+        // not discarded mid-reclaim (that is `release_run`'s own discard test, not this path).
+        assert_eq!(st.windows.map(|p| p.as_ptr()), Some(w), "the window itself is retained");
+        for p in reclaim_unlink(&mut st) {
+            release_teardown(p);
+        }
+    }
+}
+
+#[test]
+fn reclaim_for_skips_a_frozen_window() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, linked for the block.
+    unsafe {
+        let (w, page) = reclaim_grant(&mut st, 4, 3);
+        (*w).region.frozen.store(true, Ordering::Relaxed);
+        reclaim_link(&mut st, w);
+
+        assert!(!st.reclaim_for(4), "`w->frozen` is skipped at `:280`");
+        assert_ne!((*w).runs[page].node, 0, "and its run is untouched, so the skip is real");
+        assert_eq!(
+            st.free_pages.load(Ordering::Relaxed),
+            0,
+            "no credit was given to a frozen sheet"
+        );
+        for p in reclaim_unlink(&mut st) {
+            release_teardown(p);
+        }
+    }
+}
+
+#[test]
+fn reclaim_for_skips_a_trim_eligible_window() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, linked for the block.
+    unsafe {
+        let (w, page) = reclaim_grant(&mut st, 4, 3);
+        (*w).trim = true;
+        reclaim_link(&mut st, w);
+
+        assert!(!st.reclaim_for(4), "`w->trim` is skipped at `:280`");
+        assert_ne!((*w).runs[page].node, 0, "the trim-eligible run survives");
+        for p in reclaim_unlink(&mut st) {
+            release_teardown(p);
+        }
+    }
+}
+
+#[test]
+fn reclaim_for_skips_a_window_with_no_runs_in_use() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, linked for the block.
+    unsafe {
+        let (w, page) = reclaim_grant(&mut st, 4, 3);
+        // `runs_in_use` 0 but a node still recorded: exactly the inconsistency `!w->runs_in_use` (`:280`)
+        // is there to exclude, and the reason reclaim must not be reached on it.
+        (*w).runs_in_use = 0;
+        reclaim_link(&mut st, w);
+
+        assert!(!st.reclaim_for(4), "an empty sheet is skipped at `:280`");
+        assert_ne!((*w).runs[page].node, 0, "the recorded run is left alone");
+        for p in reclaim_unlink(&mut st) {
+            release_teardown(p);
+        }
+    }
+}
+
+#[test]
+fn reclaim_for_skips_a_window_whose_layout_is_too_narrow() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // SAFETY: one live window, linked for the block.
+    unsafe {
+        // Rank 11 is the page-0 grant (measured: 233 units at page 0), so the single run is inside
+        // every layout's extent and the *shape* alone is what this test varies. Layout 0 has
+        // `max_rank` 5.
+        let (w, page) = reclaim_grant(&mut st, 11, 0);
+        reclaim_link(&mut st, w);
+        assert_eq!(page, 0, "setup: the grant must sit inside the 15-page extent we are testing");
+
+        // `max_rank` 5 < 6: a sheet that cannot hold rank 6 is not worth evicting for it.
+        assert!(!st.reclaim_for(6), "`LAYOUTS[w.layout].max_rank < rank` is skipped at `:280`");
+        assert_ne!((*w).runs[page].node, 0, "the too-narrow sheet keeps its run");
+        // Same window, same rank available in its layout: reclaimed. The contrast pins the skip to the
+        // `max_rank` term and not to some other reason.
+        assert!(st.reclaim_for(5), "the same window is eligible at a rank its layout can hold");
+        assert_eq!((*w).runs[page].node, 0, "and the run went this time");
+        for p in reclaim_unlink(&mut st) {
+            release_teardown(p);
+        }
+    }
+}
+
+/// Link the windows head-first in the given order: `ws[0]` becomes `st.windows`, `ws[1]` its
+/// successor, and so on to the tail. `reclaim_link` pushes onto the head, so the chain is built by
+/// walking the slice in reverse.
+unsafe fn reclaim_chain(st: &mut ArenaState, ws: &[*mut Window]) {
+    // SAFETY: every element is a live `Box` window owned by the caller; [`reclaim_teardown_all`] drops
+    // them after this leaves `st.windows` empty.
+    for &w in ws.iter().rev() {
+        unsafe { reclaim_link(st, w) };
+    }
+}
+
+/// Clear the list and drop every window, in any order. Used where a test built several windows and
+/// may have reclaimed one of them mid-block: stale `.next` links between now-detached `Box`es are
+/// irrelevant to dropping each box on its own.
+unsafe fn reclaim_teardown_all(st: &mut ArenaState, ws: &mut [*mut Window]) {
+    st.windows = None;
+    // SAFETY: each pointer came from `Box::into_raw` in `release_setup` and is in no list now.
+    for w in ws.iter_mut() {
+        unsafe { release_teardown(*w) };
+    }
+}
+
+#[test]
+fn reclaim_for_walks_the_whole_list_when_every_window_is_rejected() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // The plain list-exhaustion path: two eligible windows that both fail `can_reclaim`, then a null
+    // `next`. The loop must walk both (consuming candidates), then stop because the list ended, not
+    // because a budget ran out, and report nothing reclaimed.
+    // SAFETY: live windows, chained for the block, torn down after.
+    unsafe {
+        let mut ws = Vec::new();
+        for _ in 0..2 {
+            let (w, page) = reclaim_grant(&mut st, 11, 3);
+            reclaim_poison(w, page);
+            ws.push(w);
+        }
+        reclaim_chain(&mut st, &ws);
+
+        assert!(!st.reclaim_for(11), "two rejections leave the list with nothing reclaimable");
+        for w in &ws {
+            assert_ne!((**w).runs[0].node, 0, "both rejected runs keep their node");
+        }
+        assert_eq!(st.free_pages.load(Ordering::Relaxed), 0, "a rejected window is never credited");
+        reclaim_teardown_all(&mut st, &mut ws);
+    }
+}
+
+#[test]
+fn reclaim_for_charges_the_candidate_budget_only_to_eligible_windows() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // `candidates = 2` (`:281`) counts eligible windows, and the loop guard `w && links && candidates`
+    // (`:279`) is tested at the TOP of each iteration. Two eligible-but-unreclaimable windows exhaust
+    // the budget, so a third *reclaimable* window further down the list is never reached.
+    //
+    // Batch-1's success test is the positive control that the same third window is reclaimed when it
+    // is reachable; here only the budget, not the window, explains the `false`.
+    // SAFETY: live windows, chained head A -> B -> C, torn down after.
+    unsafe {
+        let mut ws = Vec::new();
+        let (a, pa) = reclaim_grant(&mut st, 11, 3);
+        let (b, pb) = reclaim_grant(&mut st, 11, 3);
+        let (c, _pc) = reclaim_grant(&mut st, 11, 3); // clean: would be reclaimed if reached
+        reclaim_poison(a, pa);
+        reclaim_poison(b, pb);
+        ws.extend_from_slice(&[a, b, c]);
+        reclaim_chain(&mut st, &ws);
+        assert_ne!((*c).runs[0].node, 0, "setup: the third window has a reclaimable run");
+
+        assert!(
+            !st.reclaim_for(11),
+            "two eligible rejections spend the budget before the third (reclaimable) window"
+        );
+        assert_ne!((*c).runs[0].node, 0, "and the starved window is left entirely untouched");
+        reclaim_teardown_all(&mut st, &mut ws);
+    }
+}
+
+#[test]
+fn reclaim_for_skips_ineligible_windows_without_spending_candidates() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // The mirror of the candidate test: frozen windows are skipped by the filter at `:280` *before*
+    // `--candidates`, so they draw down `links` but not the work budget. Eight ineligible windows burn
+    // the whole link budget (`links = 8`, decremented on every `continue`), so a ninth *reclaimable*
+    // window past them is never reached even though both candidates remain unspent.
+    // SAFETY: nine live windows chained head f1..f8 -> clean9, torn down after.
+    unsafe {
+        let mut ws = Vec::new();
+        for _ in 0..8 {
+            let (w, _page) = reclaim_grant(&mut st, 11, 3);
+            (*w).region.frozen.store(true, Ordering::Relaxed);
+            ws.push(w);
+        }
+        let (clean9, _p) = reclaim_grant(&mut st, 11, 3);
+        ws.push(clean9);
+        reclaim_chain(&mut st, &ws);
+        assert_ne!((*clean9).runs[0].node, 0, "setup: the tail window is reclaimable");
+
+        assert!(
+            !st.reclaim_for(11),
+            "eight ineligible windows exhaust `links = 8` before the reclaimable ninth"
+        );
+        assert_ne!(
+            (*clean9).runs[0].node,
+            0,
+            "the link budget, not the candidate budget, ended the walk"
+        );
+        reclaim_teardown_all(&mut st, &mut ws);
+    }
+}
+
+#[test]
+fn reclaim_for_skips_a_window_with_an_out_of_range_layout() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // `LAYOUTS.get(w.layout)` is the port's guard for upstream's otherwise-undefined
+    // `__fib_layouts[w->layout]`. A hand-built window with a layout past `LAYOUTS` (which is length 4,
+    // `topology.rs:425`) is treated as skipped. The same window with a valid layout proves the skip is
+    // the guard and not some other disqualifier.
+    // SAFETY: one live window, chained, torn down after.
+    unsafe {
+        let (w, _page) = reclaim_grant(&mut st, 11, 3);
+        // Corrupt the layout index only; the run is otherwise fully reclaimable at page 0.
+        (*w).layout = LAYOUTS.len() + 5;
+        let mut ws = vec![w];
+        reclaim_chain(&mut st, &ws);
+
+        assert!(
+            !st.reclaim_for(11),
+            "an out-of-range layout is skipped, not indexed past `LAYOUTS`"
+        );
+        assert_ne!((*w).runs[0].node, 0, "the corrupt window is left untouched");
+
+        // Positive control: repairing only the layout makes the same window eligible and reclaimable,
+        // so the earlier `false` traced to the guard.
+        (*w).layout = 3;
+        assert!(st.reclaim_for(11), "the same window is reclaimed once its layout is in range");
+        assert_eq!((*w).runs[0].node, 0, "confirming the run was genuinely reclaimable all along");
+        reclaim_teardown_all(&mut st, &mut ws);
+    }
+}
+
+#[test]
+fn reclaim_for_extent_is_the_layout_page_count_not_the_run_array() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // The release loop at `:288` is bounded by `__fib_layouts[w->layout].pages`, the same extent as the
+    // `can_reclaim` scan, and `return true` at `:290` is unconditional. So a run sitting *past* that
+    // extent is neither checked nor released, yet the call still reports success. A window whose layout
+    // is narrower than the run's actual position pins the bound to `pages`, not to `runs.len()`.
+    // SAFETY: two live windows chained, torn down after.
+    unsafe {
+        // Inside the extent: rank 11 grants at page 0; layout 0 is 15 pages, so page 0 is in range and
+        // the run is released. (`max_rank` 5 < 11 would normally disqualify it, so ask for rank 5, a
+        // rank layout 0 can hold and that the page-0 run's presence does not depend on.)
+        let (inner, _ip) = reclaim_grant(&mut st, 11, 0);
+        // Outside the extent: rank 4 grants at page 500 (measured), but layout 0 only claims 15 pages,
+        // so reclaim_for(4) sees a clean, in-`max_rank` window with an empty 0..15 scan range.
+        let (outer, op) = reclaim_grant(&mut st, 4, 0);
+        assert_eq!(op, 500, "setup: the rank-4 run is far past the 15-page extent");
+        let mut ws = vec![inner];
+        reclaim_chain(&mut st, &ws);
+
+        assert!(st.reclaim_for(5), "a page-0 run inside the extent is reclaimed");
+        assert_eq!((*inner).runs[0].node, 0, "and the in-extent run is released");
+
+        // Now the out-of-extent one, alone on the list.
+        st.windows = None;
+        let mut ws2 = vec![outer];
+        reclaim_chain(&mut st, &ws2);
+        assert!(st.reclaim_for(4), "reclaim_for returns true even though it released nothing");
+        assert_ne!((*outer).runs[op].node, 0, "the run past the extent survives the reclaim");
+        assert_eq!((*outer).runs_in_use, 1, "and the sheet's counters are untouched");
+
+        reclaim_teardown_all(&mut st, &mut ws);
+        reclaim_teardown_all(&mut st, &mut ws2);
+    }
+}
+
+#[test]
+fn reclaim_for_evicts_before_it_releases() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // `:287` runs `evict(*w)` and only then `:288-289` releases the runs. The order is load-bearing:
+    // `evict`'s page walk skips a slot whose `node` is already 0 (`arena.rs` evict body), so if release
+    // zeroed the node first, evict would never see the run and would leave it stranded on the parked
+    // list. A run that is parked before the reclaim is therefore a direct witness of which order ran:
+    // only evict-before-release removes it, because `release_run` touches `parked`/`parked_count` never
+    // (it only reaches the parked list through `unlink_run`, which acts on `listed`).
+    // SAFETY: one live window; the parked run lives inside it for the whole block.
+    unsafe {
+        let rank = 11u8;
+        let (w, _id, page, _units) = release_setup(&mut st, rank, 0, 4, true);
+        (*w).layout = 3;
+        let mut ws = vec![w];
+        reclaim_chain(&mut st, &ws);
+        // Park the run through the real `park` API so the list is internally consistent. `park` files it
+        // under `r.rank`, which equals the node's rank, the bucket `evict` walks.
+        assert!(st.park(&mut (*w).runs[page]), "a rank-{rank} run parks");
+        assert_eq!(
+            st.parked[usize::from(rank)].map(|p| p.as_ptr()),
+            Some(core::ptr::from_ref(&(*w).runs[page]).cast_mut()),
+            "setup: the run is the parked-list head"
+        );
+        assert!(st.parked[usize::from(rank)].is_some(), "setup: the window has a parked run");
+
+        assert!(st.reclaim_for(rank), "the reclaimable window is reclaimed");
+        assert_eq!((*w).runs[page].node, 0, "release ran");
+        assert!(
+            st.parked[usize::from(rank)].is_none(),
+            "evict ran first, so the parked run was pulled out"
+        );
+        assert!(
+            !(*w).runs[page].parked,
+            "and its parked flag was cleared by evict, not by release"
+        );
+        reclaim_teardown_all(&mut st, &mut ws);
+    }
+}
+
+#[test]
+fn reclaim_for_does_not_discard_the_window_it_releases() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // `:289` is `release_run(r, false)`. Upstream reclaims a whole sheet and *keeps* it: the next
+    // `prepare_window` can grant from it again, and discarding mid-reclaim would also unlink the very
+    // window whose `runs[]` the loop is still indexing. The flag is only observable past
+    // `WINDOW_LIMIT` (`arena.rs:2282`), because `discard_idle` ANDs the count test - which is why the
+    // release test above can leave `window_count` at 0 without hiding a flipped flag. Force the count
+    // over the limit (same technique `release_run_discards_the_window_only_past_a_strict_count_limit`
+    // uses for the `:430` comparison, and for the same reason: a hand-set count tests the comparison
+    // directly, which is what is under test here).
+    // SAFETY: one live window, chained, torn down after; `st.windows` is read before any teardown.
+    unsafe {
+        let (w, _page) = reclaim_grant(&mut st, 11, 3);
+        let mut ws = vec![w];
+        reclaim_chain(&mut st, &ws);
+        st.window_count = WINDOW_LIMIT + 3;
+        let free_before = st.free_pages.load(Ordering::Relaxed);
+
+        assert!(st.reclaim_for(11), "the window is reclaimed");
+        assert_eq!(st.windows.map(|p| p.as_ptr()), Some(w), "and the sheet stays on the list");
+        assert_eq!(
+            st.window_count,
+            WINDOW_LIMIT + 3,
+            "no discard ran: the count was not decremented"
+        );
+        assert!(st.idle_window.is_none(), "nothing was queued for reuse");
+        // A discard would unback and debit `mapped_bytes`; a hand-built window never mapped anything, so
+        // the positive assertion here is the *count* and the *list*. The free credit still lands, which
+        // separates "release ran" from "discard ran".
+        assert!(st.free_pages.load(Ordering::Relaxed) > free_before, "the run was still released");
+        reclaim_teardown_all(&mut st, &mut ws);
     }
 }
