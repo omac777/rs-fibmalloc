@@ -1016,3 +1016,82 @@ That is the identical move that settled the chicken accusation in lesson 28, one
 the reason the two entries are adjacent: in this session I both fabricated evidence about another agent
 and misread my own exit codes, and the correction for each was to stop trusting the transcript and
 query the state.
+
+## Lesson 30: a `land` that exited 0 and released nothing, caused by my own argument order
+
+U3b landed as two commits, `df800b3` (`arena.rs`) then `b6602e3` (`arena_test.rs`), following the
+`9bdc11c`/`7559390` precedent that splits code from tests rather than widening one commit. The first
+half was clean. The second half produced a claim that did not exist.
+
+I ran `locks-sam.sh acquire dromedary fibmalloc-core/src/arena_test.rs "..." --adopt`. The script's
+usage is `acquire <path> [note]` and it derives the owner itself from `OWNER=${OWNER:-${_SHORT:-...}}`
+(`locks-sam.sh:79`), so there is no owner argument to pass. `dromedary` was read as the **path** and
+the real file name became the note. The table row proves it:
+
+```
+dromedary<TAB>dromedary<TAB>2026-12-16T12:17:59Z<TAB>fibmalloc-core/src/arena_test.rs<TAB>/home/...
+```
+
+Column 2 is the path, and it said `dromedary`. Then `land fibmalloc-core/src/arena_test.rs` printed
+
+```
+locks: dromedary landed fibmalloc-core/src/arena_test.rs at b6602e3 (1 file in commit)
+```
+
+and exited 0, because the attribution test (`:255`) asks only whether HEAD touches the path - which it
+did, I had just committed it - and `do_release` ran with a path no row matched. The history log is the
+part that matters:
+
+```
+12:18:28Z  RELEASE  dromedary  fibmalloc-core/src/arena_test.rs  removed=0
+```
+
+`removed=0`. The land succeeded at its own checks and released nothing, because the claim it was
+releasing was never the claim it held. `board` still showed `claims=1`, and the row it counted was the
+phantom `dromedary` file. Had I trusted the two exit codes I would have gone on holding a claim on a
+path that does not exist while believing the test file was free, and the next lane to acquire
+`arena_test.rs` would have found no obstacle from me.
+
+Three things generalise, and none of them is "read the usage text".
+
+1. **A claim is a row, not a message.** Every tool in this harness that mutates shared state has a
+   side effect I can read back, and the read-back is the only evidence that the operation meant what
+   the prose said. `removed=N` in the history log is the ground truth for a land; the sentence printed
+   beside it is a summary of intent. Same shape as lesson 28's `grep -c pycache .gitignore` and
+   lesson 29's board line: ask the state a second way.
+2. **Exit codes survive a no-op.** `do_release` is an `awk` filter plus a `mv`; removing zero rows is a
+   success. Nothing in that path can fail to find a match, so any caller who treats "exit 0" as "the
+   claim is gone" is reading a status the function never promised. Where the operation's value is
+   informational - how many rows, which files - the transcript has to carry the number, not just the
+   verdict.
+3. **My `LOCKED:` echo was still a fabrication, even though it printed after a real success.** Lesson
+   29's fix was applied correctly here - the echo was gated on `$?` - and it *still* asserted a path
+   the tool had never claimed, because I typed it rather than capturing it. Gating on exit status is
+   necessary and not sufficient: the string has to come from the tool. `echo "LOCKED: $path"` can be
+   wrong while `$?` is honest. Printing `$(...)` from the command, or in this case reading column 2 of
+   the table row, is what makes the line evidence.
+
+The recovery was `release dromedary` (`removed=1`), then `acquire docs-sam/... "note"` with the correct
+arity, which produced a row whose path column matches the file I actually intend to edit. Worth noting
+that `acquire` prints its own `LOCKED:` line, and on the bad call it printed `LOCKED: dromedary` -
+correctly, since that was the path. The tool was right about a file named `dromedary` for its whole
+life, and my transcript was the thing that lied.
+
+Two adjacent self-corrections from the same landing, both the same failure with different subjects:
+
+- **An invented citation.** The new span test opens with a comment quoting `:405` as
+  `__fib_unit * shape.sizes[w->tree.state[r.node].rank]`. No such string exists in `src/arena.hpp`; I
+  wrote it from memory of a paraphrase. The verbatim lines are `:404` `nodes[r.node]` and `:405`
+  `__fib_topology.sizes[node.rank]`, confirmed by `awk 'NR>=401 && NR<=431 && /sizes/'`. This is the
+  citation-drift lesson recurring in the one place I thought a comment did not need checking.
+- **A mutation battery whose release half measured nothing.** Every release-mode mutant read as
+  `KILLED` while the unmutated tree also failed: my `keys_the_inventory_argument` test asserted
+  `pages_in_use.checked_sub(units) == Some(0)` *after* the release, and the release had already
+  zeroed the field. The base was red, so "nonzero exit means the mutant died" was void for all ten of
+  them. Worse, my first probe tried to detect this with `grep -q "^error"` and reported
+  `COMPILE_FAILURE` for a genuine test failure, because cargo also prints `error: test failed`.
+  Re-run with a base control in both profiles (`REL_BASE=0`, `DBG_BASE=0`) and a classifier keyed on
+  the presence of `test result:` - twelve mutants, all dead, and the one debug survivor
+  (`accounting-on-tracked`) survives for a reason that is a property of the code, not of the tests:
+  `tracked != !frozen` is excluded by `debug_assert!` in debug, so release is the only profile in
+  which the two candidate keys can be told apart.
