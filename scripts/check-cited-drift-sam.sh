@@ -85,6 +85,14 @@ collect() {
 }
 
 checked=0; drifted=0; skipped_files=0; pinned=0; fell_back=0; nsnap=0
+# DENOMINATORS. A green drifted=0 is only meaningful if you can see how much of the citation set the gate
+# actually examined. hamster instrumented a scratch copy and found that of 293 citations collected, 158 were
+# counted and 135 left the loop silently: 99 deduplicated (by design, fine), but 21 whose target file the
+# resolver cannot find and 15 blank at the baseline. A reader of `drifted=0` could not tell those apart from
+# full coverage, which is the same silent-green failure this phase keeps circling back to. Counted, named,
+# and printed. Not fatal: an unresolved target is often an upstream filename deliberately cited for
+# provenance, and failing on those would train people to ignore the gate entirely.
+unresolved=0; blank=0; dedup=0; seen=0
 declare -A SEEN=()
 declare -A BLAME_LOADED=() BLAME=() SNAP=()
 head_sha=$(git -C "$root" rev-parse HEAD)
@@ -131,6 +139,7 @@ rev_line() {  # rev relpath lineno
 
 while IFS=: read -r where wline fname n; do
   [ -n "${where:-}" ] || continue
+  seen=$((seen + 1))
   # `git show REV:PATH` wants a path relative to the repository root, not an absolute one; a leading slash
   # makes it a lookup that always fails. With pipefail that failure is what surfaced here as 107 "new files"
   # and zero comparisons, i.e. a gate that appeared to pass while checking nothing - the exact bug this whole
@@ -143,7 +152,7 @@ while IFS=: read -r where wline fname n; do
   case "$fname" in
     *.rs) relpath=fibmalloc-core/src/$fname; target=$src/$fname ;;
     *.md) target=$(find "$root/docs-sam" "$root" -maxdepth 2 -name "$fname" -type f -print -quit 2>/dev/null)
-          [ -n "${target:-}" ] || continue
+          [ -n "${target:-}" ] || { unresolved=$((unresolved + 1)); continue; }
           relpath=${target#"$root/"} ;;
     # Our own probes are edited as actively as the sources, and docs cite specific probe lines as evidence
     # for a layout claim, so a probe line can go stale under its citation the same way a source line can.
@@ -151,13 +160,13 @@ while IFS=: read -r where wline fname n; do
     # comparison would be against itself. A vendored-subtree bump is a different event, and when it happens
     # the citations into it need re-auditing wholesale rather than line by line.
     *.cpp) target=$(find "$root/probes-sam" -path '*/vendored' -prune -o -name "$fname" -type f -print 2>/dev/null | head -1)
-           [ -n "${target:-}" ] || continue
+           [ -n "${target:-}" ] || { unresolved=$((unresolved + 1)); continue; }
            relpath=${target#"$root/"} ;;
     *) continue ;;
   esac
-  [ -f "$target" ] || continue
+  [ -f "$target" ] || { unresolved=$((unresolved + 1)); continue; }
   key="$fname:$n"
-  [ -n "${SEEN[$key]:-}" ] && continue
+  [ -n "${SEEN[$key]:-}" ] && { dedup=$((dedup + 1)); continue; }
   SEEN[$key]=1
 
   # Baseline content: absent means the file is new, so there is nothing to have drifted.
@@ -176,6 +185,7 @@ while IFS=: read -r where wline fname n; do
   fi
   if [ -z "$base_line" ]; then
     # Empty at baseline: either past EOF (out of range, the other gate's job) or genuinely blank there.
+    blank=$((blank + 1))
     continue
   fi
   cur_line=$(sed -n "${n}p" "$target")
@@ -204,7 +214,14 @@ while IFS=: read -r where wline fname n; do
   fi
 done < <(collect)
 
-echo "cited-drift: $checked cited lines compared; baseline=${base:-per-citation-blame}; non_self_comparisons=$pinned self_or_head=$fell_back drifted=$drifted new_or_absent_files=$skipped_files"
+# The arithmetic identity the counters exist to prove. If these ever disagree, a citation left the loop
+# through a path nobody named it on, which is exactly the bug class this whole phase has been chasing.
+if [ $((checked + dedup + unresolved + blank + skipped_files)) -ne "$seen" ]; then
+  echo "cited-drift: FAILED - denominators do not add up: seen=$seen but checked+dedup+unresolved+blank+absent=$((checked + dedup + unresolved + blank + skipped_files))" >&2
+  exit 1
+fi
+
+echo "cited-drift: $checked cited lines compared; baseline=${base:-per-citation-blame}; non_self_comparisons=$pinned self_or_head=$fell_back drifted=$drifted new_or_absent_files=$skipped_files unresolved_targets=$unresolved blank_at_baseline=$blank dedup=$dedup seen=$seen"
 # A run that compared nothing is not a pass. This gate has been silent-through-vacuity twice: once through an
 # absolute path in `git show`, once through comparing a clean tree with itself.
 if [ "$checked" -eq 0 ]; then
