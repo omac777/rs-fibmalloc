@@ -2455,6 +2455,20 @@ impl ArenaState {
         // Upstream reads `r.listed`, `r.parked`, `r.cls` and `nodes[r.node].rank`, and this port must read
         // them before calling `unlink_run`, because that call clears `listed` and nulls both links
         // (`arena.rs:1821`-`:1823`). C++ has the same exposure and dodges it by hoisting the rank only.
+        // A tripwire for the interim deviation above, not a correctness check for this function. Nothing
+        // currently writes `Run::window`, so every slot satisfies the `is_none()` arm and the loop is free
+        // of false positives today. What it buys is the day `reserve_run` lands: if that function ever
+        // stores a window other than the one whose array holds the run, this fires here instead of leaving
+        // slot containment and `r.window == &w` (`:1227`) quietly disagreeing until teardown.
+        debug_assert!(
+            (0..FIB_UNITS).all(|q| {
+                let slot = &w.runs[q];
+                slot.window.is_none() || slot.window == Some(NonNull::from(&*w))
+            }),
+            "evict: a run in `w.runs` carries a `window` that is not `w`. Slot containment is standing in \
+             for `r.window == &w` (arena.hpp:1227) and that substitution is only sound while the field is \
+             otherwise unwritten - see the deviation note above this function"
+        );
         let nodes = &crate::topology::TOPOLOGY.nodes;
         for page in first.min(FIB_UNITS)..end.min(FIB_UNITS) {
             let Some(run) = w.runs.get_mut(page) else {
