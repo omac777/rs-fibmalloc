@@ -15,6 +15,7 @@ use super::*;
 // arrive through the glob, which picks up arena.rs's own `use` declarations.
 use crate::config::RUN_BATCH;
 use crate::runs::{BatchMagazine, CLASS_MAGAZINES, StackMagazine};
+use crate::test_lock::serialise;
 use crate::topology::RANK_COUNT;
 
 /// A `NonNull<Run>` that is never dereferenced. Every use in this file either stores it or compares it, which
@@ -48,12 +49,19 @@ fn measured_layout() {
         16,
         "alignas(16) on the micron struct, not a padding coincidence"
     );
-    // The array element must not compress: 143 entries is the C++ footprint only at stride 16.
-    assert_eq!(size_of::<[Chunk; LAST_TEMPORAL_LEN]>(), 143 * 16);
+    // Literal, and deliberately not `143 * 16`: the product form restates the array-size law against the two
+    // assertions above and so cannot fail. 2288 is the figure the C++ probe produced. Caveat recorded in
+    // `Chunk`'s doc: dropping `align(16)` leaves this array at 2288 anyway, so the alignment assertion above is
+    // the one that actually guards that mistake.
+    assert_eq!(size_of::<[Chunk; LAST_TEMPORAL_LEN]>(), 2288);
+    assert_eq!(core::mem::offset_of!(Chunk, ptr), 0);
+    assert_eq!(core::mem::offset_of!(Chunk, len), 8);
 
     // The whole arena. A range, not an equality: the embedded non-repr(C) types can move with a runs.rs edit.
+    // The lower bound is a literal 4096 rather than `size_of::<HintTable>()`, because `Arena` embeds a
+    // `HintTable` by value (the `hints` field), so the comparison against it holds by construction.
     let arena = size_of::<Arena>();
-    assert!(arena > size_of::<HintTable>());
+    assert!(arena > 4096, "must exceed the hint table it embeds");
     assert!(arena < (1 << 20));
     println!(
         "size_of Arena = {arena}  state = {}  hints = {}  inbox = {}",
@@ -114,7 +122,7 @@ fn hint_index_maps_window_zero_identically() {
 
 #[test]
 fn hint_index_spreads_windows_but_would_not_without_the_mix() {
-    // The C++ comment at `:64` states the purpose of the multiply: "provisioned runs often start at the same
+    // The C++ comment at `:66` states the purpose of the multiply: "provisioned runs often start at the same
     // offset". Both halves of that claim are testable, and the negative half is the one that would otherwise
     // go unnoticed: if `window` were dropped the function would still look reasonable and still pass every
     // single-window test.
@@ -271,10 +279,10 @@ fn fresh_state_matches_the_cpp_initialisers() {
         "`chunk{{}}` is all-zero"
     );
     assert_eq!(s.window_count, 0);
-    assert_eq!(s.free_pages.load(core::sync::atomic::Ordering::Relaxed), 0);
-    assert_eq!(s.mapped_bytes.load(core::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(s.free_pages.load(Ordering::Relaxed), 0);
+    assert_eq!(s.mapped_bytes.load(Ordering::Relaxed), 0);
     for t in &s.tier_bytes {
-        assert_eq!(t.load(core::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(t.load(Ordering::Relaxed), 0);
     }
     assert_eq!(s.retained_bytes, 0);
     assert!(!s.provisioned, "`provisioned{{}}` (`:42`) - boot() sets it at `:950`");
@@ -296,7 +304,7 @@ fn fresh_state_matches_the_cpp_initialisers() {
     // checked through the queue's own monotone push counter instead - safe, and the right question for a
     // freshly constructed arena, which has had no producer at all.
     assert_eq!(s.inbox.reserved(), 0, "empty inbox: nothing has been pushed");
-    assert_eq!(s.pending.load(core::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(s.pending.load(Ordering::Relaxed), 0);
     assert!(s.overflow_head.is_none());
     assert!(s.overflow_tail.is_none());
 
@@ -387,17 +395,1155 @@ fn profile_gates_this_unit_depends_on() {
     assert_eq!(size_of::<u32>(), 4, "the C++ `unsigned` fields above");
 }
 
-#[test]
-fn metadata_is_declared_not_implemented() {
-    // The stub must not look like a successful allocation. Its behaviour differs by profile: in a debug build
-    // the `debug_assert` fires, in release it returns `None`. Testing only one arm would make the test fail on
-    // the other, and `cargo test` here runs under both mittest's debug and release check paths.
-    let r = std::panic::catch_unwind(metadata::<Window>);
-    if cfg!(debug_assertions) {
-        assert!(r.is_err(), "a debug build must fail loudly rather than report a mapping failure");
-    } else {
-        // Release: the stub cannot allocate, so the honest answer is None, which is what every call site in the
-        // header already treats as an allocation failure (`:146`, `:643`).
-        assert!(r.unwrap().is_none(), "a release build must not claim a mapping it never made");
+/// A type whose `T{}` state is provably not a zero fill, so that the write in [`metadata`] can be observed.
+///
+/// The alternative is asserting on `Window`, and that assertion cannot fail: `Window::new()` writes zero to
+/// every field, and a fresh anonymous mapping already reads as zeroes, so a body that mapped but never wrote
+/// would pass. The value-initialisation half of the contract therefore has to be checked on a type where the
+/// two states differ. `window_value_init_is_indistinguishable_from_zeroes` below pins that fact about `Window`
+/// instead of leaving it as an unexplained reason for this struct to exist.
+#[derive(Debug, PartialEq, Eq)]
+struct Probe {
+    tag: u64,
+    tail: u32,
+}
+
+impl ValueInitialised for Probe {
+    fn value_initialised() -> Self {
+        Self { tag: 0x5A5A_5A5A_5A5A_5A5A, tail: 7 }
     }
+}
+
+#[test]
+fn metadata_maps_and_value_initialises() {
+    // Replaces the U1 stub test, which asserted the function panicked. The body now makes three claims worth
+    // attacking, each by a check that can fail: the mapping is written rather than merely allocated, it is
+    // read-write rather than read-only, and it is page-aligned. The first two are vacuous against `Window`,
+    // hence `Probe`.
+
+    // The mapping is written. A body that only mapped would leave the fresh zeroed pages here and fail.
+    let q = metadata::<Probe>().expect("a private RW mapping of one Probe should succeed");
+    // SAFETY: `q` addresses a live mapping of `size_of::<Probe>()` bytes that this test now owns exclusively;
+    // it is unmapped at the end of this function and nothing else can reach it.
+    assert_eq!(
+        unsafe { core::ptr::read(q.as_ptr()) },
+        Probe::value_initialised(),
+        "metadata must write the value-initialised state into the mapping"
+    );
+    // Page alignment is all an unhinted mmap promises, and it is the property the `const` assert in `metadata`
+    // relies on being sufficient for a caller's cast to `*mut T`.
+    assert_eq!(q.as_ptr() as usize % 4096, 0, "metadata must return an mmap-page-aligned pointer");
+
+    // The precondition that keeps the assertion above a real check rather than a tautology: if Probe's
+    // value-initialised state equalled a zero fill, the test would pass against a body that never wrote.
+    assert_ne!(
+        Probe::value_initialised(),
+        Probe { tag: 0, tail: 0 },
+        "precondition: Probe must not be all-zero, or the value-init check says nothing"
+    );
+
+    // Then the real instantiation, at the size the allocator actually sees. `Window` is 149552 bytes, which
+    // rounds to 37 pages, so this also exercises a mapping far larger than a page rather than only a small
+    // one that a `size_of` mix-up could hide behind.
+    let w = metadata::<Window>().expect("a private RW mapping of one Window should succeed");
+    let p: *mut Window = w.as_ptr();
+    assert_eq!(p as usize % 4096, 0);
+    // Protection, tested rather than read off the argument list: a mapping that came back read-only SIGSEGVs
+    // here instead of passing a check that only ever loaded from it. `retained` is the last declared field
+    // (offset 149545, size 1, in a 149552-byte footprint), so this byte is inside the object, and the
+    // mapping is rounded up to a page so it is inside that too. Nothing else can observe the write, and it is
+    // undone below: this mapping is not reachable from any arena.
+    // SAFETY: `p` owns `size_of::<Window>()` bytes of fresh RW mapping, exclusively, unmapped at the end.
+    unsafe {
+        let tail = p.cast::<u8>().add(size_of::<Window>() - 1);
+        core::ptr::write(tail, 0xAB);
+        assert_eq!(
+            core::ptr::read(tail),
+            0xAB,
+            "metadata must map PROT_READ | PROT_WRITE, not read-only"
+        );
+        core::ptr::write(tail, 0);
+    }
+
+    // A second call gets its own mapping, which is what distinguishes `__fib_map` from carving out of shared
+    // capacity. Addresses only; both are unmapped below.
+    let w2 = metadata::<Window>().expect("second metadata mapping");
+    assert_ne!(p, w2.as_ptr(), "each metadata call owns a separate mapping");
+
+    // SAFETY: each pointer came from metadata paired with the size metadata mapped, so each munmap is exact.
+    // Omitting these leaks a 4 KiB and two ~146 KiB mappings on every run of this test.
+    unsafe {
+        libc::munmap(q.as_ptr().cast(), size_of::<Probe>());
+        libc::munmap(p.cast(), size_of::<Window>());
+        libc::munmap(w2.as_ptr().cast(), size_of::<Window>());
+    }
+}
+
+/// Records *why* the value-init check above runs against `Probe` rather than `Window`: a value-initialised
+/// `Window` is indistinguishable from untouched fresh pages by any sound comparison.
+///
+/// This test used to be a raw byte scan of the whole struct, which was both unsound and flaky. Measured here:
+/// `size_of::<Window>()` is 149552 while the last declared field `retained` (a `bool`) sits at offset 149545
+/// and ends at 149546, so the footprint contains 6 bytes that belong to no field. Padding on a stack local
+/// holds whatever a previous call left there; the scan passed on one run and failed on the next. Reading
+/// uninit padding is UB regardless of the outcome, and comparing it is the wrong instrument because those
+/// bytes carry no value. So this checks fields, which is the claim the Probe indirection actually rests on.
+#[test]
+fn window_value_init_is_indistinguishable_from_zeroes() {
+    let w = Window::new();
+    assert_eq!(
+        (
+            w.region.base as usize,
+            w.region.bytes,
+            w.region.reservation,
+            w.runs_in_use,
+            w.pages_in_use,
+            w.touched,
+            w.layout,
+            w.live_objects.load(Ordering::Relaxed),
+            usize::from(w.trim) + usize::from(w.retained)
+        ),
+        (0, 0, 0, 0, 0, 0, 0, 0, 0),
+        "every scalar field of Window::new() is zero, which is what a fresh anonymous mapping already reads as"
+    );
+    assert!(!w.region.direct && !w.region.outside);
+    assert!(w.region.owner.is_none() && w.next.is_none() && w.prev.is_none());
+    assert!(w.next_rank.iter().all(Option::is_none) && w.prev_rank.iter().all(Option::is_none));
+    assert!(w.runs.iter().all(|r| r.live.iter().all(|l| l.load(Ordering::Relaxed) == 0)));
+    // If any of these ever become non-zero, the value-init assertion can move onto Window itself and
+    // `Probe` can be deleted; that is the reason this test exists rather than being a restatement of `new()`.
+}
+
+// ----------------------------------------------------------------------------------- sync_ranks (:113-:133)
+//
+// Windows are heap-boxed and leaked into raw pointers for the duration of each test, because the whole point
+// of these cases is a graph where one window's field points at another. A `Box<Window>` borrow cannot express
+// that, and `Window` is 149552 bytes so putting several on the test thread's stack is not an option either.
+// Each test reconstitutes the boxes and drops them, so nothing leaks across the suite.
+
+/// Reads one window's two rank links at index `i`, as a set membership test.
+///
+/// A safe wrapper around one dereference, so the tests below do not each need their own `unsafe` for a read.
+/// Panics on an out-of-range `i` rather than reading past the array.
+fn link(p: *mut Window, i: usize) -> (Option<NonNull<Window>>, Option<NonNull<Window>>) {
+    // SAFETY: every caller passes a pointer from `Box::into_raw` for a live `Window` that no other reference
+    // holds for the duration of the call, and `i` is bounded by the assertions at each call site.
+    unsafe { ((*p).next_rank[i], (*p).prev_rank[i]) }
+}
+
+fn sync_setup() -> (*mut Window, *mut Window, *mut Window, ArenaState) {
+    let a = Box::into_raw(Box::new(Window::new()));
+    let b = Box::into_raw(Box::new(Window::new()));
+    let c = Box::into_raw(Box::new(Window::new()));
+    (a, b, c, ArenaState::new())
+}
+
+fn sync_teardown(ws: [*mut Window; 3]) {
+    for p in ws {
+        // SAFETY: each pointer came from `Box::into_raw` in `sync_setup` and the windows are unreachable by
+        // any other owner once the test's `ArenaState` is dropped at the end of its own scope.
+        unsafe { drop(Box::from_raw(p)) };
+    }
+}
+
+#[test]
+fn sync_ranks_insert_builds_a_doubly_linked_head() {
+    let (a, b, c, mut st) = sync_setup();
+    // SAFETY: three live windows, no other references, index 3 is within RANK_COUNT.
+    unsafe {
+        st.sync_ranks(&mut *a, 0, 1 << 3);
+        assert_eq!(st.ranks[3], NonNull::new(a));
+        assert_eq!(link(a, 3), (None, None), "a lone head has no successor and no predecessor");
+        assert_eq!(st.rank_mask, 1 << 3);
+
+        // Second insert at the same rank pushes at the head, so b becomes the head and a's prev points back.
+        st.sync_ranks(&mut *b, 0, 1 << 3);
+        assert_eq!(st.ranks[3], NonNull::new(b));
+        assert_eq!(link(b, 3), (NonNull::new(a), None), "the new head points at the old one");
+        assert_eq!(
+            st.rank_mask,
+            1 << 3,
+            "a second window in a non-empty rank does not change the mask"
+        );
+
+        // Third insert, at a different rank: the mask gains a bit and the rank-3 list is untouched.
+        st.sync_ranks(&mut *c, 0, 1 << 7);
+        assert_eq!(st.rank_mask, (1 << 3) | (1 << 7));
+        assert_eq!(st.ranks[7], NonNull::new(c));
+        assert_eq!(link(c, 7), (None, None), "a lone head has no links either way");
+        assert_eq!(
+            link(a, 3),
+            (None, NonNull::new(b)),
+            "a is now the tail of rank 3: no successor, but still points back at the head"
+        );
+        assert_eq!(st.ranks[3], NonNull::new(b), "inserting at rank 7 must not disturb rank 3");
+
+        sync_teardown([a, b, c]);
+    }
+}
+
+#[test]
+fn sync_ranks_unlink_splices_and_clears_the_mask_bit() {
+    let (a, b, c, mut st) = sync_setup();
+    // SAFETY: as above; each window is created, linked, then unlinked exactly once.
+    unsafe {
+        // Build a -> b -> c in rank 4 by inserting in reverse (each push goes to the head).
+        st.sync_ranks(&mut *c, 0, 1 << 4);
+        st.sync_ranks(&mut *b, 0, 1 << 4);
+        st.sync_ranks(&mut *a, 0, 1 << 4);
+        assert_eq!(st.ranks[4], NonNull::new(a));
+        assert_eq!((*a).next_rank[4], NonNull::new(b));
+        assert_eq!((*b).next_rank[4], NonNull::new(c));
+        assert_eq!((*c).prev_rank[4], NonNull::new(b));
+        assert_eq!(st.rank_mask, 1 << 4);
+
+        // Unlink the middle. previous has the bit, current does not.
+        st.sync_ranks(&mut *b, 1 << 4, 0);
+        assert_eq!((*a).next_rank[4], NonNull::new(c), "a must skip over the removed window");
+        assert_eq!((*c).prev_rank[4], NonNull::new(a), "c must point back past the removed window");
+        assert_eq!((*b).next_rank[4], None, "a removed window keeps no links");
+        assert_eq!((*b).prev_rank[4], None);
+        assert_eq!(
+            st.ranks[4],
+            NonNull::new(a),
+            "the head is untouched by removing a middle entry"
+        );
+        assert_eq!(st.rank_mask, 1 << 4, "the rank is still occupied, so the bit stays set");
+
+        // Now remove the head (a) and then the tail (c); only the last removal clears the bit.
+        st.sync_ranks(&mut *a, 1 << 4, 0);
+        assert_eq!(st.ranks[4], NonNull::new(c), "removing the head promotes the successor");
+        assert_eq!((*c).prev_rank[4], None, "the promoted window is now the head");
+        assert_eq!(st.rank_mask, 1 << 4);
+        st.sync_ranks(&mut *c, 1 << 4, 0);
+        assert_eq!(st.ranks[4], None);
+        assert_eq!(st.rank_mask, 0, "the bit clears only when the head goes null (:130)");
+
+        sync_teardown([a, b, c]);
+    }
+}
+
+#[test]
+fn sync_ranks_visits_only_changed_bits() {
+    let (a, b, _c, mut st) = sync_setup();
+    // SAFETY: two live windows; a is pre-seeded at rank 9 and left there, untouched by every call below.
+    unsafe {
+        st.sync_ranks(&mut *a, 0, 1 << 9);
+        let untouched_before = (*a).next_rank[9];
+        // b changes ranks 1 and 6; the unchanged bit 9 must not be revisited even though `previous` for b
+        // carries no information about a.
+        st.sync_ranks(&mut *b, (1 << 1) | (1 << 3), (1 << 3) | (1 << 6));
+        assert_eq!(
+            (*a).next_rank[9],
+            untouched_before,
+            "a rank that did not change must not be relinked"
+        );
+        assert_eq!(st.ranks[9], NonNull::new(a));
+        assert_eq!(
+            st.rank_mask,
+            (1 << 9) | (1 << 6),
+            "bit 1 clears, bit 3 is untouched, bit 6 sets"
+        );
+        assert_eq!((*b).next_rank[1], None, "the cleared rank is unlinked");
+        assert_eq!((*b).prev_rank[1], None);
+        assert_eq!(st.ranks[1], None, "b was the only member of rank 1");
+        assert_eq!(
+            st.ranks[3], None,
+            "b's stale bit 3 in `previous` was not in `current` either, so no-op"
+        );
+        sync_teardown([a, b, _c]);
+    }
+}
+
+#[test]
+fn sync_ranks_does_not_index_an_out_of_range_rank_bit() {
+    let (a, b, c, mut st) = sync_setup();
+    // Bits at or above RANK_COUNT must never reach an array index. Upstream would write past a 13-entry array
+    // (undefined behaviour); here the guard turns that into a named failure.
+    //
+    // Asserting only "it panicked" was vacuous, and is recorded here because it actually happened: with the
+    // guard deleted this test still passed, because indexing `ranks[13]` panics too and the two panics looked
+    // identical. So the payload is checked for the guard's own wording - the only thing that separates "the
+    // guard caught a caller bug" from "an array bound noticed first".
+    //   debug   -> the debug_assert fires after the in-range bits were applied
+    //   release -> the guard skips the bit; without it, Rust's bounds check would panic instead
+    // `trailing_zeros` visits bit 2 before bit 13, so the legitimate half is applied either way.
+    let current = (1u32 << RANK_COUNT as u32) | (1u32 << 2);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `a` is a live, exclusively owned window for the duration of the call.
+        unsafe { st.sync_ranks(&mut *a, 0, current) };
+    }));
+    assert_eq!(
+        r.is_err(),
+        cfg!(debug_assertions),
+        "the out-of-range bit must abort only in a debug build"
+    );
+    if let Err(e) = &r {
+        let msg = e
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| e.downcast_ref::<&str>().copied())
+            .unwrap_or("<non-string panic payload>");
+        assert!(
+            msg.contains("outside the") && msg.contains("rank arrays"),
+            "expected the bounds guard's own message, got: {msg}"
+        );
+    }
+    // The in-range bit took effect in both profiles.
+    assert_eq!(st.ranks[2], NonNull::new(a));
+    assert_eq!(link(a, 2), (None, None));
+    // No trace of the impossible bit, and nothing else was touched.
+    assert_eq!(
+        st.rank_mask & (1u32 << RANK_COUNT as u32),
+        0,
+        "an out-of-range bit must not set rank_mask"
+    );
+    assert_eq!(st.rank_mask, 1u32 << 2, "only the legitimate bit is recorded");
+    sync_teardown([a, b, c]);
+}
+
+// ------------------------------------------------------------------------------------------ account (:107-:110)
+
+#[test]
+fn account_stores_the_value_it_is_given() {
+    // The distinction worth pinning is store-vs-fetch_add. Upstream passes an already-computed sum
+    // (`account(free_pages, free_pages + units)`, `:199`), so the helper must not add again. A test written as
+    // "call it once and check the result" would pass against a `fetch_add`, which is the vacuous-green failure
+    // this lane keeps being told about; the second call below is what makes it fail instead.
+    let c = AtomicUsize::new(10);
+    ArenaState::account(&c, 10 + 5);
+    assert_eq!(c.load(Ordering::Acquire), 15);
+    // A second call overwrites rather than accumulates: a `fetch_add` would leave 15 + 16 = 31 here.
+    ArenaState::account(&c, c.load(Ordering::Acquire) + 1);
+    assert_eq!(c.load(Ordering::Acquire), 16, "account is a store, not a read-modify-write");
+    // Zero must be representable, which a CAS-loop or a sentinel-based implementation might not allow.
+    ArenaState::account(&c, 0);
+    assert_eq!(c.load(Ordering::Acquire), 0);
+}
+
+// There is deliberately **no** test for `account`'s release ordering, and that absence is measured rather than
+// overlooked. `probes-sam/account-ordering-sam.rs` runs a store-buffer shape on this riscv64 board, 200 000
+// rounds per ordering, and gets zero violations for release, relaxed *and* seq_cst alike: the instrument cannot
+// tell them apart, so a unit test built on it would stay green against a downgraded store. The ordering itself
+// is justified by reading `:107`-`:110` and the surrounding cross-thread loads (`:1181`, `:1376`), and it stays;
+// what does not get pretended is a check that cannot fail. A version with power needs sustained two-sided
+// hammering with no thread spawn in the loop, which is phase 7 concurrency-harness work.
+
+// ========================================================================= U2: prepare_window
+//
+// `prepare_window` (`:135`-`:204`) is the only U2 function that touches the kernel, so these tests take
+// `serialise()` like `region_test.rs` does: they carve from the process-wide reservation and publish into the
+// process-wide region directory, and an unsynchronised sibling test would see half the state.
+//
+// What each test is *for*, since the function has five exits and a test suite that only drives the happy path
+// cannot tell "the ladder walked" from "the ladder happened to start in the right place":
+//   - full-window success: counters, both lists, rank heads, inventory, `standby` cleared
+//   - partial call: `:181`'s unusual true-return-with-state, and resumption on the next call
+//   - ladder: `minimum_rank` selects a wider shape, and `next_layout` advances only on full provisioning
+//   - `trim`: the `window_count >= initial_windows + 8` rule, which is otherwise invisible
+//   - `populate_write`: the latching rule, driven by a hand-made window rather than by hoping the kernel
+//     refuses an advice on a board where it is supported
+//   - `region.owner`: what `back` records, because `arena.hpp` compares that identity six times
+// The `:189` publish-failure exit is not tested, and the reason is recorded at the end of this block rather
+// than hidden.
+
+/// Unlink and unmap every window `prepare_window` created, so the tests below do not leak ~2 MiB each.
+///
+/// Deliberately not a `Drop` impl: the real destructor (`:866`-`:887`) also drains `remote`, `large`, `standby`
+/// and `idle_direct`, and that is U8's to write and to bless. This helper owns only the two lists a `prepare_window`
+/// test can dirty.
+///
+/// The window teardown itself is *not* reimplemented here any more - it calls the production
+/// [`ArenaState::discard_window`]. That is the point: an earlier draft open-coded publish/unback/unmap and skipped
+/// the untrack step, which left every `st.ranks[i]` pointing at released address space. The next `sync_ranks` in the
+/// process then wrote through a dangling head and SIGSEGV'd in a *different* test, roughly one run in three. Driving
+/// the real function makes that class of helper-vs-production divergence unrepresentable.
+///
+/// `recycle` is `false` on purpose. Passing `true` would let `:388` alias the region into `st.spare` and keep those
+/// pages mapped past the helper, so the next test's `mapped_bytes` baseline would depend on which test ran before it.
+/// The spare path gets its own test, which owns that state and clears it.
+unsafe fn drain_windows(st: &mut ArenaState) {
+    // Phase 1: discard every window. This moves each object onto `st.idle_window`, so no object can be unmapped
+    // yet without leaving the idle list holding a pointer into released address space.
+    let mut n = 0usize;
+    while st.windows.is_some() {
+        let mut head = st.windows.expect("checked non-null above");
+        // SAFETY: the head of a list of live windows created by `prepare_window`, which is exactly
+        // `discard_window`'s documented precondition, and this is the owner thread.
+        unsafe { st.discard_window(head.as_mut(), false) };
+        n += 1;
+    }
+    // Phase 2: unmap the object mappings, `n` just-discarded ones plus whatever was already idle. The list is
+    // collected before any unmap because `unmap` invalidates the very `next` field the walk reads.
+    let mut objs = Vec::with_capacity(n);
+    let mut q = st.idle_window;
+    while let Some(mut cur) = q {
+        // SAFETY: `idle_window` holds live, unbacked window objects that nothing else references.
+        let w = unsafe { cur.as_mut() };
+        objs.push(cur.as_ptr());
+        q = w.next;
+    }
+    st.idle_window = None;
+    st.windows = None;
+    for obj in objs {
+        // The **object** mapping `metadata` returned, not `region.base`: `back` carved the region out of the
+        // process-wide reservation (`region.rs:429`) and `discard_window` already handed it back via `unback`.
+        // Unmapping the region address here instead would take a reservation page away from `va` and break every
+        // later test in the process, which is what an earlier version of this helper did.
+        // SAFETY: `obj` is a live `metadata` mapping of `size_of::<Window>()` bytes.
+        crate::region::unmap(obj.cast(), size_of::<Window>());
+    }
+    // A `recycle: false` discard never fills the spare, so this is the no-op path; it is called anyway so the
+    // helper cannot be the reason a leaked spare mapping shows up in a later test's `mapped_bytes`.
+    st.drop_spare();
+    st.standby = None;
+}
+
+#[test]
+fn prepare_window_full_success_links_and_accounts_the_window() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // `:941`'s call shape: `prepare_window(__fib_units)`, i.e. ask for the whole window at rank 0.
+    let ok = st.prepare_window(FIB_UNITS, 0);
+    assert!(ok, "a first full request must provision a window");
+
+    // The shape is the ladder's entry 0, measured as 15 pages / max_rank 5 - not the full window. That is the
+    // single most likely porting error here: reading `pages` as the request rather than as the layout's size.
+    let want_bytes = usize::from(LAYOUTS[0].pages) * FIB_UNIT;
+    assert_eq!(st.window_count, 1, "one full provisioning, one window");
+    assert_eq!(
+        st.free_pages.load(Ordering::Acquire),
+        usize::from(LAYOUTS[0].pages),
+        "free_pages moves by the layout's pages, not by the window's 511"
+    );
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), want_bytes, "`:201` adds `w.bytes`");
+
+    let mut w = st.windows.expect("a successful full prepare links into windows");
+    // SAFETY: `w` is the window this test just caused to be created and it is not reachable elsewhere.
+    let win = unsafe { w.as_mut() };
+    assert_eq!(win.layout, 0, "minimum_rank 0 must take the smallest shape");
+    assert_eq!(win.region.bytes, want_bytes);
+    assert_eq!(win.touched, usize::from(LAYOUTS[0].pages), "the touch loop ran to `end`");
+    assert_eq!(win.next, None, "it is the only window, so it is also the tail");
+    assert_eq!(win.prev, None, "`:193` set the head, and there was no old head to back-link");
+    assert!(win.tree.tracked(), "`:194` starts inventory accounting");
+    assert!(st.standby.is_none(), "`:202` closes the seam on success");
+
+    // `:195` put every non-empty rank of this window on a list, and the mask must agree with the heads.
+    let mask = u32::from(win.tree.mask());
+    assert_eq!(
+        st.rank_mask, mask,
+        "sync_ranks derives the arena mask from the window's, for previous = 0"
+    );
+    assert_ne!(mask, 0, "an initialised tree has free blocks, so it must be on some rank list");
+    let mut bits = mask;
+    while bits != 0 {
+        let i = bits.trailing_zeros() as usize;
+        bits &= bits - 1;
+        assert_eq!(st.ranks[i], Some(w), "rank {i} head is this window");
+        let (nx, pv) = link(win as *mut Window, i);
+        assert_eq!(nx, None, "a one-window rank list has no successor");
+        assert_eq!(pv, None, "and no predecessor");
+    }
+
+    // The inventory is what `track` filled (`:194`): one free block per rank in the layout, per `tree.rs` `init`.
+    let total: usize = st.inventory.iter().sum();
+    assert_eq!(
+        total,
+        usize::try_from(mask.count_ones()).unwrap(),
+        "a fresh window contributes exactly one block per reachable rank"
+    );
+    assert_eq!(st.next_layout, 1, "`:200` steps the ladder once per full provisioning");
+
+    // The region is findable, which is what `:183`'s publish is for. `lookup` is the same path a free takes.
+    // The stored pointer is the *field address*, not the window's: `publish` takes `&region`, and `region` sits
+    // at offset 143328 of `Window` (measured), because the type has no `repr` and `runs.rs:460` puts `region`
+    // after the run array. Comparing against the window address would be a fabricated expectation - it is what
+    // the C++ would give, where `__fib_window` inherits `__fib_region` and the base class is at offset 0.
+    let region_addr = core::ptr::addr_of_mut!(win.region);
+    assert_eq!(
+        crate::region::lookup(unsafe { &*region_addr }.base),
+        region_addr.cast_const(),
+        "publication must resolve the window's own base back to that window's region"
+    );
+
+    unsafe { drain_windows(&mut st) };
+    // `drain_windows` now drives the real `discard_window`, so the teardown has to be complete rather than just
+    // unmapped. An earlier draft of this assertion checked the opposite (`window_count == 1`, "draining is not
+    // discard_window") and was true only because the helper skipped the accounting steps - which is precisely the
+    // divergence that produced the dangling `ranks[i]` and the intermittent SIGSEGV. Asserting the settled state is
+    // what stops a future helper edit from quietly dropping one of them again.
+    assert_eq!(st.window_count, 0, "`:392` ran");
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "`:395` ran");
+    assert_eq!(st.rank_mask, 0, "`:130` cleared the only rank this window occupied");
+    assert!(st.ranks.iter().all(|r| r.is_none()), "no head may outlive the mapping");
+    assert!(st.windows.is_none(), "the list is empty");
+    // The object moved to `idle_window` at `:397` and the helper then unmapped it and cleared the list, so the
+    // observable end state here is empty rather than a one-element idle list.
+    assert!(st.idle_window.is_none(), "helper unmapped what discard_window queued");
+    assert_eq!(st.free_pages.load(Ordering::Acquire), 0, "`:373` cancelled `:199`");
+    assert!(st.inventory.iter().all(|&n| n == 0), "`:371` detached the counts");
+}
+
+#[test]
+fn prepare_window_partial_call_leaves_standby_and_resumes() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // `:832`'s call shape: `prepare_window(8)` on the existing standby. Asking for less than the window is the
+    // only way to reach `:181`, and reaching it matters because it is a *true* return that changes no counter.
+    let ok = st.prepare_window(8, 0);
+    assert!(ok, "partial progress is still success in the C++");
+
+    assert_eq!(st.window_count, 0, "`:181` returns before `:196`, so no window was added");
+    assert_eq!(st.free_pages.load(Ordering::Acquire), 0, "no counter moves on a partial");
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "nor the other");
+    assert!(st.windows.is_none(), "not linked into `windows` yet");
+    assert_eq!(st.rank_mask, 0, "`sync_ranks` has not run");
+    let mut sb = st.standby.expect("`181` leaves standby holding the window");
+    // SAFETY: the window this call created and has not yet published.
+    let win = unsafe { sb.as_mut() };
+    assert_eq!(win.touched, 8, "exactly the requested units, no more");
+    assert_eq!(
+        win.region.bytes,
+        usize::from(LAYOUTS[0].pages) * FIB_UNIT,
+        "backing happened in phase 1"
+    );
+    assert!(!win.tree.tracked(), "init and track are both past `:181`");
+    assert_eq!(win.tree.mask(), 0, "the tree is still empty");
+    assert_eq!(st.inventory.iter().sum::<usize>(), 0, "inventory untouched, as nothing is tracked");
+
+    // Second call, same standby: phase 1 must be skipped entirely. Recorded because `idle_window` would be the
+    // place a wrong implementation shows up - if phase 1 re-ran it would pop or map a *second* window.
+    let before = win as *mut Window;
+    let ok = st.prepare_window(FIB_UNITS, 0);
+    assert!(ok, "the resume must complete the window");
+    assert_eq!(
+        st.standby.map(|p| p.as_ptr()).unwrap_or(core::ptr::null_mut()),
+        core::ptr::null_mut(),
+        "a completed window leaves standby"
+    );
+    let mut w2 = st.windows.expect("completion links it");
+    // SAFETY: the same window this test has been watching throughout.
+    let win2 = unsafe { w2.as_mut() };
+    assert_eq!(
+        core::ptr::from_mut(win2),
+        before,
+        "phase 2 must finish the standby window, not provision another"
+    );
+    assert_eq!(win2.touched, usize::from(LAYOUTS[0].pages), "the loop continued from touched = 8");
+    assert_eq!(st.window_count, 1);
+    assert_eq!(st.free_pages.load(Ordering::Acquire), usize::from(LAYOUTS[0].pages));
+
+    unsafe { drain_windows(&mut st) };
+}
+
+#[test]
+fn prepare_window_ladder_selects_by_minimum_rank() {
+    let _s = serialise();
+    // Measured ladder: (pages, max_rank) = (15,5), (63,8), (255,11), (511,12). Each fresh `ArenaState` starts at
+    // `next_layout` 0, so the request is what moves it - which is the point of `:147`.
+    for &(rank, want_layout, want_pages) in &[
+        (0u8, 0usize, 15usize),
+        (5, 0, 15),
+        (6, 1, 63),
+        (8, 1, 63),
+        (9, 2, 255),
+        (11, 2, 255),
+        (12, 3, 511),
+    ] {
+        let mut st = ArenaState::new();
+        assert!(
+            st.prepare_window(FIB_UNITS, rank),
+            "rank {rank} must be satisfiable by the ladder"
+        );
+        let mut w = st.windows.expect("a full prepare links a window");
+        // SAFETY: created by the call above, owned by this test's state.
+        let win = unsafe { w.as_mut() };
+        assert_eq!(
+            win.layout, want_layout,
+            "minimum_rank {rank} must select ladder entry {want_layout}"
+        );
+        assert_eq!(
+            win.region.bytes,
+            usize::from(LAYOUTS[want_layout].pages) * FIB_UNIT,
+            "the backing size must follow the selected layout, `:150`"
+        );
+        assert_eq!(win.touched, want_pages, "a full request touches the layout's whole page count");
+        // The tree's mask must be the selected layout's mask, and the inventory one block per set bit. Together
+        // these pin `:182`/`:194` to the *chosen* shape: a port that always init-ed layout 3 would still link a
+        // window and still move both counters, and only this comparison would notice. `free_pages` is the third
+        // independent check, since `:199` moves it by `w.bytes / __fib_unit`.
+        assert_eq!(
+            win.tree.mask(),
+            LAYOUTS[want_layout].mask,
+            "init must seed the selected layout"
+        );
+        assert_eq!(
+            st.inventory.iter().sum::<usize>(),
+            usize::try_from(LAYOUTS[want_layout].mask.count_ones()).unwrap(),
+            "track must credit one block per rank of the selected layout"
+        );
+        assert_eq!(
+            st.free_pages.load(Ordering::Acquire),
+            want_pages,
+            "free_pages must move by the selected layout's page count"
+        );
+        unsafe { drain_windows(&mut st) };
+    }
+}
+
+#[test]
+fn prepare_window_sets_trim_only_after_eight_windows_over_the_initial_count() {
+    let _s = serialise();
+    // `:149`: `!__default_persistent_mode && window_count >= initial_windows + 8`. Measured: PERSISTENT_MODE is
+    // false and INITIAL_WINDOWS is 1, so the threshold is window_count >= 9 - i.e. the tenth window trims.
+    // Driving nine real windows costs ~18 MiB of mappings, which is affordable here and beats faking the count:
+    // a hand-set `window_count` would test nothing about `:149`'s use of it.
+    let mut st = ArenaState::new();
+    let mut trims = Vec::new();
+    for i in 0..10 {
+        assert!(st.prepare_window(FIB_UNITS, 0), "window {i} must provision");
+        let w = st.windows.expect("linked");
+        // SAFETY: the window just created, still the head.
+        trims.push(unsafe { w.as_ref() }.trim);
+        unsafe { drain_windows(&mut st) };
+        // No `window_count` reset here: `drain_windows` now drives the real `discard_window`, which decrements at
+        // `:392`, so the counter is back to 0 on its own and every iteration still sees a below-threshold value.
+    }
+    // Every call saw `window_count` 0 because `discard_window` decremented it back, so this asserts the `>=` arm
+    // against a value *below* the threshold rather than the whole curve. The curve itself is checked next.
+    assert!(trims.iter().all(|t| !t), "with window_count forced to 0 the rule must never fire");
+
+    let mut st = ArenaState::new();
+    st.window_count = INITIAL_WINDOWS + 8 - 1;
+    assert!(st.prepare_window(FIB_UNITS, 0));
+    let w = st.windows.unwrap();
+    // SAFETY: created above.
+    assert!(!unsafe { w.as_ref() }.trim, "one below the threshold must not trim (`>=`, not `>`)");
+    unsafe { drain_windows(&mut st) };
+
+    st.window_count = INITIAL_WINDOWS + 8;
+    assert!(st.prepare_window(FIB_UNITS, 0));
+    let w = st.windows.unwrap();
+    // SAFETY: created above.
+    assert!(unsafe { w.as_ref() }.trim, "at the threshold the window is trimmable");
+    unsafe { drain_windows(&mut st) };
+}
+
+#[test]
+fn prepare_window_latches_populate_write_off_on_a_rejected_advice() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    assert!(st.populate_write, "`:45` initialises the flag true");
+    // The `:177`-`:178` latch needs the syscall to *fail*. Forcing that honestly without a kernel below 5.14 is
+    // not possible from here, so the test drives the state machine instead: whichever arm the kernel takes, the
+    // rule is "success or ENOMEM leaves the flag alone; anything else clears it permanently". After a real
+    // window, a second request that needs no advice must still find the flag in a legal state, and once cleared
+    // it must never come back - no code path re-sets it except `ArenaState::new`.
+    assert!(st.prepare_window(FIB_UNITS, 0));
+    let after_first = st.populate_write;
+    assert!(st.prepare_window(FIB_UNITS, 0));
+    assert_eq!(
+        st.populate_write, after_first,
+        "a second success must not flip the flag either way"
+    );
+    // Nothing in the port re-arms the flag after construction. Checked against the source text rather than by
+    // shelling out to `grep`: a subprocess makes the test depend on the working directory and on `grep` being
+    // present, and an `if let Ok(..)` around it turns both failures into a silent pass - a test that cannot fail
+    // is worth nothing. `include_str!` resolves relative to this file at compile time and has no failure path.
+    // The assertion is on the *absence* of a re-arming assignment, so it does bite: adding
+    // `self.populate_write = true` anywhere in `arena.rs` fails it.
+    let src = include_str!("arena.rs");
+    // Every non-comment line that gives the flag the value true, in either Rust syntax.
+    let set_true: Vec<String> = src
+        .lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            !(t.starts_with("///") || t.starts_with("//!") || t.starts_with("//"))
+        })
+        .filter(|l| {
+            let c = l.replace(' ', "");
+            c.contains("populate_write=true") || c.contains("populate_write:true")
+        })
+        .map(|l| l.trim().to_string()) // trimmed, so reindentation cannot make this test fail
+        .collect();
+    // Exactly one such line is legal: the struct initialiser in `ArenaState::new`. Comparing the whole vector
+    // rather than its length means an added re-arm is named in the failure, and a missing constructor line
+    // (which would make the screen pass on an empty set) fails too.
+    assert_eq!(
+        set_true,
+        vec!["populate_write: true,".to_string()],
+        "the latch must be one-way; only the constructor may set it true"
+    );
+    unsafe { drain_windows(&mut st) };
+}
+
+#[test]
+fn prepare_window_records_the_arena_as_region_owner() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    assert!(st.prepare_window(FIB_UNITS, 0));
+    let mut w = st.windows.unwrap();
+    // SAFETY: the window created above.
+    let win = unsafe { w.as_mut() };
+    // `arena.hpp` compares this pointer against `this` six times (`:719`, `:1134`, `:1159`, `:1264`, `:1310`,
+    // `:1340`), so a window whose owner is not its arena is a window no free path will accept. `NonNull::new`
+    // returning Some also proves `owner_token` did not hand out null.
+    let owner = win.region.owner.expect("`back` must record an owner");
+    assert_eq!(
+        owner.as_ptr(),
+        core::ptr::from_mut(&mut st).cast::<core::ffi::c_void>(),
+        "`:160` passes `this`"
+    );
+    unsafe { drain_windows(&mut st) };
+}
+
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "exceeds MAX_RANK"))]
+#[cfg_attr(not(debug_assertions), should_panic(expected = "index out of bounds"))]
+fn prepare_window_names_the_caller_when_no_shape_can_serve_the_rank() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Plan §6 hazard `:147`, second half: `MAX_RANK + 1` cannot be served by any ladder entry. Both profiles
+    // are asserted, with different expected messages, so neither can pass vacuously and the divergence between
+    // them is stated rather than papered over by a clamp:
+    //   - debug: the `debug_assert` names the caller
+    //   - release: the walk reaches `LAYOUTS[4]` and Rust's bounds check fires (upstream reads past the
+    //     4-entry table silently, which is the thing the assert exists to prevent here)
+    // A `should_panic` with no `expected` would pass on either message and prove nothing, which is the same
+    // mistake an earlier test in this file made about `sync_ranks`' bounds guard.
+    let _ = st.prepare_window(FIB_UNITS, MAX_RANK + 1);
+    // Unreachable in both profiles; `drain_windows` is here so that if the panic ever stops happening the
+    // window this call maps is still returned to the reservation for the tests that follow.
+    unsafe { drain_windows(&mut st) };
+}
+
+// The `:189` publish-failure exit is **not** tested, and the reason is a property of the code, not a gap in
+// effort: [`crate::region::publish`] returns false from four places - three in the in-reservation branch
+// (`region.rs:317`, `:324`, `:327`) and one in the out-of-reservation branch (`region.rs:346`) - and a window
+// that `back` just carved from the reservation takes the first branch with all three checks passing. Forcing it
+// would mean corrupting the global table from a test, which would then make every later test in the process see
+// a broken directory. The rollback lines themselves (`publish(_, false)`, `unback`, push to `idle_window`, clear
+// `standby`) are the same operations `drain_windows` above already exercises in the same order, so the code is
+// run under test even though the branch is not taken.
+
+/// Plan §9.1a (U2 half): `mapped_bytes` is a balance that must return to its start.
+///
+/// The counter has one credit site (`prepare_window`, `:201`) and one debit site (`discard_window`, `:395`), and
+/// both read the same `w.region.bytes`, so a cycle that provisions then discards is exact by construction *unless*
+/// a site is dropped or doubled - the mechanical error this test exists to catch. `tracked` and `rank_mask` go back
+/// with it because `untrack_window` is what clears them, so the same assertion also proves the teardown leaves no
+/// dangling rank head, which is the bug that showed up as an intermittent SIGSEGV.
+#[test]
+fn mapped_bytes_returns_to_start_over_a_provision_discard_cycle() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let start = st.mapped_bytes.load(Ordering::Acquire);
+    assert_eq!(start, 0, "a fresh arena maps nothing");
+
+    // Two windows, not one, so the balance is a sum and a single dropped or doubled site cannot hide inside a
+    // self-consistent zero. Layout 3 (minimum_rank = MAX_RANK = 12) is the full window, which is also the only
+    // shape `discard_window`'s `spare` arm (`:388`) could ever accept, so the same shape is what the recycle test
+    // below needs.
+    let mut per_window = 0usize;
+    for i in 0..2 {
+        assert!(st.prepare_window(FIB_UNITS, MAX_RANK), "cycle {i} must provision");
+        let w = st.windows.expect("linked");
+        // SAFETY: the window this call just created.
+        let bytes = unsafe { w.as_ref() }.region.bytes;
+        assert_ne!(bytes, 0, "a provisioned window must have backed something");
+        per_window = bytes;
+        assert_eq!(
+            st.mapped_bytes.load(Ordering::Acquire),
+            start + bytes * (i + 1),
+            "cycle {i}: `:201` credits exactly one window's `bytes`, and nothing else moves the counter"
+        );
+    }
+    let peak = st.mapped_bytes.load(Ordering::Acquire);
+    assert_eq!(peak, start + per_window * 2, "both credits landed");
+
+    // Discard in list order, which is head-first, i.e. the same order the destructor's `while (windows)`
+    // drain (`:870`) uses.
+    //
+    // First, put the head window in the one state that distinguishes `:373`'s two terms. Upstream reaches it via
+    // `reserve_run`, which does *both* `w.pages_in_use += units` (`:334`) and `account(free_pages, free_pages -
+    // units)` (`:335`); U3 owns that function, so the pair is applied by hand here rather than just the field.
+    // Without the matching debit the state is one upstream could never hold, and without the field the test cannot
+    // tell `units - pages_in_use` from a bare `units` - an injection that dropped the second term survived an
+    // earlier draft of this test for exactly that reason.
+    const HELD: usize = 4;
+    {
+        let mut head = match st.windows {
+            Some(h) => h,
+            None => panic!("expected two windows on the list"),
+        };
+        // SAFETY: live window on this arena's list, owner thread.
+        let win = unsafe { head.as_mut() };
+        assert!(
+            usize::from(win.pages_in_use) + HELD <= win.region.bytes / FIB_UNIT,
+            "cannot hand out more pages than the window has"
+        );
+        win.pages_in_use += u16::try_from(HELD).unwrap();
+        let free = st.free_pages.load(Ordering::Relaxed);
+        ArenaState::account(&st.free_pages, free - HELD);
+    }
+    while st.windows.is_some() {
+        let before = st.mapped_bytes.load(Ordering::Acquire);
+        let mut head = st.windows.expect("checked above");
+        // SAFETY: live window at the head of this arena's list, on the owner thread.
+        let bytes = unsafe { head.as_ref() }.region.bytes;
+        // SAFETY: as above; `recycle: false` so the mapping is released rather than aliased into `spare`.
+        unsafe { st.discard_window(head.as_mut(), false) };
+        let after = st.mapped_bytes.load(Ordering::Acquire);
+        assert!(after < before, "the debit must strictly lower the balance");
+        assert_eq!(after, before - bytes, "`:395` subtracts exactly `w.bytes`");
+    }
+    assert_eq!(
+        st.mapped_bytes.load(Ordering::Acquire),
+        start,
+        "a full provision/discard cycle must return mapped_bytes to its start"
+    );
+    assert_eq!(st.window_count, 0, "`:392` decremented it back too");
+    assert_eq!(st.rank_mask, 0, "no rank may outlive its window");
+    assert!(
+        st.ranks.iter().all(|r| r.is_none()),
+        "and no head may point at released address space"
+    );
+    assert!(
+        st.inventory.iter().all(|&n| n == 0),
+        "`track(None, None)`-direction detach must zero the inventory this window contributed"
+    );
+    // `:199` credited both windows in full, `:335`-equivalent debited HELD, and `:373` owes `units -
+    // pages_in_use` per window, so the balance lands back on zero only if the subtraction used the field.
+    assert_eq!(
+        st.free_pages.load(Ordering::Acquire),
+        0,
+        "`:373` must cancel `:199` *and* the `:335`-style debit: the term is `units - pages_in_use`"
+    );
+    // Unmapping the objects themselves is the helper's job and is not part of the counter's contract.
+    unsafe { drain_windows(&mut st) };
+}
+
+// ---------------------------------------------------------------------------
+// advance_window (`:351`-`:366`).
+//
+// Every expected number below comes from a measurement on this board, not from reading the tables by eye:
+//   LAYOUTS pages = [15, 63, 255, 511], max_rank = [5, 8, 11, 12], mask = [0b100010, 0b100010000,
+//   0b100001000001, 0b1001010010100]
+//   YIELDS column 0 = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377] (Fibonacci; 0 below the diagonal, 1 on it)
+//   RANK_COUNT = 13, FIB_UNIT = 4096, FIB_UNITS = 511, SHEET_ALIGN = 2097152
+//
+// The function has three exits and each one is a *decision not to provision*. Tests 1 and 2 are therefore written
+// as pairs: the state is chosen so that only one early-out can fire, and the other is deliberately made false. If
+// either condition were deleted the remaining path would fall through to `prepare_window`, which is observable as
+// a new window plus a `mapped_bytes` credit - so neither assertion is vacuous. Test 3 covers the standby case,
+// where both early-outs are skipped by construction, and test 4 pins the batch arithmetic.
+//
+// # Negative injections actually run against these tests
+//
+// Ten, each reverted and the file's hash checked against the pre-injection blob
+// (`b477a82aa39966fb5508666bf05e6e2bf4c58f18`) so no loop ran on a half-restored file. Nine were caught:
+//   1 `:358` early return removed -> `advance_window_stops_once_supply_covers_the_demand` failed
+//   2 `:360` early return removed -> `advance_window_stops_when_the_window_is_already_committed` failed
+//   3 `min(64, ...)` removed -> `advance_window_caps_the_batch_at_sixty_four` failed
+//   4 the `:353` ternary made to read `next_layout` always -> `..._uses_the_standbys_own_layout_not_the_cursor`
+//      failed (only after the test was reversed; see the note in that test about `:174` clamping)
+//   5 `:358`'s `!standby` conjunct removed -> `..._standby_suppresses_both_early_outs` failed
+//   6 `:360`'s `!standby` conjunct removed -> same test failed
+//   7 the `YIELDS` lookup dropped from the supply term -> three tests failed
+//   8 `max(2, ...)` removed -> `advance_window_floors_the_batch_at_two` failed
+//   9 the `standby->touched` read at `:361` made to return 0 -> same test failed
+//
+//   10 `& (u32::MAX << rank)` removed from the walk -> **survived, and provably could not have been caught**: with
+//      `rank` = 0 the mask is the identity, and for `rank` > 0 every skipped source `s < rank` contributes
+//      `YIELDS[s][rank]`, which the measured table gives as 0 (the triangle above the diagonal is all zeroes).
+//      So the unmasked walk accumulates the same 0 over more iterations, and because the in-loop test depends only
+//      on `supply`, which those iterations do not change, no observable differs. The mask is an optimisation, not
+//      semantics. Recorded rather than papered over, because "injection survived" otherwise reads as a weak test.
+// ---------------------------------------------------------------------------
+
+/// `:358`: the walk must stop as soon as projected supply covers demand, *inside* the loop.
+#[test]
+fn advance_window_stops_once_supply_covers_the_demand() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    assert!(st.prepare_window(FIB_UNITS, 0), "need one tracked window to have any supply");
+    // Measured: layout 0 has mask 0b100010, so rank bits 1 and 5, and `track` put exactly one block on each.
+    assert_eq!(st.rank_mask, 0b100010, "the arena mask is the window's own tree mask");
+    assert_eq!([st.inventory[1], st.inventory[5]], [1, 1]);
+
+    let mut head = st.windows.expect("prepare_window linked it");
+    // SAFETY: the window this test just caused to be created, and it is reachable only here.
+    let w = unsafe { head.as_mut() };
+    // `:360` must be provably false here so only `:358` can fire: this window is on layout 0, so
+    // `w.region.bytes / FIB_UNIT` = 15, and pages_in_use 15 gives 15 * 4 = 60, which is not < 15. Upstream's
+    // `reserve_run` owns this field (`:334`), so writing it here stands in for that caller.
+    w.pages_in_use = 15;
+
+    let mapped_before = st.mapped_bytes.load(Ordering::Acquire);
+    let windows_before = st.window_count;
+
+    // `next` is read from `next_layout`, which a *completed* `prepare_window` already stepped to 1 (`:200`), so
+    // next = LAYOUTS[1].pages = 63 - not the 15 a reader would get from the window in hand. units = 16 gives
+    // 63 / 16 = 3. The walk covers rank_mask 0b100010, i.e. sources 1 and 5:
+    //   source 1: supply = 1 * YIELDS[1][0] = 2, and 2 > 3 is false, so the loop continues
+    //   source 5: supply = 2 + 1 * YIELDS[5][0] = 2 + 13 = 15, and 15 > 3 -> return
+    // The first iteration being short of the threshold is what makes this a walk rather than a single term. Worth
+    // recording that the *placement* of the test inside the loop (`:358`) is not observable from here: `supply`
+    // only ever grows, since `inventory` and `YIELDS` are both non-negative, so "some prefix exceeds the threshold"
+    // and "the total exceeds it" are the same proposition. Moving the check after the loop would change no
+    // assertion in this suite. What is testable, and what this test does test, is that the threshold is `next /
+    // units` and that exceeding it returns *before* provisioning.
+    st.advance_window(w, 0, 16);
+
+    assert_eq!(
+        st.window_count, windows_before,
+        "`:358` returns before `:365`, so nothing is provisioned"
+    );
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), mapped_before, "and no credit is taken");
+    assert!(st.standby.is_none(), "the early return must not leave a seam open");
+
+    unsafe { drain_windows(&mut st) };
+}
+
+/// `:360`: with supply already past 2, a window that is still mostly untouched must *not* be abandoned - the
+/// guard's job is the opposite, to stop once the window is well committed. Reached here because `:358` cannot fire.
+#[test]
+fn advance_window_stops_when_the_window_is_already_committed() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    assert!(st.prepare_window(FIB_UNITS, 0));
+
+    let mut head = st.windows.expect("linked");
+    // SAFETY: as above.
+    let w = unsafe { head.as_mut() };
+    w.pages_in_use = 0;
+
+    let mapped_before = st.mapped_bytes.load(Ordering::Acquire);
+    // next = LAYOUTS[next_layout = 1].pages = 63, so units = 1 puts the `:358` threshold at 63. The whole walk
+    // only reaches supply = 2 + 13 = 15, so `15 > 63` is false on every iteration and `:358` cannot fire - control
+    // reaches `:360` alone: supply 15 > 2, and this window is on layout 0 with region.bytes / FIB_UNIT = 15, so
+    // pages_in_use 0 * 4 = 0 < 15 is true and the guard returns.
+    st.advance_window(w, 0, 1);
+
+    // The window has not been touched at all (`pages_in_use` 0), and upstream's rule returns in exactly that
+    // case: pre-touching is for windows that are already being consumed, not for an empty one.
+    assert_eq!(st.window_count, 1, "`:360` returns before `:365`");
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), mapped_before);
+    assert!(
+        st.standby.is_none(),
+        "advance_window must not create a window of its own on this path"
+    );
+
+    unsafe { drain_windows(&mut st) };
+}
+
+/// `:353`/`:361`: a standby suppresses *both* early-outs, and `next` comes from the standby's own layout rather
+/// than the arena's cursor.
+///
+/// The `w` argument is a standalone boxed window, not the standby. That is deliberate and load-bearing for
+/// soundness rather than tidiness: `advance_window` reaches the standby through `self.standby` and `prepare_window`
+/// then writes to it, so passing the standby itself as `w` would hold a `&Window` across a mutation of the same
+/// object - undefined behaviour that the borrow checker cannot see because `standby` is a `NonNull`. Upstream's
+/// real caller cannot hit this: `reserve_run` passes a window from `windows`, and a standby is by construction not
+/// linked there until `:193`.
+#[test]
+fn advance_window_standby_suppresses_both_early_outs() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // One tracked window, so the arena has real supply: mask 0b100010, inventory[1] = inventory[5] = 1, which
+    // measures out to supply = 1 * 2 + 1 * 13 = 15 across the rank-0 walk.
+    assert!(st.prepare_window(FIB_UNITS, 0));
+    assert_eq!(st.inventory[1], 1);
+    assert_eq!(st.inventory[5], 1);
+    // Cursor is now 1, and the standby that follows lands on layout 1 = 63 pages. So `next` is 63 whether read
+    // from the cursor or from the standby, and the *suppression* is what this test proves, not the layout choice.
+    assert_eq!(st.next_layout, 1);
+    assert!(st.prepare_window(3, 0), "a partial leaves a standby");
+    assert_eq!(st.window_count, 1, "the partial added no window");
+    let sb_ptr = st.standby.expect("partial leaves standby").as_ptr();
+
+    // A `w` chosen so that BOTH early-outs would fire if their `!standby` conjunct were dropped:
+    //   `:358` with units 8: next / units = 63 / 8 = 7, and supply reaches 15 > 7 on the second iteration.
+    //   `:360`: supply 15 > 2, and pages_in_use 0 * 4 = 0 < 63 = bytes / FIB_UNIT.
+    // Suppressing them is the only reason this call reaches `prepare_window` at all.
+    let arg = Box::new(Window::new());
+    // SAFETY: a window this test owns outright via `Box::new`, live for the rest of the test, and only its two
+    // read fields are set. `base` stays null, which is fine because `advance_window` never dereferences it.
+    let arg = unsafe { &mut *Box::into_raw(arg) };
+    arg.region.bytes = usize::from(LAYOUTS[1].pages) * FIB_UNIT;
+    arg.pages_in_use = 0;
+
+    st.advance_window(arg, 0, 8);
+
+    // Reclaim the argument before anything else, so a later assertion failure cannot strand the mapping: a
+    // `Window` is dominated by its `runs` array, so leaking one per test is not a rounding error.
+    // SAFETY: `arg` came from `Box::into_raw` above and nothing else owns it.
+    unsafe { drop(Box::from_raw(arg as *mut Window)) };
+
+    // next = 63, touched = 3, so remaining = 60 and supply = 15 gives
+    // batch = min(64, max(2, (60 + 15) / (15 + 1))) = min(64, 4) = 4.
+    // SAFETY: the standby `prepare_window` created and did not free; nothing else writes it while this borrow
+    // lives, because `advance_window` already returned.
+    let sb = unsafe { &*sb_ptr };
+    assert_eq!(
+        sb.touched,
+        3 + 4,
+        "both early-outs must be suppressed by the standby, then batch by 4"
+    );
+    assert_eq!(
+        st.window_count, 1,
+        "and the standby must not have been abandoned for a second window"
+    );
+    assert!(st.standby.is_some(), "still incomplete");
+
+    // Complete it so `drain_windows` owns the teardown, matching upstream's destructor which handles a leftover
+    // standby separately (`:873`-`:875`).
+    assert!(st.prepare_window(FIB_UNITS, 0));
+    unsafe { drain_windows(&mut st) };
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "both windows debited");
+}
+
+/// `:353` alone: `standby ? standby->layout : next_layout`. In every other test here the standby was created at
+/// the current cursor, so both operands of that ternary agree and either one passes. This one forces them apart.
+///
+/// The direction matters and an earlier version of this test got it wrong. Putting the standby on the *smaller*
+/// layout and reading `next` from the larger cursor makes the batch too big, and `prepare_window` clamps with
+/// `end = units.min(touched + pages)` (`:174`), so an oversized batch finishes the window exactly like the correct
+/// one - the injection survived. The standby therefore has to be on the *larger* shape, so that misreading the
+/// cursor produces a batch that is too small and stops short of completion, which `touched` does show.
+#[test]
+fn advance_window_uses_the_standbys_own_layout_not_the_cursor() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Standby on layout 2 = 255 pages, touched 3.
+    st.next_layout = 2;
+    assert!(st.prepare_window(3, 0), "partial on layout 2");
+    let sb_ptr = st.standby.expect("partial leaves standby").as_ptr();
+    // SAFETY: the standby this call just created and did not free.
+    assert_eq!(
+        unsafe { &*sb_ptr }.layout,
+        2,
+        "the standby must be on the large shape for this to discriminate"
+    );
+    assert_eq!(unsafe { &*sb_ptr }.touched, 3);
+
+    // Pull the cursor *back*. Upstream never does this: `:200` only advances, and only on a completed provisioning,
+    // which also clears the standby at `:202`. But `:353` is written as though the two could disagree, and making
+    // them disagree is the only way to observe which one the expression reads.
+    st.next_layout = 0;
+
+    // standby present, so both early-outs are skipped and supply is irrelevant (rank_mask is 0 anyway: nothing is
+    // tracked yet, no window completed).
+    //   correct, from the standby's layout 2: next = 255, remaining = 252,
+    //     batch = min(64, max(2, 252 / 1)) = 64 -> touched 3 + 64 = 67, still open.
+    //   injected, from the cursor 0:            next = 15,  remaining = 12,
+    //     batch = min(64, max(2, 12 / 1)) = 12   -> touched 15, still open.
+    // Both leave the seam open, which is why the assertion is on the count, not on completion.
+    let arg = unsafe { &mut *Box::into_raw(Box::new(Window::new())) };
+    st.advance_window(arg, 0, 1);
+    // SAFETY: created by `Box::into_raw` immediately above, and nothing else owns it.
+    unsafe { drop(Box::from_raw(arg as *mut Window)) };
+
+    // SAFETY: the live standby; `advance_window` has returned so nothing else writes it.
+    let sb = unsafe { &*sb_ptr };
+    assert_eq!(sb.touched, 67, "next must come from the standby's 255 pages, not the cursor's 15");
+    assert_eq!(sb.layout, 2, "and the standby must not have been re-shaped");
+    assert!(st.standby.is_some(), "67 of 255, so the seam stays open");
+    assert_eq!(st.window_count, 0, "nothing completed");
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "and a partial takes no credit");
+
+    // Finish it so `drain_windows` owns the teardown; upstream's destructor handles a leftover standby at its own
+    // `:873`-`:875`, which no test helper here reproduces.
+    assert!(st.prepare_window(FIB_UNITS, 0), "and it must still be resumable afterwards");
+    unsafe { drain_windows(&mut st) };
+    assert_eq!(
+        st.mapped_bytes.load(Ordering::Acquire),
+        0,
+        "the 255-page window must debit exactly what it credited"
+    );
+}
+
+/// `:364`: the `max(2, ...)` floor on `batch`. It only bites when `(remaining + supply) / (supply + 1)` is 0 or 1,
+/// which needs a nearly-finished standby sitting on top of a large supply - the ordinary cases are all clamped
+/// away by `prepare_window` and cannot see the difference.
+#[test]
+fn advance_window_floors_the_batch_at_two() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // One completed window, for real supply: rank_mask 0b100010, inventory[1] = inventory[5] = 1, so the rank-0
+    // walk measures supply = 1 * YIELDS[1][0] + 1 * YIELDS[5][0] = 2 + 13 = 15.
+    assert!(st.prepare_window(FIB_UNITS, 0));
+    assert_eq!(st.inventory[1], 1);
+    assert_eq!(st.inventory[5], 1);
+
+    // Standby on layout 2 (255 pages). `touched` is then pushed to 245 so remaining = 10; upstream's `reserve_run`
+    // owns that field (`:334`), and no cheap call sequence reaches it, so it is written directly. Only the
+    // arithmetic is being steered: pages past 245 are not faulted, and `prepare_window` will write them in bounds
+    // because `back` mapped all 255 for this layout (`region.bytes` is asserted below to keep that honest).
+    st.next_layout = 2;
+    assert!(st.prepare_window(3, 0));
+    let sb_ptr = st.standby.expect("partial leaves standby").as_ptr();
+    // SAFETY: the standby this call created; `advance_window` has not run yet so nothing else writes it.
+    assert_eq!(unsafe { &*sb_ptr }.region.bytes, 255 * FIB_UNIT);
+    // SAFETY: as above.
+    unsafe { &mut *sb_ptr }.touched = 245;
+
+    // next = 255, remaining = 10, supply = 15: (10 + 15) / (15 + 1) = 25 / 16 = 1, so the floor lifts batch to 2.
+    // Without `max(2, ...)` batch would be 1 and touched would stop at 246.
+    let arg = unsafe { &mut *Box::into_raw(Box::new(Window::new())) };
+    st.advance_window(arg, 0, 1);
+    // SAFETY: as above, reclaimed at once.
+    unsafe { drop(Box::from_raw(arg as *mut Window)) };
+
+    // SAFETY: the live standby, and `advance_window` has returned.
+    let sb = unsafe { &*sb_ptr };
+    assert_eq!(sb.touched, 245 + 2, "batch must be floored at 2, not the quotient 1");
+    assert!(st.standby.is_some(), "247 of 255, still open");
+    assert_eq!(st.window_count, 1, "only the first window");
+
+    assert!(st.prepare_window(FIB_UNITS, 0));
+    unsafe { drain_windows(&mut st) };
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "both windows debited");
+}
+
+/// `:363`: the `min(64, ...)` cap on `batch`. Upstream's own bound, and it is the only thing keeping one call from
+/// faulting in a whole window's worth of pages at once: without it `batch` would be 508 and the window would
+/// complete in a single step.
+#[test]
+fn advance_window_caps_the_batch_at_sixty_four() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Force the widest shape so `remaining` is large enough for the cap to bite: layout 3 is 511 pages.
+    st.next_layout = 3;
+    assert!(st.prepare_window(3, 0));
+    let sb_ptr = st.standby.expect("partial leaves standby").as_ptr();
+    assert_eq!(
+        unsafe { &*sb_ptr }.layout,
+        3,
+        "the cursor must have been honoured, or the cap is not being tested"
+    );
+
+    // Standby present, so supply and both guards are irrelevant to the outcome; with supply = 0 (nothing tracked
+    // yet) batch = min(64, max(2, 508 / 1)) = 64.
+    let arg = unsafe { &mut *Box::into_raw(Box::new(Window::new())) };
+    st.advance_window(arg, 0, 1);
+    // SAFETY: as above, reclaimed immediately for the same reason.
+    unsafe { drop(Box::from_raw(arg as *mut Window)) };
+
+    // SAFETY: the live standby, and `advance_window` has returned.
+    let sb = unsafe { &*sb_ptr };
+    assert_eq!(sb.touched, 3 + 64, "the cap is 64, so touched must stop at 67");
+    assert_eq!(st.window_count, 0, "a capped batch cannot have completed the window");
+    assert!(st.standby.is_some());
+    // Without the `min`, batch would be 508 and the window would finish in one call - which is the failure this
+    // test exists to catch, and it is detectable precisely because the completion would have taken the counters.
+    assert_eq!(
+        st.mapped_bytes.load(Ordering::Acquire),
+        0,
+        "no credit while the standby is incomplete"
+    );
+
+    assert!(st.prepare_window(FIB_UNITS, 0), "and it must still be resumable afterwards");
+    unsafe { drain_windows(&mut st) };
 }
