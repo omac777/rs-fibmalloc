@@ -1042,9 +1042,14 @@ Std uses the same idiom the gate uses: `mpmc/array.rs:176-177` and `:260-261`, a
 `mpmc/list.rs:304-305` - each an `atomic::fence(Ordering::SeqCst);` immediately
 followed by a `load(Ordering::Relaxed)` of the *other* queue variable. Structurally
 identical to the gate: SeqCst fence plus a relaxed poll of the other side, not a
-spell-the-fence-away pattern. Checked across all of `std/src/sync/`: there are
-exactly three `fence(Ordering::_)` calls (`array.rs:176`, `array.rs:260`,
-`list.rs:304`) and **all three are `SeqCst`** - std never uses an `Acquire`, `Release`,
-or `AcqRel` fence anywhere in its synchronisation primitives. Rust's own production
-channel code treats a SeqCst fence on both sides of a two-variable handshake as the
-price of correctness, which is the same judgement `gate.rs` makes.
+spell-the-fence-away pattern. `array.rs` is 569 lines and `list.rs` 668, and both are
+byte-identical between the two toolchain trees (verified this session by
+`sha256sum`: `array.rs` = `3b7cce4fa348ff357658c44fa9def9bffe7ed6ff97a6ab4be74da3a0350e804c`,
+`list.rs` = `e3326365823c323f776f923d554ae48d82e5843c4992f5e4d587fc8726a00cd9`, same in
+each tree), so unlike the `atomic.rs` citation these coordinates need no toolchain
+qualifier. Checked across all of `std/src/sync/` in both trees: there are exactly three
+`fence(Ordering::_)` calls (`array.rs:176`, `array.rs:260`, `list.rs:304`) and **all three
+are `SeqCst`** - std never uses an `Acquire`, `Release`, or `AcqRel` fence anywhere in its
+synchronisation primitives. Rust's own production channel code treats a SeqCst fence on
+both sides of a two-variable handshake as the price of correctness, which is the same
+judgement `gate.rs` makes.
