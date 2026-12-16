@@ -3601,9 +3601,9 @@ impl ArenaState {
     ///    (`arena.rs:2971`-`:2977`).
     /// 3. `capacity` saturates against [`crate::config::FIB_DIAGNOSTIC`] rather than subtracting
     ///    blindly (`:582`). Measured on this profile `FIB_DIAGNOSTIC` is 0 (`config.rs:120`) and the
-    ///    largest extent is 1597 units = 6,541,312 bytes, so neither the underflow nor the `u32`
-    ///    narrowing can bind; both are checked so a config change fails here instead of silently
-    ///    granting a run whose recorded capacity is wrong.
+    ///    largest *reachable* extent is `sizes[RANK_COUNT - 1]` = 377 units = 1,544,192 bytes; the table
+    ///    runs to 1597 but only its first `RANK_COUNT` = 13 entries name an acceptable rank. So neither
+    ///    the underflow nor the `u32` narrowing can bind, and both are still checked.
     /// 4. `r.set(0, true)` needs the window; [`crate::runs::Run::set`] takes it as an argument
     ///    (`runs.rs:415`). Same handling as [`Self::take_parked`]'s deviation 2.
     /// 5. The returned length widens `r.capacity` (`u32`) to the C++ `chunk::size_type`.
