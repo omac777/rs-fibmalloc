@@ -105,20 +105,34 @@
 
 use core::mem::{align_of, offset_of, size_of};
 use core::ptr::NonNull;
-use core::sync::atomic::AtomicUsize;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::config::{
     CLASS_HUGE, CLASS_LARGE, CLASS_MEDIUM, CLASS_SMALL, FIB_CLASSES, FIB_UNIT, FIB_UNITS,
-    HINT_COUNT, HOT_ENABLED, INITIAL_WINDOWS, PERSISTENT_MODE, PROVISIONED, RETAIN_BUDGET,
-    SHEET_ALIGN, SUBTREE_RECLAIM, WINDOW_LIMIT,
+    HINT_COUNT, HOT_ENABLED, INITIAL_WINDOWS, PAGE_SIZE, PERSISTENT_MODE, PROVISIONED,
+    RETAIN_BUDGET, SHEET_ALIGN, SUBTREE_RECLAIM, WINDOW_LIMIT,
 };
 use crate::gate::Gate;
 use crate::mpsc::MpscFreeQueue;
 use crate::region::Region;
 use crate::runs::{Deferred, Direct, Magazine, Run, Window};
 use crate::sync::SpinLock;
-use crate::topology::RANK_COUNT;
+use crate::topology::{LAYOUTS, MAX_RANK, RANK_COUNT};
 use crate::tree::Inventory;
+
+/// `micron::madv_populate_write`, the advice `prepare_window` asks for at `:172`.
+///
+/// `arena.hpp` never uses the libc name, it goes through micron, so the authority for the number is
+/// `memory/mmap_bits.hpp:99` (`madv_populate_write = 23`). Read independently from the kernel header on this
+/// board, `mman-common.h:76` defines `MADV_POPULATE_WRITE` as 23 as well, so the two agree and nothing here has
+/// to depend on the micron checkout staying on disk for the constant to be correct.
+pub(crate) const MADV_POPULATE_WRITE: i32 = 23;
+
+/// `micron::error::out_of_memory`, the one madvise failure `:175` treats as fatal rather than unsupported.
+///
+/// `errno.hpp:63` gives it as 12, which is `ENOMEM` at `asm-generic/errno-base.h:16` on this board. Kept as a
+/// positive number and negated at the comparison, because the raw syscall reports failures as `-errno`.
+pub(crate) const ENOMEM: i32 = 12;
 
 // ------------------------------------------------------------------------------- arena.hpp:21, 31, 45: consts
 
@@ -983,7 +997,7 @@ impl ArenaState {
         allow(dead_code, reason = "first production call is in prepare_window, later in U2")
     )]
     fn account(counter: &AtomicUsize, value: usize) {
-        counter.store(value, core::sync::atomic::Ordering::Release);
+        counter.store(value, Ordering::Release);
     }
 
     /// `sync_ranks` (`:113`-`:133`): move the per-rank list heads and the arena's `rank_mask` from a
@@ -1061,6 +1075,665 @@ impl ArenaState {
                 }
             }
         }
+    }
+
+    /// Stop accounting one window and take it out of every rank list, `untrack_window` (`:369`-`:374`).
+    ///
+    /// The three statements are `w.tree.track(nullptr)` (`:371`), `sync_ranks(w, w.tree.mask, 0)` (`:372`) and
+    /// the `free_pages` give-back (`:373`), and their order matters: `track` detaches the tree from the arena's
+    /// inventory, so any later `put`/`take` on this window is unaccounted, while `sync_ranks` still needs the
+    /// window's *own* mask to know which lists to unlink from. `track` does not touch `mask` (`tree.rs:185`-`:211`
+    /// moves only counts and the `tracked` flag), so reading `tree.mask()` after it is the same value `:372` reads.
+    ///
+    /// The `free_pages` term is `region.bytes / FIB_UNIT - pages_in_use`: the window's pages that are mapped but
+    /// not currently handed out. It is the exact inverse of the credit [`Self::prepare_window`] gives at `:199`
+    /// (`free_pages + units`, from the same `region.bytes / FIB_UNIT`), because `prepare_window` credits the
+    /// *whole* window up front while `reserve_run` (`:334`) and `release_run` (`:426`) move credit out and back in
+    /// as runs come and go. That is also why this is safe on a window with live runs: `pages_in_use` is written
+    /// only by those two and never by `prepare_window`, so a handed-out run is not counted twice.
+    ///
+    /// Precondition: the window is one `prepare_window` finished, i.e. it reached `:194`/`:195`. Those two set
+    /// `tracked` and the rank-list links together and this function clears them together, so `tracked` doubles as
+    /// "is linked in `ranks`". A window that never got there - a `standby` left behind by a mid-body failure, or a
+    /// fresh `metadata()` object - is *not* a valid argument: it is unaccounted and unlinked, so the `sync_ranks`
+    /// below would splice a non-existent node out of lists whose real heads belong to other windows and null the
+    /// heads, and the `free_pages` subtraction would debit credit that was never given. The assertion makes that a
+    /// named failure; in a release build it would silently corrupt the arena.
+    ///
+    /// Upstream guards the *call*, not the body: `discard_window` invokes this only `if ( !w.frozen )` (`:380`),
+    /// and `reclaim` skips both the rank sync and the credit for a frozen window (`:422`-`:425`). That guard
+    /// belongs to the callers, so it is not replicated here.
+    pub(crate) fn untrack_window(&mut self, w: &mut Window) {
+        debug_assert!(
+            w.tree.tracked(),
+            "untrack_window: only a window that `prepare_window` finished is tracked and rank-linked"
+        );
+        // `:371`: detach from the inventory. `into = None` is what clears `tracked` (`tree.rs:210`). This tree's
+        // `track` also asserts `from.is_some() == self.tracked` (`tree.rs:186`-`:189`), which the precondition
+        // above is what satisfies; upstream's `track(nullptr)` needs no `from` because the tree holds the pointer.
+        w.tree.track(Some(&mut self.inventory), None);
+        // `:372`: the window leaves every rank list it was in, so no `ranks[i]` can outlive the mapping.
+        let previous = u32::from(w.tree.mask());
+        self.sync_ranks(w, previous, 0);
+        // `:373`: give the unused half of the window's pages back.
+        let units = w.region.bytes / FIB_UNIT;
+        debug_assert!(
+            usize::from(w.pages_in_use) <= units,
+            "untrack_window: pages_in_use ({}) exceeds the window's own units ({units})",
+            w.pages_in_use
+        );
+        let free = self.free_pages.load(Ordering::Relaxed);
+        Self::account(&self.free_pages, free - (units - usize::from(w.pages_in_use)));
+    }
+
+    /// Provision one window, `prepare_window` (`:135`-`:204`), the largest single body in U2.
+    ///
+    /// Two phases in one function, which is why it has five exits and not two. Phase 1 (`:138`-`:166`) acquires a
+    /// window object and backs it; phase 2 (`:167`-`:203`) touches pages into it and, only once the window is
+    /// full, publishes, tracks and links it. `standby` is the seam: `:167` re-enters on a later call, so a caller
+    /// that gets `false` here can still have left real state behind.
+    ///
+    /// # State at each return
+    ///
+    /// | line | result | `standby` | where the window is | counters |
+    /// |---|---|---|---|---|
+    /// | `:146` | `false` | unchanged | nowhere: `metadata` returned null, nothing was mapped | untouched |
+    /// | `:163` | `false` | still null | `idle_window`, unbacked | untouched |
+    /// | `:181` | `true` | **the window** | backed, partially touched, not in `windows` | untouched |
+    /// | `:189` | `false` | cleared | `idle_window`, unbacked | untouched |
+    /// | `:203` | `true` | cleared | `windows` head: ranked, tracked, published | both moved |
+    ///
+    /// Row 3 is the one that reads wrong: a `true` return that leaves `standby` set and moves no counter, so
+    /// "returned true" does not mean "a window was added". Plan §6 hazard `:940` needs the converse property,
+    /// that no success path reaching full occupancy skips `++window_count`, and that holds: `:181` is guarded by
+    /// `w.touched < units`, and every path past it runs `:196`. `boot`'s loop therefore terminates.
+    ///
+    /// Upstream takes `minimum_rank` as a defaulted parameter (`u8 minimum_rank = 0`). Rust has no defaults, so
+    /// callers pass it; the C++ call sites are `:316` (`rank`), `:365`, `:832`, `:941` (`__fib_units`).
+    ///
+    /// # Deviations from the C++, 1-3 forced by the language, 4 added on purpose
+    ///
+    /// 1. `tree.init(None, ..)` (`:182`). Our [`crate::tree::FibTree::init`] takes the inventory and asserts
+    ///    `inv.is_some() == self.tracked` via `check_inv` (`tree.rs:216`, `tree.rs:218`); a window that has not
+    ///    reached `track` yet is untracked, so `None` is the only honest argument. Upstream's `init` has no
+    ///    inventory parameter, so it needs no equivalent.
+    /// 2. `sync_ranks` receives `&mut *w_ptr` (`:195`). Holding a `&mut Window` borrowed *out of* `self.standby`
+    ///    across a `self.sync_ranks(..)` call would be two live borrows of `self`. The reborrow is not a
+    ///    relaxation: the window is a separate mapping, never an alias of `ArenaState`.
+    /// 3. `madvise` is called through `libc::madvise` and the error is read from `errno`, **not** through
+    ///    `libc::syscall` comparing a negated code. This is a deliberate divergence from upstream's *plumbing*
+    ///    that preserves its *semantics*. `micron::madvise` (`mman.hpp:52-55`) is literally
+    ///    `return (int)micron::syscall(SYS_madvise, addr, len, advice);`, and micron's `syscall` is inline
+    ///    assembly, so the value it hands back is a negated errno - which is why `:175` compares against
+    ///    `-error::out_of_memory`. Rust's `libc::syscall` is **not** the same instrument: it is glibc's variadic
+    ///    wrapper, and glibc translates the kernel's negated code back into `errno` and returns -1. Measured on
+    ///    this board by `probes-sam/prepare-window-sam.c`: a populate-write against a read-only mapping gives
+    ///    `madvise() == -1, errno == 22` and `syscall(SYS_madvise, ...) == -1` as well, i.e. the two libc entry
+    ///    points agree with each other and neither returns -22. Writing upstream's comparison against
+    ///    `libc::syscall` would therefore make the ENOMEM arm dead code that silently falls through to latching
+    ///    the flag off - a real out-of-memory would be misreported as "kernel too old". The observable behaviour
+    ///    (success skips touching, ENOMEM returns with `standby` kept, anything else latches) matches upstream
+    ///    exactly; only how the code number is obtained differs. `gate.rs:266` uses `libc::syscall` for
+    ///    `membarrier`, where the return value is only tested against zero, so that site is unaffected by the
+    ///    distinction.
+    /// 4. The `debug_assert` on `minimum_rank` before the ladder is **ours, not upstream's**. Upstream's loop is
+    ///    bare - `while (__fib_layouts[next_layout].max_rank < minimum_rank) ++next_layout;` at `:147` - and it
+    ///    terminates only because `LAYOUTS[3].max_rank` equals `MAX_RANK`, so a *valid* rank stops the walk on the
+    ///    last entry. A rank above the maximum walks off the array in C++, which is silent UB. Plan §9.10 asks for
+    ///    "the new `debug_assert`" by name, so the port adds one that names the caller in a debug build. The
+    ///    assert is debug-only as the plan specifies, so release behaviour differs from a hypothetical clamped
+    ///    port: an invalid rank reaches `LAYOUTS[4]` and panics on the index rather than serving a wrong shape.
+    ///
+    /// # Probe
+    ///
+    /// `probes-sam/prepare-window-sam.c` reproduces the two measurements this body depends on - the madvise
+    /// return convention and the `PROT_*` bit values - on this hardware, and `arena_test.rs` covers the state
+    /// transitions. The `:189` publish-failure path is not reachable by test on this board. The reason is a
+    /// property of the code, not a gap in effort: [`crate::region::publish`] has four false returns, three in the
+    /// in-reservation branch (`region.rs:317`, `:324`, `:327`) and one in the out-of-reservation branch
+    /// (`region.rs:346`), and a window that `region::back` just carved from the reservation takes the first
+    /// branch with all three checks passing. The test records that rather than faking it.
+    pub fn prepare_window(&mut self, pages: usize, minimum_rank: u8) -> bool {
+        // Plan §6 hazard `:147`, as the lane doc requires: name the caller bug rather than clamp the index away.
+        // A `min(next_layout, 3)` would silently serve a rank no shape can provide. The scan below is known to
+        // terminate because of this bound, and that is measured, not assumed: `LAYOUTS` max_ranks are 5, 8, 11,
+        // 12 (`topology_test.rs:293`) and `MAX_RANK` is 12, so index 3 always satisfies the comparison. Without
+        // the bound a debug build aborts here and a release build panics on the `LAYOUTS[4]` index; upstream
+        // would read past a 4-entry table in silence - see the deviations note above for that divergence.
+        debug_assert!(
+            usize::from(minimum_rank) <= MAX_RANK as usize,
+            "minimum_rank {minimum_rank} exceeds MAX_RANK {MAX_RANK}, so the layout ladder has no satisfying entry"
+        );
+
+        // ------------------------------------------------ phase 1 (`:138`-`:166`): acquire a window and back it
+        if self.standby.is_none() {
+            // `:139`-`:144`: reuse a recycled window (which `:142` re-zeroes with placement-new) or map a fresh
+            // one. `metadata` already value-initialises, so both arms yield the same all-zero object; the
+            // re-zero here is what keeps that true for a window that was used, discarded and handed back.
+            let mut w = match self.idle_window {
+                Some(mut head) => {
+                    // SAFETY: `idle_window` is a singly-linked list of live windows that are not in `windows`
+                    // (`:187`, `:382`, `:1561` are its only writers) and are not yet unmapped.
+                    let win = unsafe { head.as_mut() };
+                    self.idle_window = win.next;
+                    *win = Window::value_initialised();
+                    NonNull::from(win)
+                }
+                None => match metadata::<Window>() {
+                    Some(p) => p,
+                    // `:145`-`:146`: nothing was acquired, so there is nothing to unwind.
+                    None => return false,
+                },
+            };
+
+            // `:147`: the growth ladder. Unbounded upstream - a `while` with no bound check against a 4-entry
+            // table - and safe here only by the assert above. `next_layout` itself needs no bound: it is 0 at
+            // rest (`NEXT_LAYOUT_INITIAL`, this profile taking the 0 arm because `PROVISIONED` measured false),
+            // and the only increments are this scan and `:200`'s `if (next_layout < 3)`.
+            while LAYOUTS[self.next_layout].max_rank < minimum_rank {
+                self.next_layout += 1;
+            }
+            let layout = self.next_layout;
+            // `:148`-`:150`. `w.bytes` is still 0 here because `back` has not run, so the byte count comes from
+            // the layout exactly as `:150` computes it, not from the region.
+            // SAFETY: `w` is either a live mapping just returned by `metadata`, or a live window taken off
+            // `idle_window` above.
+            let win = unsafe { w.as_mut() };
+            win.layout = layout;
+            // `:149`. `__default_persistent_mode` resolves to `PERSISTENT_MODE`, measured false on this profile.
+            win.trim = !PERSISTENT_MODE && self.window_count >= INITIAL_WINDOWS + 8;
+            let bytes = usize::from(LAYOUTS[layout].pages) * FIB_UNIT;
+
+            // `:151`-`:155`, an `if constexpr (hot_enabled && retain_budget)`. Both operands are compile-time
+            // constants upstream, so on this profile - `HOT_ENABLED` measured true, `RETAIN_BUDGET` measured 0 -
+            // the body is not compiled at all and `retained` keeps its value-initialised false. A plain runtime
+            // `&&` would instead *execute* the test with a zero budget, where `bytes <= 0 - 0` holds trivially,
+            // so every trimmed full window would be marked retained and `:198` would then add 2 MiB each to
+            // `retained_bytes` against a budget of 0. Wrapping the guard in a const block reproduces the
+            // `constexpr` rather than approximating it.
+            if const { HOT_ENABLED && RETAIN_BUDGET != 0 } {
+                // `:152`: a full-shape allocation that still fits the retain budget is kept instead of trimmed.
+                // `__fib_units * __fib_unit` is `FIB_UNITS * FIB_UNIT`. `retained_bytes <= RETAIN_BUDGET` holds
+                // inductively (it only grows by `w.bytes` at `:198`, and only for windows that passed this same
+                // test), so the subtraction cannot underflow and no saturating form is needed.
+                if win.trim
+                    && bytes == FIB_UNITS * FIB_UNIT
+                    && bytes <= RETAIN_BUDGET - self.retained_bytes
+                {
+                    win.retained = true;
+                    win.trim = false;
+                }
+            }
+
+            // `:156`-`:164`: the spare region wins over a fresh back, because those pages are already mapped.
+            // `spare.base` is a raw pointer, so upstream's `spare.base &&` is an explicit null test here.
+            if HOT_ENABLED && !self.spare.base.is_null() && self.spare.bytes == bytes {
+                // `:157`-`:159`: move the region in, clear the spare, and count the whole window as touched -
+                // the pages are populated, which is the only reason this arm exists. Field-by-field rather than
+                // `win.region = self.spare`, because `frozen` is an `AtomicBool` (it must stay readable from a
+                // foreign thread, `region.rs:83`) and `Region` is therefore not `Copy`; `Clone` would also need
+                // a borrow of `self.spare` that outlives the write to `win.region`.
+                win.region.base = self.spare.base;
+                win.region.bytes = self.spare.bytes;
+                win.region.reservation = self.spare.reservation;
+                win.region.direct = self.spare.direct;
+                win.region.outside = self.spare.outside;
+                win.region.owner = self.spare.owner;
+                win.region
+                    .frozen
+                    .store(self.spare.frozen.load(Ordering::Relaxed), Ordering::Relaxed);
+                self.spare = Region::new();
+                win.touched = bytes / FIB_UNIT;
+            } else if !crate::region::back(
+                unsafe { &mut w.as_mut().region },
+                self.owner_token(),
+                bytes,
+                false,
+            ) {
+                // `:160`-`:163`: hand the *unused* object to the idle list. `back` writes `out` only on success
+                // (`region.rs:414`), so the window is still the all-zero object phase 1 created and `next` is
+                // null-or-whatever, which the two lines below overwrite anyway.
+                // SAFETY: `w` is live and on no other list - either freshly mapped, or popped off `idle_window`
+                // above and not yet pushed back.
+                let win = unsafe { w.as_mut() };
+                win.next = self.idle_window;
+                self.idle_window = Some(w);
+                return false;
+            }
+            // `:165`. The two returns above both happen with `standby` still null, which matches the C++ and is
+            // why `:353`/`:358`/`:361` can read `standby` as ordinary state rather than a scope-local.
+            self.standby = Some(w);
+        }
+
+        // ------------------------------------------------ phase 2 (`:167`-`:203`): touch, publish, link
+        // Upstream writes `auto &w = *standby;` and keeps using `w` after `standby = nullptr` at `:202`, which is
+        // fine in C++ and needs a pointer rather than a borrow here: a `&mut Window` reaching through
+        // `self.standby` would keep `self` borrowed across `self.sync_ranks(..)`.
+        //
+        // SAFETY: `standby` is non-null on every path to here - it was either set on entry, or assigned
+        // immediately above. Both early returns in phase 1 happened while it was still null.
+        let mut w_ptr = self.standby.expect("phase 1 sets standby on every path that reaches here");
+        // `:168`-`:170`. `units` comes from the region's accessible bytes, so a window that reached here via
+        // `standby` reuse has the same value the first call computed. Scoped so the shared reference is provably
+        // dead before the first store below: `NonNull::as_ref` hands back an unbounded lifetime, so the borrow
+        // checker cannot see the overlap and cannot police it - the scoping is what makes it visible.
+        let (units, end, offset, length) = {
+            // SAFETY: `w_ptr` is a live window owned by this arena.
+            let win = unsafe { w_ptr.as_ref() };
+            let units = win.region.bytes / FIB_UNIT;
+            let end = units.min(win.touched + pages);
+            let offset = win.touched * FIB_UNIT;
+            (units, end, offset, (end - win.touched) * FIB_UNIT)
+        };
+
+        // `:171`-`:179`: ask the kernel to prefault, and latch the request off if it reports anything except
+        // being out of memory. The guard is upstream's exactly: at least four system pages, starting on a
+        // system-page boundary. `PAGE_SIZE` is how this port resolves `__system_pagesize` (lane doc §3.2), and
+        // `config.rs:15-19` fixes it as a compile-time constant rather than a `sysconf` read, which is what
+        // makes it agree with `FIB_UNIT` by construction - unlike micron's runtime value.
+        //
+        // `length` is 0 when `pages` is 0 or when `end == w.touched`, and `0 >= 4 * PAGE_SIZE` is false, so the
+        // no-op call the C++ would make is skipped for the same reason it is there.
+        if self.populate_write && length >= 4 * PAGE_SIZE && offset % PAGE_SIZE == 0 {
+            // The convention, measured by `probes-sam/prepare-window-sam.c` on this board rather than assumed.
+            // Upstream's `micron::madvise` (`mman.hpp:52-55`) is a raw inline-assembly syscall, so it returns
+            // the *negated* errno and `:175` can compare `== -error::out_of_memory`. glibc gives the Rust port
+            // no such function: both `libc::madvise` and `libc::syscall` translate the failure into `errno`
+            // and return -1 (measured: both give -1 with `errno = 22` for the same rejected advice), so the code
+            // is read from `errno` and the comparison is `errno == ENOMEM`, not `status == -ENOMEM`. See the
+            // deviations note above, item 3.
+            //
+            // `base + offset` is inside the mapping (`offset < units * FIB_UNIT == bytes`) and `length` stays
+            // within it because `end <= units`. The advice is advisory: a kernel that rejects it changes only
+            // our flag. `base` is non-null because phase 1 either moved in a spare or succeeded through `back`,
+            // both failure paths having returned. A syscall is unsafe regardless of memory safety.
+            let status = unsafe {
+                libc::madvise(
+                    w_ptr.as_ref().region.base.add(offset).cast(),
+                    length,
+                    MADV_POPULATE_WRITE,
+                )
+            };
+            let err = if status == 0 { 0 } else { unsafe { *libc::__errno_location() } };
+            if status == 0 {
+                // `:173`-`:174`: the pages are there, so skip the touching loop entirely. This is the difference
+                // between one syscall and 511 page faults.
+                // SAFETY: live window.
+                unsafe { w_ptr.as_mut() }.touched = end;
+            } else if err == ENOMEM {
+                // `:175`-`:176`: allocation failed, which is a real failure, not an unsupported kernel. Returns
+                // with `standby` still set, so a later call resumes on this same window.
+                return false;
+            } else {
+                // `:177`-`:178`: anything else - `EINVAL` (22, measured above as what this kernel reports for a
+                // populate-write against a mapping that cannot take it) being the common one below 5.14 -
+                // latches the request off for the life of the arena. One failed experiment rather than one per
+                // window.
+                self.populate_write = false;
+            }
+        }
+
+        // `:180`: touch one byte per unit, which is what actually faults the pages in. The C++ casts to
+        // `volatile byte *` so the compiler cannot delete a loop whose only effect is side effects on the
+        // MMU; `write_volatile` is the same instrument. `add` rather than `offset` because the pointer is
+        // derived from `base` and the arithmetic must stay inside the mapping on every iteration.
+        // SAFETY: the region was backed above, so `[base, base + bytes)` is writable. Each store lands at
+        // `touched * FIB_UNIT` with `touched < end <= units`, so it is inside that range, and the stride is
+        // `FIB_UNIT` = one system page, so no store falls in a guard page.
+        unsafe {
+            let win = w_ptr.as_mut();
+            while win.touched < end {
+                core::ptr::write_volatile(win.region.base.add(win.touched * FIB_UNIT), 0);
+                win.touched += 1;
+            }
+        }
+
+        // `:181`: not full yet. A successful return that leaves `standby` holding this window and moves no
+        // counter; the caller's next `prepare_window` continues from here rather than from phase 1.
+        // SAFETY: live window.
+        if unsafe { w_ptr.as_ref() }.touched < units {
+            return true;
+        }
+
+        // `:182`: seed the free lists from the layout. Deviation 1 above is why the inventory is `None`: the
+        // tree is still untracked until `:194`, and `check_inv` (`tree.rs:216`) would report the mismatch.
+        // SAFETY: live window.
+        let layout = unsafe { w_ptr.as_mut() }.layout;
+        // SAFETY: live window.
+        unsafe { w_ptr.as_mut() }.tree.init(None, layout);
+
+        // `:183`-`:190`: make the region findable, and undo everything if that fails.
+        // SAFETY: the window is live and backed, and it outlives its publication in both directions - the
+        // success path below links it into `windows`, the failure path unlinks then unbacks it.
+        if !unsafe { crate::region::publish(&w_ptr.as_ref().region, true) } {
+            // `:184`. Paired with the call above, and reached only because that call returned false, so the
+            // region was never active; `publish(_, false)` is the C++'s own rollback and is a no-op write of
+            // nulls over slots that already hold nulls in the in-reservation case.
+            // SAFETY: the region is live, and this is the undo of the line above.
+            unsafe { crate::region::publish(&w_ptr.as_ref().region, false) };
+            // `:185`. `unback`'s precondition is that the region is not published and unreferenced; both hold,
+            // since publication just failed and nothing else has seen this window.
+            // SAFETY: as above.
+            unsafe { crate::region::unback(&w_ptr.as_ref().region) };
+            // `:186`-`:188`: recycle the object, drop the seam, report failure.
+            // SAFETY: live window, not on any list.
+            let win = unsafe { w_ptr.as_mut() };
+            win.next = self.idle_window;
+            self.idle_window = Some(w_ptr);
+            self.standby = None;
+            return false;
+        }
+
+        // `:191`-`:193`: splice at the head of `windows`, doubly linked, exactly as `sync_ranks` links rank
+        // lists but in the window's own `next`/`prev` pair.
+        // SAFETY: live window.
+        let win = unsafe { w_ptr.as_mut() };
+        win.next = self.windows;
+        if let Some(mut head) = self.windows {
+            // SAFETY: `head` is the current list head, a distinct live window.
+            unsafe { head.as_mut() }.prev = Some(w_ptr);
+        }
+        self.windows = Some(w_ptr);
+        // `:194`: start accounting this window's free blocks into the arena's inventory. This is where `tracked`
+        // flips (`tree.rs:210`), and it is why `inventory` must never move: the tree holds no pointer (deviation
+        // 1; `tree.rs:17` explains the explicit-parameter design), but every later call has to name the same
+        // array, which is what `NonNull`-handed arenas make possible.
+        // SAFETY: `w_ptr` is the window just linked, and `self.inventory` is a distinct field of the arena that
+        // owns it. No other borrow of `self` or of the window is live at this call.
+        unsafe { w_ptr.as_mut() }.tree.track(None, Some(&mut self.inventory));
+        // `:195`: the arena's rank lists take on this window's non-empty ranks. `previous` is 0 because the
+        // window was just value-initialised, so its `next_rank`/`prev_rank` pairs are all null and it is on no
+        // rank list - which also makes the call insensitive to a stale `tree.mask`.
+        // SAFETY: `w_ptr` denotes the window linked above; it is not borrowed by the `track` call, which ended,
+        // and `self.sync_ranks` cannot alias the window because the window is a separate mapping.
+        let mask = unsafe { w_ptr.as_ref() }.tree.mask();
+        self.sync_ranks(unsafe { &mut *w_ptr.as_ptr() }, 0, u32::from(mask));
+        // `:196`-`:201`, in order. `window_count` and `retained_bytes` are plain: every site is owner-only, per
+        // shape decision 2. The two `account`ed counters are read-modified, so the load and the release store
+        // are not one step; that is accepted because there is exactly one writer (the owner thread), so only
+        // foreign readers need the ordering, and plan §3 records the same decision for the other twelve sites.
+        self.window_count += 1;
+        // `:197`-`:198`: the second `if constexpr`. Dead on this profile for the same measured reason as `:151`,
+        // and kept so the structure is auditable against the C++ instead of being silently absent.
+        if const { HOT_ENABLED && RETAIN_BUDGET != 0 } {
+            // SAFETY: live window.
+            let win = unsafe { w_ptr.as_ref() };
+            if win.retained {
+                self.retained_bytes += win.region.bytes;
+            }
+        }
+        let free = self.free_pages.load(Ordering::Relaxed);
+        Self::account(&self.free_pages, free + units);
+        // `:200`: the ladder steps up at most once per fully provisioned window and stops at 3.
+        if self.next_layout < 3 {
+            self.next_layout += 1;
+        }
+        // `:201` reads `w.bytes` after `:200`, and nothing between them changes it.
+        // SAFETY: live window.
+        let backed = unsafe { w_ptr.as_ref() }.region.bytes;
+        let mapped = self.mapped_bytes.load(Ordering::Relaxed);
+        Self::account(&self.mapped_bytes, mapped + backed);
+        // `:202`-`:203`: the seam closes, and ownership of the window now rests entirely with `windows`.
+        self.standby = None;
+        true
+    }
+
+    /// Pre-touch the free-list supply so later grants come from an already-populated window, `advance_window`
+    /// (`:351`-`:366`).
+    ///
+    /// Upstream's only caller is `reserve_run` (`:337`), which is U3, so this is deliberately not wired into the
+    /// window path yet: calling it from `prepare_window` would be an invention. It lands here because U2 owns the
+    /// function per the plan's U2 row, and because its two early-outs read `standby`, which U2 also owns.
+    ///
+    /// `w` is a const reference upstream (`:351`) and only `pages_in_use` and `region.bytes` are read from it, so
+    /// it stays `&Window` here and the read-only status becomes part of the signature. The arena itself has to be
+    /// `&mut`, because `:365` calls `prepare_window`; a `&self` receiver with a raw-pointer cast to `&mut` would be
+    /// UB the moment any caller held the arena immutably, so the signature names the mutability instead of hiding
+    /// it. That is sound because windows are never stored inside `ArenaState` - `metadata` maps them separately -
+    /// so a `&Window` argument cannot alias the `&mut self` receiver.
+    ///
+    /// Three exits, all of which must be preserved, because each is a *decision not to provision* and a version
+    /// that fell through all three would map windows until the reservation was exhausted:
+    ///
+    /// 1. `:358` - `!standby && supply > next / units`. Stops as soon as the projected yield covers the demand,
+    ///    partway through the rank walk rather than after it.
+    /// 2. `:360` - `!standby && supply > 2 && pages_in_use * 4 < bytes / FIB_UNIT`. Keeps provisioning going while
+    ///    the window is still mostly untouched, and stops when the window is already well committed.
+    /// 3. `:365` - the `prepare_window(batch)` tail, which is the whole point of the function.
+    ///
+    /// Both `:353` and `:361` read through `standby`, which is an `Option<NonNull<Window>>` here and therefore an
+    /// `unsafe` dereference the borrow checker cannot check; the justification is at each read. `prepare_window` at
+    /// `:365` can validly replace the `standby` this function just read, so both values are copied to locals before
+    /// the call rather than held across it.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "only caller is reserve_run (:337), which is U3")
+    )]
+    fn advance_window(&mut self, w: &Window, rank: u8, units: usize) {
+        debug_assert!(units != 0, "advance_window: units comes from sizes[rank], which is never 0");
+        // `:353`: `__fib_layouts[standby ? standby->layout : next_layout].pages`. The standby's *own* layout, not
+        // the arena's cursor, because a half-provisioned window is mid-ladder.
+        let standby_layout = match self.standby {
+            Some(sb) => {
+                // SAFETY: `standby` only ever holds a window `prepare_window` mapped at `:145`-`:155` and has not
+                // freed, and the U2 caller (`reserve_run`) is the owner thread, so the mapping is live.
+                unsafe { sb.as_ref() }.layout
+            }
+            None => self.next_layout,
+        };
+        let next = usize::from(LAYOUTS[standby_layout].pages);
+        debug_assert!(
+            usize::from(standby_layout) < LAYOUTS.len(),
+            "advance_window: layout {standby_layout} is outside the {}-entry ladder",
+            LAYOUTS.len()
+        );
+        // `:354`-`:359`: the supply walk. `~0u << rank` becomes `u32::MAX << rank`, matching `rank_mask`'s width.
+        // Upstream indexes `inventory` and `entries` by whatever `rank` and `countr_zero` produce; the two guards
+        // below turn that into a skipped iteration with a loud debug failure instead of a release out-of-bounds
+        // panic, for inputs `reserve_run` cannot produce (`rank <= MAX_RANK` = 12 < RANK_COUNT = 13, and
+        // `rank_mask` bits only ever set below RANK_COUNT because `sync_ranks` bounds them).
+        let mut supply = 0usize;
+        let rank_idx = usize::from(rank);
+        if rank_idx < RANK_COUNT {
+            let mut bits = self.rank_mask & (u32::MAX << rank);
+            while bits != 0 {
+                let source = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if source >= RANK_COUNT {
+                    debug_assert!(
+                        false,
+                        "advance_window: rank bit {source} is outside the {RANK_COUNT}-entry tables"
+                    );
+                    continue;
+                }
+                supply +=
+                    self.inventory[source] * usize::from(crate::topology::YIELDS[source][rank_idx]);
+                // `:358`. Note this is *inside* the loop: the walk stops at the first rank that covers demand.
+                if self.standby.is_none() && supply > next / units {
+                    return;
+                }
+            }
+        } else {
+            debug_assert!(
+                false,
+                "advance_window: rank {rank} is outside the {RANK_COUNT}-entry tables"
+            );
+        }
+        // `:360`: `w.bytes / __fib_unit` is the window's whole usable span in pages.
+        if self.standby.is_none()
+            && supply > 2
+            && usize::from(w.pages_in_use) * 4 < w.region.bytes / FIB_UNIT
+        {
+            return;
+        }
+        // `:361`. `standby->touched` is read again, and again is the live window the same argument covers. The
+        // value is copied out because `prepare_window` below can replace `standby` entirely.
+        let already_touched = match self.standby {
+            Some(sb) => {
+                // SAFETY: as above, and no `&mut` to the arena exists yet at this point.
+                unsafe { sb.as_ref() }.touched
+            }
+            None => 0,
+        };
+        let remaining = next - already_touched;
+        // `:362`-`:364`: "spread the first writes over the grants left at this rank". `micron::min`/`max` map to
+        // the inherent methods; the `64` and `2` literals are upstream's own caps on batch size.
+        let batch = usize::min(64, usize::max(2, (remaining + supply) / (supply + 1)));
+        // `:365`. `minimum_rank` is 0 because upstream passes only the page count here; the ladder walk inside
+        // `prepare_window` then starts from the arena's cursor, which is the state `:353` just read.
+        self.prepare_window(batch, 0);
+    }
+
+    /// Tear a window down and put its object on the idle list, `discard_window` (`:377`-`:398`).
+    ///
+    /// `recycle` is upstream's defaulted second parameter (`:377`); Rust has no default arguments so callers name
+    /// it. The three upstream call sites pass `false` for the destructor drain (`:870`), `true` for the
+    /// idle-window reclaim (`:430`), and a propagated value from `free` (`:1331`).
+    ///
+    /// The statement order is the interesting part and is preserved exactly:
+    ///
+    /// 1. un-publish (`:379`) before anything else, because [`crate::region::unback`] requires it.
+    /// 2. [`Self::untrack_window`] (`:380`), gated on `!frozen`. This is what removes the window from every
+    ///    `ranks[i]`, so it *must* precede the unmap: a rank head pointing at released address space is a live
+    ///    use-after-free for the next `sync_ranks`, which writes through the head it finds there.
+    /// 3. unlink from the `windows` list by identity (`:381`-`:385`).
+    /// 4. hand the mapping to `spare` or release it (`:388`-`:391`), the only place `recycle` is read.
+    /// 5. counters (`:392`-`:395`), then the idle push (`:396`-`:397`).
+    ///
+    /// Step 4 aliases the window's region into `spare` while the object still goes on `idle_window`, which looks
+    /// like a double owner. It is upstream's own behaviour and it is safe here for a specific reason: nothing
+    /// unbacks an idle window, and the next `prepare_window` that adopts `spare` clears it (`:157`-`:159`: assign
+    /// `spare` in, `spare = {}`, set `touched`), mirrored below, before any window can point at those pages twice.
+    ///
+    /// # Safety
+    ///
+    /// `w` must be a live window currently linked in [`Self::windows`] - i.e. one `prepare_window` returned
+    /// `true` for and nothing has discarded. Anything else breaks [`Self::untrack_window`]'s precondition or
+    /// corrupts the `windows` list through the identity unlink.
+    ///
+    /// [`Self::untrack_window`]: Self::untrack_window
+    ///
+    /// `unsafe` rather than a safe function with a doc comment, because the unlink step dereferences `w.prev` and
+    /// `w.next` as they stand: if either link is stale the function writes through a dangling pointer, which would
+    /// be UB reachable from plain safe code. Upstream cannot express that distinction and simply trusts `windows`
+    /// (`:381`-`:385`). The safety note above lists what a caller must guarantee.
+    pub unsafe fn discard_window(&mut self, w: &mut Window, recycle: bool) {
+        // The list-membership half of the precondition, debug-only because the walk is O(n). The liveness half is
+        // what `untrack_window`'s `tracked` assertion covers.
+        let target = NonNull::from(&*w);
+        debug_assert!(
+            {
+                let mut found = false;
+                let mut cur = self.windows;
+                while let Some(p) = cur {
+                    if p == target {
+                        found = true;
+                        break;
+                    }
+                    // SAFETY: the caller guarantees a live, consistently linked `windows` list.
+                    cur = unsafe { p.as_ref() }.next;
+                }
+                found
+            },
+            "discard_window: the window is not in this arena's `windows` list"
+        );
+        // `:379`. The return value is upstream's too and is likewise ignored: un-publishing a range that is
+        // still in the reservation always succeeds, and the failure arms are about *activating*.
+        // SAFETY: `w` is a live published window per the precondition, and this is the owner thread.
+        let _ = unsafe { crate::region::publish(&w.region, false) };
+        // `:380`: a frozen window is outside the accounting and outside the rank lists already.
+        if !w.region.frozen.load(Ordering::Relaxed) {
+            self.untrack_window(w);
+        }
+        // `:381`-`:385`: plain doubly-linked unlink.
+        match w.prev {
+            // SAFETY: `prev` is a live window in this arena's list, by the same precondition.
+            Some(mut p) => unsafe { p.as_mut().next = w.next },
+            // `:384`: `w` was the head.
+            None => self.windows = w.next,
+        }
+        if let Some(mut n) = w.next {
+            // SAFETY: as above, for the successor.
+            unsafe { n.as_mut().prev = w.prev };
+        }
+        // `:388`-`:389`: "only trim may keep the backing", and only if the slot is free. `spare.base &&` is an
+        // explicit null test because `base` is a raw pointer here.
+        let bytes = w.region.bytes;
+        if HOT_ENABLED
+            && recycle
+            && w.trim
+            && !w.region.frozen.load(Ordering::Relaxed)
+            && self.spare.base.is_null()
+            && bytes == FIB_UNITS * FIB_UNIT
+        {
+            // `spare = w` is a region slice-assignment upstream; field-by-field here for the same reason
+            // `prepare_window` gave for the reverse direction (`frozen` is an `AtomicBool`, so `Region` is not
+            // `Copy`). `owner` is `Option<Owner>`, which *is* `Copy`, hence the direct assignments.
+            self.spare.base = w.region.base;
+            self.spare.bytes = w.region.bytes;
+            self.spare.reservation = w.region.reservation;
+            self.spare.direct = w.region.direct;
+            self.spare.outside = w.region.outside;
+            self.spare.owner = w.region.owner;
+            self.spare.frozen.store(w.region.frozen.load(Ordering::Relaxed), Ordering::Relaxed);
+        } else {
+            // `:391`. SAFETY: unpublished at step 1, untracked at step 2, and unlinked at step 3, so nothing
+            // can reach this range through a lookup, a rank list or the window list.
+            unsafe { crate::region::unback(&w.region) };
+        }
+        // `:392`.
+        self.window_count -= 1;
+        // `:393`-`:394`: the dead arm on this profile, kept for auditability, as at `:151`.
+        // Collapsed into one condition (`clippy::collapsible_if`); upstream writes it as two nested `if`s, the
+        // outer an `if constexpr`.
+        if const { HOT_ENABLED && RETAIN_BUDGET != 0 } && w.retained {
+            self.retained_bytes -= bytes;
+        }
+        // `:395`: the exact inverse of `prepare_window`'s `:201` credit, same `w.bytes`, read after the unback
+        // because `unback` does not modify the region (measured: `region.rs:521`-`:529` only reads it).
+        let mapped = self.mapped_bytes.load(Ordering::Relaxed);
+        Self::account(&self.mapped_bytes, mapped - bytes);
+        // `:396`-`:397`: the object goes back to the idle list with its links cleared by `untrack_window`
+        // above; `next` is the only field that has to be re-pointed.
+        w.next = self.idle_window;
+        self.idle_window = Some(NonNull::from(w));
+    }
+
+    /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
+    ///
+    /// Upstream's guard is `if ( spare.base )` (`:100`) - a raw-pointer null test, not a length test - and the
+    /// body unbacks then resets the whole region, so a spare window's pages go back to the reservation exactly
+    /// once. The reset to `{}` is what makes the `spare.base.is_null()` test in [`Self::discard_window`] and the
+    /// adoption arm in [`Self::prepare_window`] agree about whether a spare exists; leaving `bytes` set with a
+    /// null base, or the reverse, would desynchronise those two callers.
+    ///
+    /// Two upstream callers: the destructor via `__release_spare` (`:871`, `:894`) and the gate-release path
+    /// (`:931`). This is the whole body; the `if constexpr (hot_enabled)` wrapper at `:892` belongs to
+    /// `__release_spare`, not here.
+    pub fn drop_spare(&mut self) {
+        if !self.spare.base.is_null() {
+            // SAFETY: `discard_window` un-publishes the region before handing it to `spare` (`:379` runs ahead of
+            // the `:388` test), and no window can have adopted it while it sat in `spare`, so it is unpublished
+            // and unreferenced here - which is [`crate::region::unback`]'s precondition.
+            unsafe { crate::region::unback(&self.spare) };
+            self.spare = Region::new();
+        }
+    }
+
+    /// The arena address `region::back` stores as `Region::owner`, which is `this` at `:160`.
+    ///
+    /// `region::Owner` is still `NonNull<c_void>` (`region.rs:60`), a placeholder the comment there says
+    /// "phase 4 repoints at the real type". Nothing in this tree dereferences it: the only reads are identity
+    /// comparisons against the arena (`arena.hpp:719`, `:1134`, `:1159`, `:1264`, `:1310`, `:1340`), which is
+    /// exactly what an untyped address supports and what a `&mut ArenaState` inside `Region` would not, since
+    /// `Region` is embedded in `Window` and `Window` is reached *from* the arena. Repointing the alias is a
+    /// lane-crossing API change, so it is raised rather than done here.
+    ///
+    /// `offset_of!(Arena, state) == 0`, measured, so the state address and the enclosing arena's address
+    /// coincide and either form round-trips through an identity comparison.
+    #[must_use]
+    fn owner_token(&mut self) -> Option<crate::region::Owner> {
+        NonNull::new(core::ptr::from_mut(self).cast())
     }
 }
 
@@ -1243,8 +1916,10 @@ const _: () = {
     // `:83` and friends, re-derived at this profile rather than trusted from config.rs. The *literal* 9 is the
     // check; the earlier form here compared WINDOW_LIMIT against its own defining expression (`config.rs:367`
     // `INITIAL_WINDOWS + 8 + if HOT_ENABLED {...}`), which is true by construction on every profile and so
-    // could never fail. `TRIM_THRESHOLD` is a separate definition of that same expression (`arena.rs:173`), so
-    // this line is retained as a divergence detector between the two, not as a value check.
+    // could never fail. `TRIM_THRESHOLD` is a separate definition of that same expression, so this line is
+    // retained as a divergence detector between the two definitions, not as a value check. Cited by name rather
+    // than by line: inserting code above it moves the line number, and a number that describes a line this lane
+    // is actively editing is exactly what the drift gate exists to catch.
     assert!(WINDOW_LIMIT == 9, "1 + 8 + 0 at BYTES_PER_WORKER=0 and RETAIN_BUDGET=0");
     assert!(TRIM_THRESHOLD == 9);
     assert!(TRIM_THRESHOLD == WINDOW_LIMIT, "two independent definitions of one expression");
