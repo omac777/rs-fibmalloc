@@ -29,11 +29,34 @@
 set -uo pipefail
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-up=${UPSTREAM:-"$root/../../fibmalloc-upstream-sam"}
+# The vendored tree is a sibling of the *projects* dir, and a repo checkout can be nested any number of levels
+# below it: $root/../.. is right for rs-fibmalloc-sam itself but gives a path that does not exist from a linked
+# worktree one level shallower (arena-impl-sam, gate-strength-sam). That used to exit 2, which the caller
+# treated as a skip, so every lane's "green" citations stage had checked zero citations. Rather than assume a
+# depth, search each ancestor for fibmalloc-upstream-sam and take the first hit; if none exists the caller
+# still gets exit 2 and says so in its message.
+find_upstream() { # prints the absolute path of the first fibmalloc-upstream-sam at or beside any ancestor
+  local d=$1 c
+  while [ -n "$d" ] && [ "$d" != "/" ]; do
+    for c in "$d/fibmalloc-upstream-sam" "$d/../fibmalloc-upstream-sam"; do
+      if [ -d "$c" ]; then
+        # normalise without cd: this function runs in a command substitution, but a subshell cd that
+        # silently failed would print the wrong string, so resolve via the filesystem instead.
+        printf '%s\n' "$(readlink -f -- "$c")"
+        return 0
+      fi
+    done
+    d=${d%/*}
+    [ "$d" = "$1" ] && return 1
+  done
+  return 1
+}
+up=${UPSTREAM:-$(find_upstream "$root" || true)}
 src=$root/fibmalloc-core/src
 tests=$root/fibmalloc-core/tests
 
-[ -d "$up" ] || { echo "check-citations: upstream tree not found at $up (set UPSTREAM=...)" >&2; exit 2; }
+[ -n "$up" ] && [ -d "$up" ] || { echo "check-citations: upstream tree not found from $root (set UPSTREAM=...)" >&2; exit 2; }
+printf 'check-citations: upstream %s\n' "$up" >&2
 
 # A bare `file.ext:NNN` may be an upstream header, an upstream test or bench, a vendored micron
 # relative path, a repo-root config file, or one of our own modules. Try each in turn so the tool
