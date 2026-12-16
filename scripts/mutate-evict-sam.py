@@ -11,6 +11,10 @@ visible instead of inferred after the fact.
 import subprocess
 import sys
 
+# The gate suite builds the workspace twice and `Magazine` is a feature-dependent alias (`StackMagazine`
+# by default, `BatchMagazine` under `run_batch`), so a mutant can be killed in one profile and survive the
+# other. Pass `--all-features` as an argument to sweep the second shape.
+EXTRA = sys.argv[1:]
 PATH = "fibmalloc-core/src/arena.rs"
 LO, HI = 2365, 2615  # ArenaState::evict, measured
 
@@ -67,7 +71,7 @@ def main():
             invalid += 1
             continue
         r = subprocess.run(
-            ["cargo", "test", "-p", "fibmalloc-core", "--lib", "--", "evict_"],
+            ["cargo", "test", "-p", "fibmalloc-core", "--lib", *EXTRA, "--", "evict_"],
             capture_output=True, text=True,
         )
         out = r.stdout + r.stderr
