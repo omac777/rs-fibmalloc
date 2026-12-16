@@ -4378,3 +4378,398 @@ fn reserve_run_after_release_and_reserve_returns_the_page_to_the_tree() {
     }
     unsafe { drain_windows(&mut st) };
 }
+
+// ---------------------------------------------------------------- take_parked battery
+//
+// The grant path out of the parked list (`arena.hpp:536-549`) and the three functions it pulls
+// into U3b to be self-contained: `spill_hot` (`:462`), `store_slot` (`:494`), `vacate_slot`
+// (`:470`). Values were measured with throwaway probes against this profile before any assertion
+// was written; where a fact is profile-dependent (magazine shape, debug_assert) the test says so.
+
+/// Park a freshly granted run of `rank`, ready for `take_parked`. Returns the run handle and its
+/// window/page. The grant goes through `reserve_run` so `r.window`, `r.node`, `r.rank` are all
+/// real, and the window's `trim` is forced on so `r.set(0, true)` is observable via `live_objects`.
+/// `capacity` is stamped so the returned chunk length is a recognisable non-default value.
+unsafe fn park_a_grant(
+    st: &mut ArenaState,
+    rank: u8,
+    capacity: u32,
+) -> (NonNull<Run>, *mut Window, usize) {
+    let r = st.reserve_run(rank).expect("a grant to park");
+    // SAFETY: `r` came straight from `reserve_run`, so its `window`/`node` are the values grant_of reads.
+    unsafe {
+        let (w, at, _units) = grant_of(r);
+        (*r.as_ptr()).trim = true;
+        (*r.as_ptr()).capacity = capacity;
+        (*w).trim = true;
+        assert!(st.park(&mut (*w).runs[at]), "the granted run parks at rank {rank}");
+        (r, w, at)
+    }
+}
+
+#[test]
+fn take_parked_pops_the_head_and_unflags_it() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let cap = 0x1234;
+        let (r, w, at) = park_a_grant(&mut st, 4, cap);
+        assert_eq!(st.parked[4].map(|p| p.as_ptr()), Some(r.as_ptr()), "setup: r is the head");
+        assert_eq!(st.parked_count[4], 1);
+        assert!((*r.as_ptr()).parked, "setup: parked flag set");
+
+        let live_before = (*w).live_objects.load(Ordering::Relaxed);
+        let chunk = st.take_parked(&mut (*w).runs[at], 4);
+
+        // `:538` head re-pointed to r.next (None for a single-run list).
+        assert!(st.parked[4].is_none(), "the single-element list is emptied");
+        // `:539` count debited.
+        assert_eq!(st.parked_count[4], 0, ":539 --parked_count[rank]");
+        // `:540`-`:541` detached and unflagged.
+        assert!((*r.as_ptr()).next.is_none(), ":540 r.next = nullptr");
+        assert!(!(*r.as_ptr()).parked, ":541 r.parked = false");
+        // `:542` r.set(0, true): the liveness byte and the window's live_objects both move.
+        assert!((*r.as_ptr()).has(0), "slot 0 marked live by r.set(0, true)");
+        assert_eq!(
+            (*w).live_objects.load(Ordering::Relaxed),
+            live_before + 1,
+            "trim is on, so set(0,true) bumps live_objects"
+        );
+        // `:543`.
+        assert_eq!((*r.as_ptr()).used, 1, ":543 used = 1 (one whole grant)");
+        // `:548` the returned chunk names the run's address and its (stamped) capacity.
+        assert_eq!(chunk.ptr, (*r.as_ptr()).address, ":548 chunk.ptr = r.address");
+        assert_eq!(chunk.len, cap as usize, ":548 chunk.len = r.capacity");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn take_parked_adopts_the_run_as_hot_not_available() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let (r, w, at) = park_a_grant(&mut st, 4, 0x99);
+        // Nothing hot yet.
+        assert!(!st.hot.available && st.hot.run.is_none(), "fresh arena has an empty hot slot");
+        let _ = st.take_parked(&mut (*w).runs[at], 4);
+        // `:546` hot = { r.address, &r, 0, false }: ptr and run point at the taken run, slot 0,
+        // but `available` stays false - take_parked hands out the whole run without arming the
+        // one-slot fast path, matching take_slot's `{ ..., false }` at `:522`.
+        assert_eq!(st.hot.ptr, (*r.as_ptr()).address, "hot.ptr = r.address");
+        assert_eq!(st.hot.run, Some(r), "hot.run = &r");
+        assert_eq!(st.hot.slot, 0, "hot.slot = 0");
+        assert!(!st.hot.available, "hot.available = false (not armed)");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn take_parked_flushes_a_prior_hot_owner_before_adopting() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        // A is the parked run we will grant.
+        let (ra, wa, ata) = park_a_grant(&mut st, 4, 0x10);
+        // B is a second granted run that owns the hot slot with a real, available hand.
+        let rb = st.reserve_run(4).expect("second grant for B");
+        let (_wb, _atb, _u) = grant_of(rb);
+        (*rb.as_ptr()).magazine = 0;
+        (*rb.as_ptr()).cls = 1;
+        (*rb.as_ptr()).used = 3;
+        (*rb.as_ptr()).listed = true; // keep it on its list, so vacate's list_run is a no-op
+        (*rb.as_ptr()).trim = false; // r.set returns false; used stays 2 (not a vacant candidate)
+        st.hot = HotSlot { ptr: (*rb.as_ptr()).address, run: Some(rb), slot: 2, available: true };
+        assert!(st.recent[0].empty(), "setup: magazine 0 starts empty on both profiles");
+
+        let _ = st.take_parked(&mut (*wa).runs[ata], 4);
+
+        // The prior hot owner B was flushed: `spill_hot` -> `store_slot` cached its slot 2 in
+        // magazine 0 (the pile was empty, so `put` succeeded on both profiles) and B was not
+        // vacated, so its `used` went 3 -> 2 only if it fell through. It did not: used is unchanged.
+        assert!(!st.recent[0].empty(), "B's slot 2 landed in magazine 0");
+        assert_eq!((*rb.as_ptr()).used, 3, "B was cached, not vacated: used untouched");
+        assert!(!(*rb.as_ptr()).parked, "B was never parked");
+        assert_eq!(
+            st.parked[4].map(|p| p.as_ptr()),
+            None,
+            "the parked list is empty (A was granted)"
+        );
+        // hot now names A (the taken run), not the flushed B, and is not armed.
+        assert_eq!(st.hot.run, Some(ra), "hot adopted A");
+        assert_ne!(st.hot.run, Some(rb), "hot no longer points at the flushed B");
+        assert!(!st.hot.available, "the new hot slot is not armed");
+        assert_eq!(st.hot.slot, 0, "hot.slot = 0 (whole grant)");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn take_parked_indexes_by_argument_not_by_run_rank() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        // Park a real run at its own rank (4), then take it naming a *different* bucket.
+        let (r, w, at) = park_a_grant(&mut st, 4, 0x7);
+        assert_eq!(st.parked_count[4], 1, "park filed it under r.rank = 4");
+        // Hand it back while naming rank 6. The bucket 6 count stays 0 and its head is untouched;
+        // only the array slot 6 was read/written by the pop (head -> r.next). Bucket 4 is NOT
+        // decremented, because upstream uses the argument at `:538-539`, not r.rank.
+        let _ = st.take_parked(&mut (*w).runs[at], 6);
+        assert_eq!(st.parked_count[4], 1, "bucket 4 count untouched: indexing is by argument");
+        assert_eq!(
+            st.parked[4].map(|p| p.as_ptr()),
+            Some(r.as_ptr()),
+            "bucket 4 head untouched: the pop wrote bucket 6"
+        );
+        assert_eq!(st.parked_count[6], 0, "bucket 6 stays 0 (saturating under 0)");
+        assert!(st.parked[6].is_none(), "bucket 6 head = r.next = None");
+        // The run itself was still unflagged by the take (that part ignores the bucket).
+        assert!(!(*r.as_ptr()).parked, "the parked flag is cleared regardless of bucket");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn take_parked_releases_the_successor_chain_on_pop() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        // Two rank-4 grants in the same shape park onto bucket 4; the second park becomes the
+        // head with the first as its successor. take_parked on the head must re-point to that
+        // successor, not empty the bucket.
+        let (r1, _w1, _at1) = park_a_grant(&mut st, 4, 0x1);
+        let (r2, w2, at2) = park_a_grant(&mut st, 4, 0x2);
+        // `park` pushes at the head, so r2 is now head -> r1.
+        assert_eq!(st.parked[4].map(|p| p.as_ptr()), Some(r2.as_ptr()), "r2 is the head");
+        assert_eq!(st.parked_count[4], 2);
+        // take_parked on r1 would be the non-head case; here take the head r2 and confirm r1
+        // survives as the new head.
+        let _ = st.take_parked(&mut (*w2).runs[at2], 4);
+        assert_eq!(
+            st.parked[4].map(|p| p.as_ptr()),
+            Some(r1.as_ptr()),
+            "the head popped to its successor r1"
+        );
+        assert_eq!(st.parked_count[4], 1, "one left in the bucket");
+        assert!((*r1.as_ptr()).parked, "the survivor r1 is still parked");
+        drain_windows(&mut st);
+    }
+}
+
+#[cfg_attr(debug_assertions, should_panic(expected = "outside the 13-entry parked arrays"))]
+#[test]
+fn take_parked_rejects_an_out_of_range_rank() {
+    // The same double-profile guard `park` uses at the top of this file (`arena_test.rs:1754`).
+    // In debug the bound is a `debug_assert!`; upstream indexes a fixed array (`:538`) with no
+    // check at all, so a real caller cannot reach rank >= RANK_COUNT and the refusal path only
+    // ever runs under a hand-built misuse.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let (_r, w, at) = park_a_grant(&mut st, 4, 0x1);
+        let _ = st.take_parked(&mut (*w).runs[at], RANK_COUNT);
+        // In a release build (no should_panic) this returns and the bucket-4 state is untouched.
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn store_slot_caches_in_an_empty_magazine_without_vacating() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(4).expect("grant");
+        let (_w, _at, _u) = grant_of(r);
+        (*r.as_ptr()).magazine = 0;
+        (*r.as_ptr()).cls = 1;
+        (*r.as_ptr()).used = 2;
+        (*r.as_ptr()).listed = true;
+        assert!(st.recent[0].empty(), "setup: empty pile");
+        let bits_before = (*r.as_ptr()).vacant_bits;
+        st.store_slot((*r.as_ptr()).address, &mut *r.as_ptr(), 3);
+        // The slot landed in the magazine, so the run bitmap and used count are untouched (no
+        // fall-through to vacate_slot). This holds on both profiles for a first put.
+        assert!(!st.recent[0].empty(), "put succeeded, so the magazine is no longer empty");
+        assert_eq!((*r.as_ptr()).vacant_bits, bits_before, "no vacate: bitmap unchanged");
+        assert_eq!((*r.as_ptr()).used, 2, "no vacate: used unchanged");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn store_slot_vacates_when_the_magazine_refuses() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(4).expect("grant");
+        let (_w, _at, _u) = grant_of(r);
+        (*r.as_ptr()).magazine = 0;
+        (*r.as_ptr()).cls = 0;
+        (*r.as_ptr()).used = 1;
+        (*r.as_ptr()).retired = 0;
+        (*r.as_ptr()).listed = true; // list_run must not run; the vacate branch is the point
+        st.vacant[0] = None;
+        // Make magazine 0 refuse the *next* put, on either profile: the stack form only refuses
+        // when full, the batch form when the cached bits name a different word (refusal is its
+        // design, `runs.rs:736`). Both shapes then take the same fall-through.
+        if RUN_BATCH {
+            assert!(
+                st.recent[0].put(core::ptr::null_mut(), &*r.as_ptr(), 70),
+                "batch: a word-1 bit is cached"
+            );
+        } else {
+            for i in 0..crate::config::MAGAZINE_DEPTH {
+                assert!(
+                    st.recent[0].put(core::ptr::null_mut(), &*r.as_ptr(), i),
+                    "stack: fill {i}"
+                );
+            }
+        }
+        // put(slot 3) must now be refused: word 0 differs from the batch seed's word 1, and the
+        // stack pile is full. store_slot therefore falls through to vacate_slot.
+        st.store_slot((*r.as_ptr()).address, &mut *r.as_ptr(), 3);
+        assert_eq!((*r.as_ptr()).used, 0, "vacate ran: used 1 -> 0");
+        assert!((*r.as_ptr()).vacant_bits[0] & (1 << 3) != 0, "slot 3 set in the bitmap");
+        assert_eq!(st.vacant[0], Some(r), "emptied run became class 0's vacant representative");
+        drain_windows(&mut st);
+    }
+}
+
+#[cfg_attr(debug_assertions, should_panic(expected = "is outside the 25-entry recent array"))]
+#[test]
+fn store_slot_refuses_an_out_of_range_magazine() {
+    // Same double-profile shape as `park_refuses_an_out_of_range_rank` (`arena_test.rs:1755`).
+    // `r.magazine` is a raw u8 against CLASS_MAGAZINES (25) slots, and the array index cannot
+    // fold; in release the guard means the slot is vacated instead of cached (a run with no
+    // magazine should not be cached), asserted below for that profile.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(4).expect("grant");
+        let (_w, _at, _u) = grant_of(r);
+        (*r.as_ptr()).magazine = u8::MAX;
+        (*r.as_ptr()).cls = 0;
+        (*r.as_ptr()).used = 1;
+        (*r.as_ptr()).retired = 0;
+        (*r.as_ptr()).listed = true;
+        st.vacant[0] = None;
+        st.store_slot((*r.as_ptr()).address, &mut *r.as_ptr(), 5);
+        assert_eq!((*r.as_ptr()).used, 0, "release profile: fell through to vacate");
+        assert_eq!(st.vacant[0], Some(r), "release profile: class 0 representative set");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn vacate_slot_makes_a_run_the_vacant_representative_when_it_empties() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(4).expect("grant");
+        let (_w, _at, _u) = grant_of(r);
+        (*r.as_ptr()).cls = 1;
+        (*r.as_ptr()).used = 1;
+        (*r.as_ptr()).retired = 0;
+        (*r.as_ptr()).listed = true;
+        st.vacant[1] = None;
+        let bits_before = (*r.as_ptr()).vacant_bits;
+        st.vacate_slot(&mut *r.as_ptr(), 2);
+        assert_eq!((*r.as_ptr()).used, 0, "used 1 -> 0");
+        assert!((*r.as_ptr()).vacant_bits[0] & (1 << 2) != 0, "slot 2 marked vacant");
+        assert_eq!((*r.as_ptr()).vacant_bits[0] ^ bits_before[0], 1 << 2, "only bit 2 changed");
+        assert_eq!(st.vacant[1], Some(r), "class 1 had no representative, so this run took it");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn vacate_slot_releases_the_run_when_another_already_represents_the_class() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(4).expect("grant");
+        let (w, at, units) = grant_of(r);
+        (*r.as_ptr()).cls = 1;
+        (*r.as_ptr()).used = 1;
+        (*r.as_ptr()).retired = 0;
+        (*r.as_ptr()).listed = false; // release_run unlinks it; list_run must not be reached after
+        // A different run already owns class 1's vacant slot. Hold ONE sentinel (run_sentinel is
+        // `NonNull::dangling`, so two calls give different addresses); it only needs to compare
+        // non-equal to r, never to be dereferenced, because release_run_for releases `r`, not it.
+        let other = run_sentinel();
+        st.vacant[1] = Some(other);
+        let free_before = st.free_pages.load(Ordering::Relaxed);
+        st.vacate_slot(&mut (*w).runs[at], 3);
+        // The emptied run was redundant, so it went back to the tree: node zeroed by release_run.
+        assert_eq!((*r.as_ptr()).node, 0, "release_run zeroed the node");
+        assert_eq!((*r.as_ptr()).used, 0, "used debited before the release");
+        assert_eq!(
+            st.free_pages.load(Ordering::Relaxed) - free_before,
+            units,
+            "release_run credited the run's `units` pages back to free_pages"
+        );
+        assert_eq!(
+            st.vacant[1],
+            Some(other),
+            "the other run keeps the class slot: not overwritten"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn vacate_slot_skips_the_release_for_a_retired_run() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(4).expect("grant");
+        let (_w, _at, _u) = grant_of(r);
+        (*r.as_ptr()).cls = 1;
+        (*r.as_ptr()).used = 1;
+        (*r.as_ptr()).retired = 1; // has slots awaiting reclaim -> not a candidate for vacant
+        (*r.as_ptr()).listed = true;
+        st.vacant[1] = None;
+        st.vacate_slot(&mut *r.as_ptr(), 4);
+        assert_eq!((*r.as_ptr()).used, 0, "used still debited");
+        assert!(st.vacant[1].is_none(), "retired, so it is not filed as the vacant representative");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn spill_hot_empties_the_slot_and_clears_hot() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(4).expect("grant");
+        let (_w, _at, _u) = grant_of(r);
+        (*r.as_ptr()).magazine = 0;
+        (*r.as_ptr()).cls = 1;
+        (*r.as_ptr()).used = 1;
+        (*r.as_ptr()).listed = true; // so vacate's list_run branch is a no-op if it falls through
+        (*r.as_ptr()).trim = false;
+        st.hot = HotSlot { ptr: (*r.as_ptr()).address, run: Some(r), slot: 6, available: true };
+        st.spill_hot();
+        // The whole hot slot is reset (`hot = {}`), not just the run: ptr, run, slot and available
+        // are all back to default. This is what the copy-then-reset order in the body guarantees.
+        assert!(st.hot.ptr.is_null(), "hot.ptr cleared");
+        assert!(st.hot.run.is_none(), "hot.run cleared");
+        assert_eq!(st.hot.slot, 0, "hot.slot cleared");
+        assert!(!st.hot.available, "hot.available cleared");
+        // The flushed slot was cached (empty pile), so the run was not vacated: used untouched.
+        assert!(!st.recent[0].empty(), "the hot slot went into magazine 0");
+        assert_eq!((*r.as_ptr()).used, 1, "cached, not vacated: used unchanged");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn spill_hot_on_an_empty_slot_is_a_no_op() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Upstream never calls spill_hot with an empty slot (the caller gates on `hot.available`), but
+    // the port must not dereference a null run when it happens: this pins the guard.
+    st.spill_hot();
+    assert!(st.hot.run.is_none() && st.hot.ptr.is_null(), "nothing was held, nothing changed");
+}
