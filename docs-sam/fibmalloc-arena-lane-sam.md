@@ -660,3 +660,32 @@ types. It scored as `invalid`, not `survived`. The replacement, an always-refusi
 `r.window.filter(|_| false)`, is the failure that actually matters for a `let ... else` guard: a guard
 that always fires turns the function into a silent no-op, which is invisible to a test that only checks
 the refusal direction. `publish_run_window_arm_cannot_be_inverted` pins the other half.
+
+**The `--all-targets` lesson from section 10 holds, and this unit re-proved it the hard way.** The full
+gates reported six findings in the new battery: `int_plus_one`, `filter().next()`, and four
+`manual_div_ceil` inside the oracle. Fixed in `e798de0`. The four `div_ceil` ones became an allow rather
+than a rewrite, for the reason `runs_test.rs:216`-`:220` already carries: an oracle that uses the port's
+own `div_ceil` helper is the implementation compared against a renamed copy of itself.
+
+The cause was not the command's scope, which is what I first wrote here, and the correction is the point.
+Measured on a scratch worktree at `1bcec75`, with the pre-fix file in place and an isolated target dir so
+nothing was cached:
+
+```text
+cargo clippy -p fibmalloc-core --lib --all-targets -- -D warnings    ->  6 findings
+cargo clippy -p fibmalloc-core --lib               -- -D warnings    ->  0 findings
+```
+
+Both runs were fresh against an isolated target dir, so the gap is scope and not caching.
+
+So `--lib --all-targets` does reach this code, and `--all-targets` is load-bearing exactly as section 10
+says. What actually happened was ordering: the clippy run landed *after the implementation and before the
+tests*, and after writing 869 lines of test code I ran `cargo test` and the citation gates but never
+re-ran clippy. A green test suite says nothing about lints. The habit to keep is running clippy *after*
+the battery, not only after the port.
+
+Section 10's other half applies forward here. `new_small` carries
+`cfg_attr(not(test), allow(dead_code, ...))` because its only caller, `small`, is unported - the same
+stale-suppression shape section 10 describes. When `small` lands that attribute has to be deleted and
+re-checked rather than carried forward, and if `small` turns out reachable only from the test target it
+needs an unconditional allow instead, as `advance_window` did at `bd6f89c`.
