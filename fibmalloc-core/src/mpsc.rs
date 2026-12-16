@@ -99,7 +99,8 @@
 //!
 //! `micron::__spin_backoff` (`mpsc_free.hpp:29`, used at `:116`) is **not available in this workspace**:
 //! there is no micron include tree on disk, and the only reference to the symbol in the vendored source is
-//! that call site. The doubling shape and the cap in [`spin_backoff`] are therefore this port's invention,
+//! that call site. The doubling shape and the cap in the private `spin_backoff` helper are therefore this port's
+//! invention,
 //! not upstream's, and are not attributed to a line range anywhere in this file. What matters for
 //! correctness is only that *some* delay exists between failed CAS attempts; the exact schedule is a
 //! performance question, and the correctness argument does not depend on it.
