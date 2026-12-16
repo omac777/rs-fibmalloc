@@ -287,17 +287,49 @@ else
   say "    orphan-modules -> ok, every file in fibmalloc-core/src is in the module graph"
 fi
 
-say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC orphan=$ORPHAN_RC ==="
+# Content pins for cited files. The citations stage above proves a cited line NUMBER is in range; it cannot
+# prove the line still says what the prose quotes, because it only ever knows the file exists. That gap is
+# not theoretical: refreshing probes-sam/arena-wip-sam.rs from 823 to 1048 lines left every `:780-782`
+# citation in range while deleting the assertion those citations quote, and the pipeline stayed green. For a
+# pinned upstream header a bounds test is enough (the tree is checked out at a fixed commit); for a file under
+# active edit it is not, so those files get a line-count pin in scripts/pins-sam.txt and a mismatch is fatal.
+PINS=$PROJECT_DIR/scripts/pins-sam.txt
+PINS_RC=0
+if [ -f "$PINS" ]; then
+  drifted=""
+  while read -r pfile pcount _; do
+    case "$pfile" in ''|'#'*) continue;; esac
+    if [ ! -f "$PROJECT_DIR/$pfile" ]; then
+      drifted="$drifted $pfile(missing,was:$pcount)"
+      continue
+    fi
+    actual=$(wc -l < "$PROJECT_DIR/$pfile" | tr -d ' ')
+    [ "$actual" = "$pcount" ] || drifted="$drifted $pfile($pcount->$actual)"
+  done < "$PINS"
+  if [ -n "$drifted" ]; then
+    say "    pins -> VIOLATION, cited file content shifted:$drifted"
+    say "      a citation into these files names a line range. The range is probably still in bounds and"
+    say "      now quotes different text, which the citations stage cannot detect. Re-read every doc that"
+    say "      cites the file (grep docs-sam for the basename) before updating scripts/pins-sam.txt."
+    PINS_RC=1
+  else
+    say "    pins -> ok, $(grep -cvE '^\s*(#|$)' "$PINS") cited files match their pinned line counts"
+  fi
+else
+  say "    pins -> ok, no pins manifest (scripts/pins-sam.txt absent)"
+fi
+
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC orphan=$ORPHAN_RC pins=$PINS_RC ==="
 FAIL=0
-for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$ORPHAN_RC"; do
+for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$ORPHAN_RC" "$PINS_RC"; do
   [ "$rc" -eq 0 ] || FAIL=1
 done
 if [ "$FAIL" -ne 0 ]; then
   say "GATES: FAILED"
-  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC orphan=$ORPHAN_RC assertions=FAILED"
+  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC orphan=$ORPHAN_RC pins=$PINS_RC assertions=FAILED"
   exit 1
 fi
 say "GATES: all passed (fmt drift is reported but not fatal)"
 # The success line previously omitted fmt and banner, so a log reading of the passing form could not
 # tell whether those stages had run at all. Both lines now carry the identical field set.
-echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC orphan=$ORPHAN_RC"
+echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC orphan=$ORPHAN_RC pins=$PINS_RC"

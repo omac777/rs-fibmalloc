@@ -1,0 +1,27 @@
+# Pins for files that docs-sam/ cites by line number.
+#
+# Why this exists: the citation checker verifies a cited line EXISTS. That is the right test for upstream
+# headers, which never change (the vendored tree is pinned to a commit), and the wrong test for a file
+# under active edit. When probes-sam/arena-wip-sam.rs was refreshed in place from 823 to 1048 lines, every
+# `:780-782`-style citation stayed in range while the text they quoted was gone, and the pipeline stayed
+# green. This file is the cheap guard against that: if a cited file's line count changes, the gate fails and
+# says which files to look at.
+#
+# Format: <path> <line-count>
+# Lines beginning with # and blank lines are ignored.
+#
+# To change a pinned file on purpose, either update the count here in the SAME commit, or move the new
+# capture to a suffixed name and leave the cited one alone (the convention in probes-sam/README-sam.md).
+# Do not "fix" a failure here by only editing a number unless the documents citing that file were read.
+
+# arena lane quarantines. arena-wip-sam.rs is the 823-line capture that
+# docs-sam/fibmalloc-arena-config-sam.md cites at :187-191, :405-416, :776-777, :780-782; the suffixed
+# captures are later states of the same file and are not cited by line number.
+probes-sam/arena-wip-sam.rs 823
+probes-sam/arena-recovered-sam.rs 976
+probes-sam/arena-test-wip-sam.rs 380
+
+# measurement programs whose output is quoted as evidence. Their assertions are the subject of the prose,
+# so renumbering them silently invalidates the write-up.
+probes-sam/layout-claims-sam.cpp 546
+probes-sam/hot-slot-sam.rs 262
