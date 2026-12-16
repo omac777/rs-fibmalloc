@@ -276,3 +276,19 @@ Two hazards came out of actually running it this way, both worth repeating.
    broken shell instead of silently trying. The two doc defects above are fixed by me, with the correction note
    in `fibmalloc-gate-barrier-cost-sam.md` section 4.4 rewritten to describe the merged condition.
    A fabricated citation is a fabricated citation whoever writes it, including me: see point 4.
+
+6. **Some transcription errors are invisible to every value-based test, and only a structural assertion
+   catches them.** In the config lane I found `WINDOW_LIMIT` dividing by `SHEET_ALIGN` (2097152) where
+   `arena.hpp:83` divides by `__fib_units * __fib_unit` (511 * 4096 = 2093056). The two differ by one
+   guard page. Because the shipped `RETAIN_BYTES` is 0, both quotients are 0, and the profile's other
+   plausible value, the amd64 24 MiB arm, gives 12 either way: `(24<<20)/2097152 == (24<<20)/2093056`.
+   The first whole-megabyte budget where they part company is 511 MiB. So no test that checks a *result*
+   could ever have failed on the shipped profile or on any realistic one - the assertion that would have
+   caught it, `assert_eq!(WINDOW_LIMIT, 9)`, passes identically under the wrong denominator. Bug's fix is
+   the general lesson: when a formula is transcribed and its output is not observable over the domain you
+   ship, assert the **structure** (`FIB_UNITS * FIB_UNIT == SHEET_ALIGN - FIB_GUARD`, `!= SHEET_ALIGN`, and
+   a value inside the divergence region) instead of a quotient that happens to agree. `assert_ne!` on the
+   two denominators and `assert_eq!` on the divisor identity are what make the transcription checkable at
+   all. This is the same failure shape as the mpsc M4/M5 ordering mutations: a test suite that cannot
+   distinguish the correct implementation from a wrong one is not evidence of correctness, and the honest
+   response is to change what you assert, not to celebrate the pass.
