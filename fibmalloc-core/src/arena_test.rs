@@ -516,3 +516,222 @@ fn window_value_init_is_indistinguishable_from_zeroes() {
     // If any of these ever become non-zero, the value-init assertion can move onto Window itself and
     // `Probe` can be deleted; that is the reason this test exists rather than being a restatement of `new()`.
 }
+
+// ----------------------------------------------------------------------------------- sync_ranks (:113-:133)
+//
+// Windows are heap-boxed and leaked into raw pointers for the duration of each test, because the whole point
+// of these cases is a graph where one window's field points at another. A `Box<Window>` borrow cannot express
+// that, and `Window` is 149552 bytes so putting several on the test thread's stack is not an option either.
+// Each test reconstitutes the boxes and drops them, so nothing leaks across the suite.
+
+/// Reads one window's two rank links at index `i`, as a set membership test.
+///
+/// A safe wrapper around one dereference, so the tests below do not each need their own `unsafe` for a read.
+/// Panics on an out-of-range `i` rather than reading past the array.
+fn link(p: *mut Window, i: usize) -> (Option<NonNull<Window>>, Option<NonNull<Window>>) {
+    // SAFETY: every caller passes a pointer from `Box::into_raw` for a live `Window` that no other reference
+    // holds for the duration of the call, and `i` is bounded by the assertions at each call site.
+    unsafe { ((*p).next_rank[i], (*p).prev_rank[i]) }
+}
+
+fn sync_setup() -> (*mut Window, *mut Window, *mut Window, ArenaState) {
+    let a = Box::into_raw(Box::new(Window::new()));
+    let b = Box::into_raw(Box::new(Window::new()));
+    let c = Box::into_raw(Box::new(Window::new()));
+    (a, b, c, ArenaState::new())
+}
+
+fn sync_teardown(ws: [*mut Window; 3]) {
+    for p in ws {
+        // SAFETY: each pointer came from `Box::into_raw` in `sync_setup` and the windows are unreachable by
+        // any other owner once the test's `ArenaState` is dropped at the end of its own scope.
+        unsafe { drop(Box::from_raw(p)) };
+    }
+}
+
+#[test]
+fn sync_ranks_insert_builds_a_doubly_linked_head() {
+    let (a, b, c, mut st) = sync_setup();
+    // SAFETY: three live windows, no other references, index 3 is within RANK_COUNT.
+    unsafe {
+        st.sync_ranks(&mut *a, 0, 1 << 3);
+        assert_eq!(st.ranks[3], NonNull::new(a));
+        assert_eq!(link(a, 3), (None, None), "a lone head has no successor and no predecessor");
+        assert_eq!(st.rank_mask, 1 << 3);
+
+        // Second insert at the same rank pushes at the head, so b becomes the head and a's prev points back.
+        st.sync_ranks(&mut *b, 0, 1 << 3);
+        assert_eq!(st.ranks[3], NonNull::new(b));
+        assert_eq!(link(b, 3), (NonNull::new(a), None), "the new head points at the old one");
+        assert_eq!(
+            st.rank_mask,
+            1 << 3,
+            "a second window in a non-empty rank does not change the mask"
+        );
+
+        // Third insert, at a different rank: the mask gains a bit and the rank-3 list is untouched.
+        st.sync_ranks(&mut *c, 0, 1 << 7);
+        assert_eq!(st.rank_mask, (1 << 3) | (1 << 7));
+        assert_eq!(st.ranks[7], NonNull::new(c));
+        assert_eq!(link(c, 7), (None, None), "a lone head has no links either way");
+        assert_eq!(
+            link(a, 3),
+            (None, NonNull::new(b)),
+            "a is now the tail of rank 3: no successor, but still points back at the head"
+        );
+        assert_eq!(st.ranks[3], NonNull::new(b), "inserting at rank 7 must not disturb rank 3");
+
+        sync_teardown([a, b, c]);
+    }
+}
+
+#[test]
+fn sync_ranks_unlink_splices_and_clears_the_mask_bit() {
+    let (a, b, c, mut st) = sync_setup();
+    // SAFETY: as above; each window is created, linked, then unlinked exactly once.
+    unsafe {
+        // Build a -> b -> c in rank 4 by inserting in reverse (each push goes to the head).
+        st.sync_ranks(&mut *c, 0, 1 << 4);
+        st.sync_ranks(&mut *b, 0, 1 << 4);
+        st.sync_ranks(&mut *a, 0, 1 << 4);
+        assert_eq!(st.ranks[4], NonNull::new(a));
+        assert_eq!((*a).next_rank[4], NonNull::new(b));
+        assert_eq!((*b).next_rank[4], NonNull::new(c));
+        assert_eq!((*c).prev_rank[4], NonNull::new(b));
+        assert_eq!(st.rank_mask, 1 << 4);
+
+        // Unlink the middle. previous has the bit, current does not.
+        st.sync_ranks(&mut *b, 1 << 4, 0);
+        assert_eq!((*a).next_rank[4], NonNull::new(c), "a must skip over the removed window");
+        assert_eq!((*c).prev_rank[4], NonNull::new(a), "c must point back past the removed window");
+        assert_eq!((*b).next_rank[4], None, "a removed window keeps no links");
+        assert_eq!((*b).prev_rank[4], None);
+        assert_eq!(
+            st.ranks[4],
+            NonNull::new(a),
+            "the head is untouched by removing a middle entry"
+        );
+        assert_eq!(st.rank_mask, 1 << 4, "the rank is still occupied, so the bit stays set");
+
+        // Now remove the head (a) and then the tail (c); only the last removal clears the bit.
+        st.sync_ranks(&mut *a, 1 << 4, 0);
+        assert_eq!(st.ranks[4], NonNull::new(c), "removing the head promotes the successor");
+        assert_eq!((*c).prev_rank[4], None, "the promoted window is now the head");
+        assert_eq!(st.rank_mask, 1 << 4);
+        st.sync_ranks(&mut *c, 1 << 4, 0);
+        assert_eq!(st.ranks[4], None);
+        assert_eq!(st.rank_mask, 0, "the bit clears only when the head goes null (:130)");
+
+        sync_teardown([a, b, c]);
+    }
+}
+
+#[test]
+fn sync_ranks_visits_only_changed_bits() {
+    let (a, b, _c, mut st) = sync_setup();
+    // SAFETY: two live windows; a is pre-seeded at rank 9 and left there, untouched by every call below.
+    unsafe {
+        st.sync_ranks(&mut *a, 0, 1 << 9);
+        let untouched_before = (*a).next_rank[9];
+        // b changes ranks 1 and 6; the unchanged bit 9 must not be revisited even though `previous` for b
+        // carries no information about a.
+        st.sync_ranks(&mut *b, (1 << 1) | (1 << 3), (1 << 3) | (1 << 6));
+        assert_eq!(
+            (*a).next_rank[9],
+            untouched_before,
+            "a rank that did not change must not be relinked"
+        );
+        assert_eq!(st.ranks[9], NonNull::new(a));
+        assert_eq!(
+            st.rank_mask,
+            (1 << 9) | (1 << 6),
+            "bit 1 clears, bit 3 is untouched, bit 6 sets"
+        );
+        assert_eq!((*b).next_rank[1], None, "the cleared rank is unlinked");
+        assert_eq!((*b).prev_rank[1], None);
+        assert_eq!(st.ranks[1], None, "b was the only member of rank 1");
+        assert_eq!(
+            st.ranks[3], None,
+            "b's stale bit 3 in `previous` was not in `current` either, so no-op"
+        );
+        sync_teardown([a, b, _c]);
+    }
+}
+
+#[test]
+fn sync_ranks_does_not_index_an_out_of_range_rank_bit() {
+    let (a, b, c, mut st) = sync_setup();
+    // Bits at or above RANK_COUNT must never reach an array index. Upstream would write past a 13-entry array
+    // (undefined behaviour); here the guard turns that into a named failure.
+    //
+    // Asserting only "it panicked" was vacuous, and is recorded here because it actually happened: with the
+    // guard deleted this test still passed, because indexing `ranks[13]` panics too and the two panics looked
+    // identical. So the payload is checked for the guard's own wording - the only thing that separates "the
+    // guard caught a caller bug" from "an array bound noticed first".
+    //   debug   -> the debug_assert fires after the in-range bits were applied
+    //   release -> the guard skips the bit; without it, Rust's bounds check would panic instead
+    // `trailing_zeros` visits bit 2 before bit 13, so the legitimate half is applied either way.
+    let current = (1u32 << RANK_COUNT as u32) | (1u32 << 2);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `a` is a live, exclusively owned window for the duration of the call.
+        unsafe { st.sync_ranks(&mut *a, 0, current) };
+    }));
+    assert_eq!(
+        r.is_err(),
+        cfg!(debug_assertions),
+        "the out-of-range bit must abort only in a debug build"
+    );
+    if let Err(e) = &r {
+        let msg = e
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| e.downcast_ref::<&str>().copied())
+            .unwrap_or("<non-string panic payload>");
+        assert!(
+            msg.contains("outside the") && msg.contains("rank arrays"),
+            "expected the bounds guard's own message, got: {msg}"
+        );
+    }
+    // The in-range bit took effect in both profiles.
+    assert_eq!(st.ranks[2], NonNull::new(a));
+    assert_eq!(link(a, 2), (None, None));
+    // No trace of the impossible bit, and nothing else was touched.
+    assert_eq!(
+        st.rank_mask & (1u32 << RANK_COUNT as u32),
+        0,
+        "an out-of-range bit must not set rank_mask"
+    );
+    assert_eq!(st.rank_mask, 1u32 << 2, "only the legitimate bit is recorded");
+    sync_teardown([a, b, c]);
+}
+
+// ------------------------------------------------------------------------------------------ account (:107-:110)
+
+#[test]
+fn account_stores_the_value_it_is_given() {
+    // The distinction worth pinning is store-vs-fetch_add. Upstream passes an already-computed sum
+    // (`account(free_pages, free_pages + units)`, `:199`), so the helper must not add again. A test written as
+    // "call it once and check the result" would pass against a `fetch_add`, which is the vacuous-green failure
+    // this lane keeps being told about; the second call below is what makes it fail instead.
+    let c = AtomicUsize::new(10);
+    ArenaState::account(&c, 10 + 5);
+    assert_eq!(c.load(core::sync::atomic::Ordering::Acquire), 15);
+    // A second call overwrites rather than accumulates: a `fetch_add` would leave 15 + 16 = 31 here.
+    ArenaState::account(&c, c.load(core::sync::atomic::Ordering::Acquire) + 1);
+    assert_eq!(
+        c.load(core::sync::atomic::Ordering::Acquire),
+        16,
+        "account is a store, not a read-modify-write"
+    );
+    // Zero must be representable, which a CAS-loop or a sentinel-based implementation might not allow.
+    ArenaState::account(&c, 0);
+    assert_eq!(c.load(core::sync::atomic::Ordering::Acquire), 0);
+}
+
+// There is deliberately **no** test for `account`'s release ordering, and that absence is measured rather than
+// overlooked. `probes-sam/account-ordering-sam.rs` runs a store-buffer shape on this riscv64 board, 200 000
+// rounds per ordering, and gets zero violations for release, relaxed *and* seq_cst alike: the instrument cannot
+// tell them apart, so a unit test built on it would stay green against a downgraded store. The ordering itself
+// is justified by reading `:107`-`:110` and the surrounding cross-thread loads (`:1181`, `:1376`), and it stays;
+// what does not get pretended is a check that cannot fail. A version with power needs sustained two-sided
+// hammering with no thread spawn in the loop, which is phase 7 concurrency-harness work.

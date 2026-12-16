@@ -964,6 +964,104 @@ impl ArenaState {
             overflow_tail: None,
         }
     }
+
+    /// `account` (`:107`-`:110`). A release store of an already-computed value.
+    ///
+    /// The arithmetic stays at the call sites, which is what makes this faithful rather than convenient:
+    /// upstream writes `account(counter, counter + value)`, so the read is a *plain* load, not part of a
+    /// read-modify-write. There is no `fetch_add` here and there must not become one - the C++ has a
+    /// window between the load and the store, and collapsing that into one atomic operation would be a
+    /// strengthening that changes what the surrounding code is allowed to assume.
+    ///
+    /// Release ordering is what publishes the counter to a reader that also observed the structural change
+    /// beside it: `prepare_window` accounts `free_pages` (`:199`) then `mapped_bytes` (`:201`), and
+    /// `__available_buffer` (`:1181`) loads `free_pages` from another thread. A reader that sees the new
+    /// `mapped_bytes` therefore also sees the new `free_pages`, because the stores are program-ordered and
+    /// release gives that direction. The reverse is not provided and upstream does not ask for it.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "first production call is in prepare_window, later in U2")
+    )]
+    fn account(counter: &AtomicUsize, value: usize) {
+        counter.store(value, core::sync::atomic::Ordering::Release);
+    }
+
+    /// `sync_ranks` (`:113`-`:133`): move the per-rank list heads and the arena's `rank_mask` from a
+    /// window's before-state to its after-state.
+    ///
+    /// Iteration is over `previous ^ current`, lowest set bit first, via `trailing_zeros` for
+    /// `micron::countr_zero`. That is the whole cost model: a window whose tree mask gained two ranks touches
+    /// two ranks, not `RANK_COUNT`. Visiting all 13 would still be correct but would hide the invariant that
+    /// `rank_mask` only ever changes where a specific window changed.
+    ///
+    /// # The bit-width trap
+    ///
+    /// `changed` is a `u32`, so `i` can reach 31, while `ranks` and the window's link arrays are
+    /// `[..; RANK_COUNT]` = 13 long. Upstream gets away with this because a `u16` tree mask (`fib_tree.hpp:154`)
+    /// cannot set bits 16..31 and `__fib_rank_count` is `max_rank + 1` (`fib_tree.hpp:64`), so every reachable
+    /// bit is in range. The guard is a named bounds check plus a debug assertion, so a caller that ever passes
+    /// something other than a tree mask fails at index 13 with a message rather than inside the indexing.
+    ///
+    /// # Safety of the link surgery
+    ///
+    /// Each write targets a field of a window reached through `NonNull`. Disjointness: `self.ranks[i]`,
+    /// `w.next_rank[i]`, `w.prev_rank[i]`, and `prev`'s links are different objects or different fields. The
+    /// one case where two could coincide is `prev == w`, which the caller's invariant rules out - `w` is only
+    /// in rank `i`'s list if it is linked there, and a list has no self-loops because insert at head (`:119`)
+    /// and unlink (`:124`-`:128`) both run only over bits that changed. U3's tests exercise the self-loop
+    /// shape deliberately; see `sync_ranks_*` in `arena_test`.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "first production call is in prepare_window, later in U2")
+    )]
+    fn sync_ranks(&mut self, w: &mut Window, previous: u32, current: u32) {
+        let mut changed = previous ^ current;
+        while changed != 0 {
+            let i = changed.trailing_zeros() as usize;
+            changed &= changed - 1;
+            if i >= RANK_COUNT {
+                // Unreachable from any in-tree caller: both arguments come from a `u16` tree mask, so bits
+                // 16..31 are never set, and `RANK_COUNT` = 13 > the 12 bits a real mask can occupy. Kept as a
+                // bounds check rather than an assumption because the arrays below would panic on an
+                // out-of-range index in a release build too - this just makes it a named failure instead of an
+                // indexing one, and the debug assertion makes it loud in tests.
+                debug_assert!(false, "rank bit {i} is outside the {RANK_COUNT}-entry rank arrays");
+                continue;
+            }
+            if current & (1u32 << i) != 0 {
+                // Push at head (`:118`-`:121`). The old head's `prev_rank` becomes this window.
+                let head = self.ranks[i];
+                let me = NonNull::from(&mut *w);
+                w.next_rank[i] = head;
+                if let Some(mut h) = head {
+                    // SAFETY: `h` is a live window in this arena's rank list, and only its `prev_rank[i]`
+                    // field is written; the borrow of `w` above is a different object.
+                    unsafe { h.as_mut().prev_rank[i] = Some(me) };
+                }
+                self.ranks[i] = Some(me);
+                self.rank_mask |= 1u32 << i;
+            } else {
+                // Unlink (`:124`-`:131`). Splice over `w`, then clear its own links.
+                let (prev, next) = (w.prev_rank[i], w.next_rank[i]);
+                if let Some(mut p) = prev {
+                    // SAFETY: as above; `p` is `w`'s predecessor in list `i`, a distinct window.
+                    unsafe { p.as_mut().next_rank[i] = next };
+                } else {
+                    self.ranks[i] = next;
+                }
+                if let Some(mut n) = next {
+                    // SAFETY: `n` is `w`'s successor in list `i`, a distinct window.
+                    unsafe { n.as_mut().prev_rank[i] = prev };
+                }
+                w.next_rank[i] = None;
+                w.prev_rank[i] = None;
+                // `:130` re-reads the head after the splice, so this tests the *new* head, not the old one.
+                if self.ranks[i].is_none() {
+                    self.rank_mask &= !(1u32 << i);
+                }
+            }
+        }
+    }
 }
 
 impl Default for ArenaState {
