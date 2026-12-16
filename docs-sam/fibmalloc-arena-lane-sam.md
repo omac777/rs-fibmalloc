@@ -404,13 +404,28 @@ places corresponding to upstream `:335`, `:199`, `:201` and `:395`.
 definition.** `discard_window` is `pub` and referenced `untrack_window`, which is `pub(crate)`. The
 only fix is prose, not link syntax. `cargo doc -p fibmalloc-core --no-deps` is now warning-free.
 
-**`prepare_window` clamps `end = units.min(touched + pages)` (`:174`), which silently hides
-over-provisioning.** This is what made two `advance_window` tests vacuous on their first attempt. An
-injection that makes the batch too *large* cannot be seen, because the clamp finishes the window
-exactly as the correct code does; only a batch that is too *small* is observable through `touched`.
-Any future test aimed at a quantity feeding `prepare_window` therefore has to bias the injected value
-downward. The `:353` layout test and the `max(2, ...)` floor test are both written that way, and the
-floor only bites near `remaining = 10` with `supply = 15`, where `(10 + 15) / (15 + 1)` = 1.
+**`prepare_window` clamps `end = units.min(touched + pages)` (`:174`), and I drew the wrong lesson
+from it.** This is what made two `advance_window` tests vacuous on their first attempt, but the
+conclusion I wrote down here - that an injection making the batch too *large* "cannot be seen" - was
+over-generalised from a single survived injection, and re-testing it disproved the claim. Adding a
+bare `+ 1` to the batch expression breaks four of the six tests, because they assert exact `touched`
+values (67 goes to 68, 247 to 248). Over-provisioning is quite visible.
+
+The actual condition is narrower: the clamp hides a large batch only when that batch *overshoots*
+`units`. In the survived case the standby sat on the small layout and the cursor on the large one, so
+correct and injected values both drove `touched` to the ceiling and finished the window identically.
+The rule for any test feeding `prepare_window` is therefore to keep the injected value on the same
+side of `units` as the correct value, not simply to bias it downward. Both tests are still written to
+that constraint, and the `max(2, ...)` floor only bites near `remaining = 10` with `supply = 15`, where
+`(10 + 15) / (15 + 1)` = 1.
+
+The re-test also answered a question nobody had asked. Deleting the clamp outright makes each of the
+five provisioning tests probed (`prepare_window_full_success_...`, `prepare_window_partial_...`, and
+the three `advance_window` batch tests) die with SIGSEGV instead of failing: the touch loop writes
+past `region.bytes`. So `:174` is a bounds guard, not arithmetic tidiness - which is worth knowing,
+though crashing is weak coverage, since the test binary aborts and everything scheduled after the
+crash reports nothing. A complete enumeration of affected tests was attempted and did not finish (the
+iterative-skip probe looped on its own filter), so the count above is "the five I probed", not a total.
 
 One injection survived and is provably unkillable, so it is recorded instead of tested: removing
 `& (u32::MAX << rank)` from the supply walk is an *equivalent mutant*. `YIELDS[s][r]` = 0 for all

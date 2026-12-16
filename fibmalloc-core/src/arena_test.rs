@@ -1247,7 +1247,8 @@ fn mapped_bytes_returns_to_start_over_a_provision_discard_cycle() {
 //   2 `:360` early return removed -> `advance_window_stops_when_the_window_is_already_committed` failed
 //   3 `min(64, ...)` removed -> `advance_window_caps_the_batch_at_sixty_four` failed
 //   4 the `:353` ternary made to read `next_layout` always -> `..._uses_the_standbys_own_layout_not_the_cursor`
-//      failed (only after the test was reversed; see the note in that test about `:174` clamping)
+//      failed (only after the test was reversed; see the note in that test, and note that the claim drawn from it
+//      at first - that over-provisioning is unobservable - was itself wrong and is corrected there)
 //   5 `:358`'s `!standby` conjunct removed -> `..._standby_suppresses_both_early_outs` failed
 //   6 `:360`'s `!standby` conjunct removed -> same test failed
 //   7 the `YIELDS` lookup dropped from the supply term -> three tests failed
@@ -1407,11 +1408,24 @@ fn advance_window_standby_suppresses_both_early_outs() {
 /// `:353` alone: `standby ? standby->layout : next_layout`. In every other test here the standby was created at
 /// the current cursor, so both operands of that ternary agree and either one passes. This one forces them apart.
 ///
-/// The direction matters and an earlier version of this test got it wrong. Putting the standby on the *smaller*
-/// layout and reading `next` from the larger cursor makes the batch too big, and `prepare_window` clamps with
-/// `end = units.min(touched + pages)` (`:174`), so an oversized batch finishes the window exactly like the correct
-/// one - the injection survived. The standby therefore has to be on the *larger* shape, so that misreading the
-/// cursor produces a batch that is too small and stops short of completion, which `touched` does show.
+/// The direction matters, and an earlier version of this test got it wrong. Putting the standby on the *smaller*
+/// layout and reading `next` from the larger cursor makes the batch far too big - big enough to cross the window's
+/// own ceiling, where `prepare_window` clamps `end = units.min(touched + pages)` (`:174`) - so both readings drive
+/// `touched` to `units` and finish the window identically. That injection survived.
+///
+/// Do not read that as "over-provisioning is invisible", which is what I wrote in the lane doc and later measured
+/// to be false. The clamp only hides an oversized batch when the batch *overshoots* `units`. A window still early
+/// in its life has room, and then any change to `batch` shows in `touched` directly: adding a bare `+ 1` to the
+/// batch expression breaks four tests here, because they assert exact `touched` values (67 becomes 68, 247 becomes
+/// 248, and so on). The honest rule is that a test must keep the injected value on the same side of `units` as the
+/// correct value, or the clamp swallows the difference.
+///
+/// That experiment also settled what the clamp is *for*, since nothing here asserted it. Deleting it entirely
+/// (`end = win.touched + pages`) makes each of the five provisioning tests I probed - the two `prepare_window`
+/// success/partial pair and the three `advance_window` batch tests - die with SIGSEGV instead of failing an
+/// assertion. The clamp is a bounds guard for writes past `region.bytes`, not a rounding convenience. Crashing is
+/// coverage of a kind, but the weakest: it says something broke without saying which invariant did, and the whole
+/// binary aborts, so later tests in the same run report nothing at all.
 #[test]
 fn advance_window_uses_the_standbys_own_layout_not_the_cursor() {
     let _s = serialise();
