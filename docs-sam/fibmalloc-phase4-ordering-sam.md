@@ -234,3 +234,15 @@ Two hazards came out of actually running it this way, both worth repeating.
    error, which is the strongest argument for checking rather than reasoning from what a build is supposed to do.
    A worker told to trust coordinator prose inherits all of it. Both the worker briefs and the follow-up messages
    explicitly invite correction on evidence, and that is the intended failure mode, not a problem with the lanes.
+
+3. **The coordinator accused a foreign file of citing headers that do not exist, and was wrong.** While
+   quarantining an unauthorised rewrite of `mpsc.rs`, I recorded that it "mixed real citations with invented ones,
+   e.g. absent `micron/bits/__backoff.hpp` / `__pause.hpp` / `memory/cache.hpp`." Re-checked while writing the
+   divergence note in `mpsc.rs`: those three are literally the `#include` lines at `mpsc_free.hpp:29-31`. What is
+   true, and what the note now says precisely, is that the *headers are absent from the vendored tree* (`external/`
+   holds only `bbench`, and `__spin_backoff` appears nowhere in the workspace except the call at `:116`). The
+   rejection of that file still stands on its real grounds - safe public setters for `head`/`tail`/cell tags, and
+   overwriting a lane it had been ordered out of - but one of my three stated reasons was an accusation I had not
+   checked, made about someone else's citations in the same breath as the paragraph above warning me about
+   unverified coordinates. Attributing a fabrication is a claim with the same evidentiary bar as a line number, and
+   a quarantine note is not exempt because nobody merges it.
