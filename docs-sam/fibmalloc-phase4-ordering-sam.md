@@ -1,0 +1,183 @@
+# Phase 4 ordering audit: the plain-declared atomic locations
+
+Upstream `micron` applies `__atomic_*` builtins to addresses, so a field can be *declared* plain and *accessed*
+atomically. Rust makes the type atomic, not the operation. Every such field therefore has to be re-declared, which
+changes layout and ownership, so each one needs a decision backed by the thread roles that actually reach it.
+
+Source of the list: `fibmalloc-micron-dependency-sam.md` §4.2, 11 plain-declared objects behind 40 of the 44 live
+`micron::atom::` call sites, plus 3 fences and 1 CAS that take no memory operand. Every line number below was
+re-derived from the local clone at `fibmalloc-upstream-sam` rather than copied from that table.
+
+The recurring question is not "is this shared" but "**can a thread other than the owner reach it**". Two of the
+eleven turn out to be owner-only and need no atomic at all; the rest do.
+
+## Method
+
+For each location: list the atomic sites with orderings, list the *plain* sites (which the dependency table omits
+because it counts `atom::` calls only), then walk the callers to find the thread role. A field is safe as a plain
+Rust field only when every access is on one thread, because in Rust a plain field reached by two threads is UB
+there is no volatile, and shared mutable needs unsafe plus the compiler is entitled to assume single-thread access.
+
+## Results
+
+| location | verdict | Rust declaration |
+|---|---|---|
+| `__fib_direct::live` | atomic, cross-thread | `AtomicBool`, Relaxed on owner paths |
+| `__mpsc_free_queue::__head` | plain, consumer-only | `usize` |
+| `g.active`, `g.requested` | atomic, cross-thread by design | `AtomicBool` |
+| `mapped_bytes`, `free_pages`, `tier_bytes[5]` | atomic, cross-thread via stats | `AtomicUsize` |
+| `__fib_window::start[]` | atomic, cross-thread | `[AtomicU16; _]` |
+| `__fib_run::live[]` | atomic, cross-thread | `[AtomicU8; 128]` |
+| `requested[]` (`__fib_lengths<true>`) | not emitted in this profile | empty struct |
+| `__fib_regions[]` | atomic, cross-thread | `[AtomicPtr; n]` |
+| `__fib_radix::entry[]` | atomic, lock-free readers | `[AtomicUsize; 256]` |
+| `__arena_pool[]` | atomic, cross-thread | `[AtomicPtr; n]` |
+| `micron::__thread_exit_hook` | atomic, CAS'd | `AtomicPtr` |
+
+### 1. `__fib_direct::live` resolved at `a74ee5e`
+
+`bool live{}` in `__fib_direct`, reached at eight places, not the four an earlier draft claimed
+(`arena.hpp:627`, `:756` release stores; `:679`, `:1053`, `:1347` acquire loads; plain `:647`, `:725`, `:1522`).
+Foreign threads reach it through `__remote_push` and the static `__containing_block`, which has no owner check, so
+it must be genuinely atomic. Owner-thread sites use `Relaxed`: measured on this board a relaxed load/store emits
+bare `lb`/`sb`, identical to a plain bool, so the atomic type costs nothing there.
+
+### 2. `__mpsc_free_queue::__head` stays plain
+
+`usize __head` (`mpsc_free.hpp:61`), reached atomically at `:86`, `:124`, `:130`, `:142`, all four **relaxed**.
+Unlike `direct::live` the ordering is not the point, reachability is: `push` (`:97`) is the only producer-facing
+method and it touches `__tail` and `seq`, never `__head`. `__head` moves only in `ready_at` (`:86`), `pop`
+(`:124`, `:130`) and `drain_snapshot` (`:142`), and the header's own comment at `:85` states "only the consumer
+moves head". `maybe_nonempty` (`:91-93`) also reaches it, by delegating to `ready_at`, and its two call sites are
+owner-side. In arena the consumer is always the owner: `inbox.push` at `arena.hpp:1337` is the foreign-thread path
+inside `__remote_push` and does not read head, while `:1427`, `:1471`, `:1473`, `:1490`, `:1502` are owner-side.
+
+Verdict: plain `usize` in Rust, guarded by the invariant that no producer path can reach it, which the mpsc lane
+has to enforce structurally rather than by comment. `__tail`, `seq` and `pending` are already `atomic_token`, so
+they are not part of this audit.
+
+One layout consequence: upstream puts `alignas(__cache_line)` on **three** separate objects, the cell array
+(`:52`), `__tail` (`:60`) and `__head` (`:61`). So the producer-written tail and the consumer-written head never
+share a line. Dropping `__head` to a plain field does not license dropping its padding. It is a performance
+property rather than a correctness one, but it is the reason the two are declared apart and the port should keep
+them apart.
+
+The mechanism that makes head invisible to producers is worth naming exactly, because it is what the Rust port has
+to preserve. `push` (`:97-119`) decides fullness from the cell tag alone: it reads `c.seq` acquire at `:103`,
+computes `diff = seq - usize(tail)` at `:105`, and returns false when `diff > (~usize{} >> 1)` at `:113`, which is
+the signed-negative test for "tag is behind tail". It never consults `__head` to know whether the ring is full. The
+comment at `:104` says "compare at the tag width so a full ring stays full across wraparound". That is the whole
+reason a consumer-private head is sufficient: the tag is the shared truth, head is only the consumer's cursor.
+
+Two more facts that constrain the port, both verified here rather than assumed. `__tail` is
+`atomic_token<u64>` (`:60`) while `seq` is `atomic_token<usize>` (`:55`) and `__head` is plain `usize` (`:61`) so
+tail and head are declared with different types and must not be unified into one Rust integer width. And
+`drain_snapshot` (`:138`) reads `__tail` with **acquire** at `:140`, which is the only acquire touch on tail, while
+every producer touch on tail is relaxed (`:99`, `:107`, `:117`). Since push publishes by release-storing `seq` at
+`:110` *after* writing the payload at `:108-109`, the release pairing that makes a payload visible is on `seq`, not
+on tail. Tail's acquire at `:140` therefore orders against the CAS at `:107` for reservation visibility only. A
+port that relaxed tail's acquire at `:140` would still be safe for payload publication, but would lose the ordering
+that bounds how far the drain loop trusts a reservation, and the header's comment at `:134-135` ("wait for all
+earlier reservations before invalidating or regranting a live address / a later producer can finish before the
+first one publishes") is exactly about that. Keep it acquire.
+
+### 3. `g.active` and `g.requested` the gate is the cross-thread mechanism itself
+
+Both declared `bool active{}, requested{}` (`fib_gate.hpp:20`), reached at `:33` (relaxed load), `:36` (release
+store), `:41` (acquire load), `:43` (release store), `:44` (acquire load), `:52` (release store), `:71` (release
+store), `:78` (acquire load), `:88` (release store) nine field sites. Together with the three explicit fences at
+`:38` (`thread_fence`), `:40` (`signal_fence`), `:73` (`thread_fence`) that is the 12 `atom::` calls the dependency
+doc attributes to `fib_gate.hpp`, so the file-level tally reconciles exactly.
+
+These cannot be plain: the gate exists precisely to publish a request from a borrower thread to an owner thread.
+`exclusive` sets `requested` from the borrower and the owner polls it; `owner` sets `active` and the borrower polls
+it. The release-store-then-fence-then-acquire-load pattern is a Dekker-style handshake, which is why the SeqCst
+fence between the store and the opposite load is load-bearing and cannot be relaxed away. Both become `AtomicBool`
+(1 byte, 1 align, no layout change). Audit of the exact fence choice is the gate lane's job.
+
+### 4. `mapped_bytes`, `free_pages`, `tier_bytes[5]` need atomics, and this one was easy to get wrong
+
+All four declared `usize window_count{}, free_pages{}, mapped_bytes{}, tier_bytes[5]{}` (`arena.hpp:38`). The
+dependency table lists four atomic sites `account()`'s release store at `:109`, and acquire loads at `:1165`
+(`total_usage`), `:1174` (`total_usage_of_class`), `:1181` (`__available_buffer`).
+
+The trap: `account(usize &counter, usize value)` takes the counter **by plain reference**, so every one of its 14
+call sites also reads the counter as an ordinary expression (`arena.hpp:199`, `:201`, `:335`, `:373`, `:395`,
+`:424`, `:428`, `:453`, `:585`, `:612`, `:613`, `:660`, `:661`, `:1330`). Those read like ordinary owner-thread
+arithmetic, and they are. They are *not* atomic sites, which is why a grep for `atom::` misses them, but they are
+still reads of a value another thread can observe, and in Rust they have to become explicit `.load(Ordering::
+Relaxed)` calls, not field reads.
+
+The decision flips on the getters. `musage()` and the statistics path call them through `__for_each_live_arena`
+(`malloc.hpp:573`, `:582`), and that helper (`tapi.hpp:290`) iterates `__arena_pool` by index rather than using
+`__tls_arena` when threading is on (`:296-299`). So **any thread can read any arena's counters while their owner
+thread is writing them**. Unlike `__head` this is genuinely cross-thread, so all three need real atomics:
+`AtomicUsize`, acquire on the getters, release in `account`, and relaxed at the 14 owner-thread read-modify-write
+sites. `AtomicUsize` is 8-byte aligned 8, same as `usize`, so `arena.hpp:38` keeps its layout.
+
+`window_count` is in the same declaration line but never reaches `account()` or a getter, so it stays plain.
+Worth stating explicitly, because "the fields on line 38" is not the same set as "the fields that need atomics".
+
+### 5. `__fib_window::start[]` and `__fib_run::live[]` already ported
+
+`u16 start[__fib_units]` (`fib_runs.hpp:289`) is reached at `arena.hpp:347`, `:419` (release stores) and `:670`
+(acquire load); `u8 live[128]` (`:134`) at `fib_runs.hpp:161` (acquire load in `has`) and `:299` (release store in
+`set`). Those four are all of the `atom::` sites the dependency doc attributes to `fib_runs.hpp`, and two of them
+are already `AtomicU16`/`AtomicU8` in `runs.rs`, decided in phase 3 before this audit existed. Re-checked: no change
+needed.
+
+### 6. `requested[]` and `sizes[]` are not the same case
+
+Two arrays are elided by config switches, and they differ in a way worth recording because the first draft of this
+section conflated them.
+
+`u16 requested[128]` (`fib_runs.hpp:116`, member `__fib_lengths<__default_redzone> lengths{}` at `:143`) is reached
+atomically at `:121` (release) and `:127` (acquire). `__default_redzone` is false in this profile, so
+`__fib_lengths<true>` is never instantiated and the array does not exist in the binary. It stays an empty type.
+
+`usize sizes[128]` (`fib_runs.hpp:77`, in the `<true>` specialisation at `:76`; member `__fib_claims<zero||poison||full>
+claimed` at `:97`) is a different shape entirely: it is `usize` not `u16`, it is 1024 bytes not 256, and **its only
+two accesses are plain** a store at `:82` and a load at `:88` with no `atom::` call anywhere in either
+specialisation. The `<false>` specialisation (`:63`) has empty `put` and a `get` that returns 0, so it has no array
+to access. That means `sizes` contributes nothing to the 44-site tally and is not an ordering target at all, and the
+`<false>` arm is the one live in this profile because all three scrub switches are off. Claiming it as an atomic
+field would have been wrong twice over, and the mistake was made in the first draft of this section and removed on
+review: a grep for the *shape* "array indexed by slot in a run" finds both `requested` and `sizes`, a grep for
+`atom::` correctly finds only `requested`.
+
+A Rust port that gave either array real storage would pay for a field the profile erases, which is why both are
+gated on the same config constants rather than always materialised.
+
+### 7-9. `__fib_regions[]`, `__fib_radix::entry[]`, `__arena_pool[]`, `__thread_exit_hook`
+
+`__fib_region *__fib_regions[__va_free_granules]{}` (`fib_region.hpp:23`): release store at `:83`, acquire load at
+`:113`. The load is inside `__fib_lookup`, which runs on every `free` and every `size_of`, from any thread. The
+store is on the mapping path. Cross-thread, so `AtomicPtr` (or an array of them). Note `:83` writes a *loop* of
+entries with no lock, and `:113` reads one entry with acquire the region array is published by release stores per
+granule, not by one fence, so per-entry atomicity is the whole protocol.
+
+`uintptr_t entry[256]` in `__fib_radix` (`fib_region.hpp:41`): release stores at `:58`, `:65`, acquire load at
+`:97`. Writers hold `__fib_radix_lock` (`:46`, guard at `:86`) but **readers take no lock at all**, and the
+header's own comment at `:39` says so: "readers walk the directory without a lock so keep its pages mapped". So
+the lock only serialises writers against each other; the atomicity is what makes reader/writer overlap safe.
+`entry[]` must be `AtomicUsize` (or `AtomicUptr`) per element, not a plain array under a mutex.
+
+`__arena *__arena_pool[__max_arenas]{}` (`tapi.hpp:39`): acquire loads at `:96`, `:162`, `:175`, `:299`, release
+store at `:190`. The store happens after a CAS on `__arena_pool_next` (`:188`) publishes the index, so a slot can
+be reserved before the pointer is written. Readers therefore need the acquire to pair with the release, and the
+array must be atomic. `__thread_exit_hook` (`tapi.hpp:149`, CAS at `:151`) is an extern function pointer in micron,
+loaded relaxed and CAS'd with release/relaxed; it ports as an `AtomicPtr` at the point `arena.rs` needs it, and it
+is the only CAS among the 44 sites.
+
+## What this changes for the arena phase
+
+The counters are the finding worth carrying forward. `arena.rs` must expose `total_usage`, `total_usage_of_class`
+and `__available_buffer` as reads of `AtomicUsize` from a foreign thread, and every `account(x, x + n)` site
+becomes an explicit relaxed load plus a release store. A version that kept them plain because "the owner thread
+writes them" would be wrong: `musage()` reaches across the pool.
+
+`pending` (`arena.hpp:85`) is not an audit target because it is already `atomic_token<usize>`, but its thread
+roles matter for `arena.rs`: `fetch_add(release)` at `:1376` runs on the **foreign** thread inside `__remote_push`,
+while `get(acquire)` at `:1428`, `:1454` and `get(relaxed)` at `:1490`, `:1502` are owner-side, and the store(0)
+at `:1433` and `sub_fetch` at `:1461` are owner-side too. It is a second genuine cross-thread counter, alongside the
+inbox, and unlike the counters it is reached from a foreign thread on the *write* side.
