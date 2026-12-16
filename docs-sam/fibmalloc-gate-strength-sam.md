@@ -306,7 +306,9 @@ itself. Built read-only into scratch (`cargo build --release -p fibmalloc-core
 --target-dir $JCODE_SCRATCH_DIR/strength-sam/libchk-target-sam`, finished in 6.16 s,
 repo `target/` untouched), then `ar x` on
 `.../release/build/fibmalloc-core/09ebe0f72feca9f7/out/libfibmalloc_core-09ebe0f72feca9f7.rlib`
-(215,996 bytes, 3 members) and `objdump -d` over the members:
+(215,996 bytes, 3 members) and `objdump -d` over the members. The committed artifact
+regenerates the same census from a second, differently split build via
+`scripts/gen-rlib-dis-sam.sh`:
 
 ```
 29  0x0230000f  fence r,rw      (acquire: the ordering std emits per acquire load)
@@ -329,7 +331,7 @@ which is the same artifact-sensitivity the encodings doc records for its own cou
 The scan is sensitive rather than vacuously empty: it finds 60 fences in total. Regenerated
 on this rebased tip with `scripts/gen-rlib-dis-sam.sh` (committed, so the artifact is no
 longer a transcription of a scratch directory that can vanish) from
-`libfibmalloc_core-f491e355dc354157.rlib`, 928,102 bytes, whose `ar t` listing is
+`libfibmalloc_core-9a2ddc3b52bd1171.rlib`, 927,902 bytes, whose `ar t` listing is
 `lib.rmeta`, `lib.rmeta-link`, and **two** `rcgu.o` members of 248,520 and 118,088 bytes.
 The two rmeta members hold no code and contribute 0 fences. The census reproduces exactly:
 29 `fence r,rw`, 28 `fence rw,w`, 3 `fence rw,rw`, 0 `fence.tso`.
@@ -452,7 +454,23 @@ Artifact identity, since a bare "29/28/3" is not reproducible without it: this i
 rustc-produced rlib in the build directory
 (`$SC/libchk-target-sam/release/build/fibmalloc-core/09ebe0f72feca9f7/out/`
 `libfibmalloc_core-09ebe0f72feca9f7.rlib`, 215,996 bytes, 3 members), not the
-post-link `target/release/libfibmalloc_core.rlib`. `docs-sam/riscv-fence-encodings-sam.md:141-145`
+post-link `target/release/libfibmalloc_core.rlib`. That is the *first* build this lane
+scanned, and it is still in scratch. The committed artifact
+(`docs-sam/data/gate-strength-rlib-dis-sam.txt`) is generated instead from a pipeline
+release build: `libfibmalloc_core-9a2ddc3b52bd1171.rlib`, 927,902 bytes, 4 members, and
+notably **two** CGUs where the scratch build had one.
+
+That hash is not stable across pipeline runs, and knowing it matters before anyone tries to
+reproduce a byte-identical artifact: an adjacent run produced
+`libfibmalloc_core-f491e355dc354157.rlib` at 928,102 bytes. Both were scanned, and both
+give 29 / 28 / 3 / 0, as does the 215,996-byte single-CGU scratch build, so three builds
+with different hashes, a 4.3x size range, and different codegen-unit splits agree on the
+census. That is why the counts are treated as a property of the lowering rather than of one
+link, and it is the robustness claim worth testing if this section is ever revisited. It
+also means the artifact's header line is provenance, not a checksum to chase, which is why
+`scripts/gen-rlib-dis-sam.sh` takes an rlib path as its argument instead of rebuilding: a
+pipeline run leaves whichever hash it happened to produce, and pointing the generator at the
+file you have is more honest than pretending there is one canonical artifact. `docs-sam/riscv-fence-encodings-sam.md:141-145`
 reports **the same 29 / 28 / 3 and zero `fence.tso`** for two other release artifacts
 (658,236 and 618,524 bytes), using a `perl -0777` byte match where I used `xxd -p` plus
 `objdump -d`. Different artifacts and different scan implementations agreeing on the
@@ -842,7 +860,7 @@ labels map to the probe's `cost_one::<BAR, MODE>` instantiation order at
 The consequence: the row labelled "release+acquire (no barrier)" is true of the source and
 **false of the object**. It already contains three fences, because a scalar
 `store(Release)` and `load(Acquire)` each cost their own one-sided FENCE on this target
-(§1.3, §2.5). Nothing here is a fence-free baseline. So:
+(§1.3, §2.4.1). Nothing here is a fence-free baseline. So:
 
 - Every row in the middle block (the twelve fence spellings, including `fence 0,0` and
   `fence.tso`) emits *exactly four* fences: the three the MODE=0 accesses always cost, plus

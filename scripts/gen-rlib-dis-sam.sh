@@ -91,6 +91,6 @@ OBJS=$(cd "$D" && ls *.rcgu.o 2>/dev/null || true)
   # llvm-objdump -R printed nothing on these objects; readelf -r is what yields the section-scoped entries.
   # grep can legitimately find nothing here, so `|| true` keeps `set -e` from truncating the artifact.
   for o in $OBJS; do
-    (cd "$D" && readelf -r "$o" 2>/dev/null | grep -A4 -E 'rela\.text\..*(Gate7acquire|try_acquire_exclusive)' | head -20) || true
+    (cd "$D" && readelf -r "$o" 2>/dev/null | grep -A4 -E 'rela\.text\..*(Gate7acquire|try_acquire_exclusive|exclusive_with_barrier_result)' | head -20) || true
   done
 } > "$OUT"
