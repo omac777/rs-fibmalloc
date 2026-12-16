@@ -1,0 +1,47 @@
+### g4 hold sweep (properly labelled), SPLIT n=10M for h<=16, n=5M for h>=256, harts 5/6
+h=0     none       OV=OV=1298672 | owner ent=4318327 blk=5681673 flip=1367068 | borr ent=4320840 blk=5679160 flip=1413234 | inside_left=0 | 1.197115091s ns/round=119
+h=0     sc-sc      OV=OV=0 | owner ent=433695 blk=9566305 flip=739 | borr ent=481348 blk=9518652 flip=632 | inside_left=0 | 998.632098ms ns/round=99
+h=0     f00-f00    OV=OV=0 | owner ent=425956 blk=9574044 flip=806 | borr ent=427309 blk=9572691 flip=236 | inside_left=0 | 998.422997ms ns/round=99
+h=0     w-w_w-w    OV=OV=0 | owner ent=273641 blk=9726359 flip=127 | borr ent=292760 blk=9707240 flip=505 | inside_left=0 | 998.126695ms ns/round=99
+h=0     r-r_r-r    OV=OV=0 | owner ent=1277154 blk=8722846 flip=594 | borr ent=1317075 blk=8682925 flip=393 | inside_left=0 | 998.079294ms ns/round=99
+h=0     w-r_none   OV=OV=348868 | owner ent=3474620 blk=6525380 flip=362948 | borr ent=3092664 blk=6907336 flip=1906931 | inside_left=0 | 1.193974673s ns/round=119
+h=0     f00_none   OV=OV=271136 | owner ent=5188441 blk=4811559 flip=329662 | borr ent=2502695 blk=7497305 flip=1255115 | inside_left=0 | 1.187699439s ns/round=118
+h=1     none       OV=OV=835111 | owner ent=5059721 blk=4940279 flip=994569 | borr ent=4014958 blk=5985042 flip=967782 | inside_left=0 | 1.123406685s ns/round=112
+h=1     sc-sc      OV=OV=0 | owner ent=2407551 blk=7592449 flip=2652 | borr ent=2406444 blk=7593556 flip=1239 | inside_left=0 | 1.006626042s ns/round=100
+h=1     f00-f00    OV=OV=0 | owner ent=2677803 blk=7322197 flip=464 | borr ent=2680444 blk=7319556 flip=271 | inside_left=0 | 1.00624264s ns/round=100
+h=1     w-w_w-w    OV=OV=0 | owner ent=1303111 blk=8696889 flip=993 | borr ent=1368669 blk=8631331 flip=1306 | inside_left=0 | 1.010258861s ns/round=101
+h=1     r-r_r-r    OV=OV=0 | owner ent=354521 blk=9645479 flip=671 | borr ent=396992 blk=9603008 flip=1150 | inside_left=0 | 999.595303ms ns/round=99
+h=1     w-r_none   OV=OV=84719 | owner ent=5082755 blk=4917245 flip=159795 | borr ent=3414274 blk=6585726 flip=1054700 | inside_left=0 | 1.142867092s ns/round=114
+h=1     f00_none   OV=OV=52906 | owner ent=5795975 blk=4204025 flip=156386 | borr ent=2060710 blk=7939290 flip=714966 | inside_left=0 | 1.137370861s ns/round=113
+h=16    none       OV=OV=2511382 | owner ent=3317786 blk=6682214 flip=3135870 | borr ent=6192671 blk=3807329 flip=3394916 | inside_left=0 | 1.559510385s ns/round=155
+h=16    sc-sc      OV=OV=0 | owner ent=2432889 blk=7567111 flip=2405483 | borr ent=3442448 blk=6557552 flip=2451990 | inside_left=0 | 1.251088288s ns/round=125
+h=16    f00-f00    OV=OV=0 | owner ent=2715520 blk=7284480 flip=2699643 | borr ent=2733683 blk=7266317 flip=2707891 | inside_left=0 | 1.242027537s ns/round=124
+h=16    w-w_w-w    OV=OV=0 | owner ent=2466317 blk=7533683 flip=2425271 | borr ent=2551891 blk=7448109 flip=2431531 | inside_left=0 | 1.225043744s ns/round=122
+h=16    r-r_r-r    OV=OV=0 | owner ent=2738464 blk=7261536 flip=1954491 | borr ent=1902784 blk=8097216 flip=1880965 | inside_left=0 | 1.193040568s ns/round=119
+h=16    w-r_none   OV=OV=310256 | owner ent=3187822 blk=6812178 flip=2613402 | borr ent=3425443 blk=6574557 flip=2168427 | inside_left=0 | 1.360968193s ns/round=136
+h=16    f00_none   OV=OV=102116 | owner ent=2743695 blk=7256305 flip=2661109 | borr ent=4446103 blk=5553897 flip=2154720 | inside_left=0 | 1.424617443s ns/round=142
+h=256   none       OV=OV=99044 | owner ent=169652 blk=4830348 flip=141028 | borr ent=431381 blk=4568619 flip=143080 | inside_left=0 | 742.069586ms ns/round=148
+h=256   sc-sc      OV=OV=0 | owner ent=22358 blk=4977642 flip=14843 | borr ent=256952 blk=4743048 flip=16448 | inside_left=0 | 750.659632ms ns/round=150
+h=256   f00-f00    OV=OV=0 | owner ent=38673 blk=4961327 flip=2427 | borr ent=3200 blk=4996800 flip=2105 | inside_left=0 | 535.83455ms ns/round=107
+h=256   w-w_w-w    OV=OV=0 | owner ent=66875 blk=4933125 flip=2571 | borr ent=3367 blk=4996633 flip=2175 | inside_left=0 | 572.601152ms ns/round=114
+h=256   r-r_r-r    OV=OV=0 | owner ent=1309 blk=4998691 flip=715 | borr ent=49691 blk=4950309 flip=1510 | inside_left=0 | 557.745171ms ns/round=111
+h=256   w-r_none   OV=OV=111 | owner ent=1811765 blk=3188235 flip=44634 | borr ent=58799 blk=4941201 flip=36140 | inside_left=0 | 2.598439405s ns/round=519
+h=256   f00_none   OV=OV=81 | owner ent=1873772 blk=3126228 flip=44901 | borr ent=57293 blk=4942707 flip=37026 | inside_left=0 | 2.690184911s ns/round=538
+h=1024  none       OV=OV=40744 | owner ent=78944 blk=4921056 flip=50733 | borr ent=59549 blk=4940451 flip=50839 | inside_left=0 | 537.913461ms ns/round=107
+h=1024  sc-sc      OV=OV=0 | owner ent=10115 blk=4989885 flip=6512 | borr ent=148157 blk=4851843 flip=6936 | inside_left=0 | 1.116323846s ns/round=223
+h=1024  f00-f00    OV=OV=0 | owner ent=119928 blk=4880072 flip=1207 | borr ent=1308 blk=4998692 flip=868 | inside_left=0 | 1.112368724s ns/round=222
+h=1024  w-w_w-w    OV=OV=0 | owner ent=315037 blk=4684963 flip=2067 | borr ent=1874 blk=4998126 flip=1200 | inside_left=0 | 2.146993219s ns/round=429
+h=1024  r-r_r-r    OV=OV=0 | owner ent=501 blk=4999499 flip=320 | borr ent=214189 blk=4785811 flip=903 | inside_left=0 | 1.629674172s ns/round=325
+h=1024  w-r_none   OV=OV=12 | owner ent=3623677 blk=1376323 flip=11161 | borr ent=6135 blk=4993865 flip=3988 | inside_left=0 | 19.80096841s ns/round=3960
+h=1024  f00_none   OV=OV=2 | owner ent=4380491 blk=619509 flip=11345 | borr ent=2710 blk=4997290 flip=1772 | inside_left=0 | 23.938645689s ns/round=4787
+
+### g4 hold sweep, ADJACENT
+adj h=0     none       OV=OV=4734 | owner ent=154614 blk=9845386 flip=6208 | borr ent=357684 blk=9642316 flip=6607 | inside_left=0 | 2.22150523s ns/round=222
+adj h=0     sc-sc      OV=OV=0 | owner ent=148680 blk=9851320 flip=53825 | borr ent=401887 blk=9598113 flip=36767 | inside_left=0 | 2.235464707s ns/round=223
+adj h=0     f00-f00    OV=OV=0 | owner ent=306816 blk=9693184 flip=135622 | borr ent=650257 blk=9349743 flip=68998 | inside_left=0 | 2.188252147s ns/round=218
+adj h=16    none       OV=OV=20895 | owner ent=92920 blk=9907080 flip=27378 | borr ent=428572 blk=9571428 flip=25518 | inside_left=0 | 2.21047807s ns/round=221
+adj h=16    sc-sc      OV=OV=0 | owner ent=251434 blk=9748566 flip=141600 | borr ent=332929 blk=9667071 flip=108187 | inside_left=0 | 2.264664568s ns/round=226
+adj h=16    f00-f00    OV=OV=0 | owner ent=479930 blk=9520070 flip=303705 | borr ent=668070 blk=9331930 flip=174329 | inside_left=0 | 2.158885085s ns/round=215
+adj h=1024  none       OV=OV=3848 | owner ent=52341 blk=4947659 flip=4723 | borr ent=5306 blk=4994694 flip=4630 | inside_left=0 | 1.346452913s ns/round=269
+adj h=1024  sc-sc      OV=OV=0 | owner ent=22200 blk=4977800 flip=14344 | borr ent=87228 blk=4912772 flip=14473 | inside_left=0 | 610.713962ms ns/round=122
+adj h=1024  f00-f00    OV=OV=0 | owner ent=71455 blk=4928545 flip=14398 | borr ent=21868 blk=4978132 flip=14076 | inside_left=0 | 534.556743ms ns/round=106

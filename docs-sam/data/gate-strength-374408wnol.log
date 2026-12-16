@@ -1,0 +1,31 @@
+### per-variant hold sweep, n=30M, split layout ###
+hold=0     sc-sc          n=30000000 hold=0 OVERLAPS=0
+hold=0     f00-f00        n=30000000 hold=0 OVERLAPS=0
+hold=0     w-w_w-w        n=30000000 hold=0 OVERLAPS=0
+hold=0     r-r_r-r        n=30000000 hold=0 OVERLAPS=0
+hold=0     none           n=30000000 hold=0 OVERLAPS=1919824
+hold=1     sc-sc          n=30000000 hold=1 OVERLAPS=0
+hold=1     f00-f00        n=30000000 hold=1 OVERLAPS=0
+hold=1     w-w_w-w        n=30000000 hold=1 OVERLAPS=0
+hold=1     r-r_r-r        n=30000000 hold=1 OVERLAPS=0
+hold=1     none           n=30000000 hold=1 OVERLAPS=5256322
+hold=16    sc-sc          n=30000000 hold=16 OVERLAPS=0
+hold=16    f00-f00        n=30000000 hold=16 OVERLAPS=0
+hold=16    w-w_w-w        n=30000000 hold=16 OVERLAPS=0
+hold=16    r-r_r-r        n=30000000 hold=16 OVERLAPS=0
+hold=16    none           n=30000000 hold=16 OVERLAPS=9495567
+hold=256   sc-sc          n=30000000 hold=256 OVERLAPS=0
+hold=256   f00-f00        n=30000000 hold=256 OVERLAPS=0
+hold=256   w-w_w-w        n=30000000 hold=256 OVERLAPS=0
+hold=256   r-r_r-r        n=30000000 hold=256 OVERLAPS=0
+hold=256   none           n=30000000 hold=256 OVERLAPS=700200
+hold=1024  sc-sc          n=30000000 hold=1024 OVERLAPS=0
+hold=1024  f00-f00        n=30000000 hold=1024 OVERLAPS=0
+hold=1024  w-w_w-w        n=30000000 hold=1024 OVERLAPS=0
+hold=1024  r-r_r-r        n=30000000 hold=1024 OVERLAPS=0
+hold=1024  none           n=30000000 hold=1024 OVERLAPS=234035
+hold=4096  hold=4096  hold=4096  w-w_w-w        n=30000000 hold=4096 OVERLAPS=0
+hold=4096  r-r_r-r        n=30000000 hold=4096 OVERLAPS=0
+hold=4096  none           n=30000000 hold=4096 OVERLAPS=67974
+
+--- Command finished with exit code: 0 ---

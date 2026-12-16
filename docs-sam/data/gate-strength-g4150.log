@@ -1,0 +1,12 @@
+### SUPERSEDED - DO NOT CITE: this batch ran concurrently with another probe pinned to harts 5/6,
+### so its OVERLAPS and ns/round values are contaminated. Replaced by gate-strength-g4primary.log
+### (JOB A and JOB B), which ran strictly serially. See fibmalloc-gate-strength-sam.md sec 3.0 note 1.
+### g4 SPLIT 150M hold=64 gap=0, ISA-should-fail fences + controls, harts 5/6
+none           OVERLAPS=2339971 | owner ent=5978406 blk=144021594 flip=2906265 | borr ent=13227507 blk=136772493 flip=3196000 | inside_left=0 | 17.169961926s ns/round=114
+f00-f00        OVERLAPS=0 | owner ent=19343308 blk=130656692 flip=83558 | borr ent=3133096 blk=146866904 flip=72333 | inside_left=0 | 26.962797538s ns/round=179
+w-w_w-w        OVERLAPS=0 | owner ent=3430025 blk=146569975 flip=162862 | borr ent=10859537 blk=139140463 flip=137683 | inside_left=0 | 21.494030231s ns/round=143
+r-r_r-r        OVERLAPS=0 | owner ent=10121276 blk=139878724 flip=143789 | borr ent=3520416 blk=146479584 flip=86725 | inside_left=0 | 20.58390872s ns/round=137
+acq-acq        OVERLAPS=0 | owner ent=14939668 blk=135060332 flip=242117 | borr ent=3593463 blk=146406537 flip=217222 | inside_left=0 | 23.056501433s ns/round=153
+rel-rel        OVERLAPS=0 | owner ent=5626721 blk=144373279 flip=1170511 | borr ent=4662693 blk=145337307 flip=1463468 | inside_left=0 | 15.533226315s ns/round=103
+acqrel-acqrel  OVERLAPS=0 | owner ent=8463497 blk=141536503 flip=843241 | borr ent=4321631 blk=145678369 flip=1078592 | inside_left=0 | 15.77210213s ns/round=105
+sc-sc          

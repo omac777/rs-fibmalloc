@@ -1,0 +1,9 @@
+### 150M rounds, batch 1 (fences that ISA says should FAIL) ###
+f00-f00        n=150000000 hold=64 OVERLAPS=0 | owner ent=133787 blk=149866213 flip=64862 | borr ent=1037007 blk=148962993 flip=54471 | inside_left=0 | 15.289657669s ns/round=101
+w-w_w-w        n=150000000 hold=64 OVERLAPS=0 | owner ent=107159 blk=149892841 flip=49053 | borr ent=604739 blk=149395261 flip=73798 | inside_left=0 | 15.06734964s ns/round=100
+r-r_r-r        n=150000000 hold=64 OVERLAPS=0 | owner ent=175149 blk=149824851 flip=45317 | borr ent=756459 blk=149243541 flip=94496 | inside_left=0 | 15.100725924s ns/round=100
+acq-acq        n=150000000 hold=64 OVERLAPS=0 | owner ent=73450 blk=149926550 flip=26029 | borr ent=644517 blk=149355483 flip=41777 | inside_left=0 | 15.129988486s ns/round=100
+rel-rel        n=150000000 hold=64 OVERLAPS=0 | owner ent=143770 blk=149856230 flip=81441 | borr ent=810947 blk=149189053 flip=88654 | inside_left=0 | 15.128774579s ns/round=100
+acqrel-acqrel  n=150000000 hold=64 OVERLAPS=0 | owner ent=118972 blk=149881028 flip=58492 | borr ent=380959 blk=149619041 flip=57001 | inside_left=0 | 15.016330657s ns/round=100
+
+--- Command finished with exit code: 0 ---
