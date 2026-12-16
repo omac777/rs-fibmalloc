@@ -3030,6 +3030,290 @@ impl ArenaState {
         Some(NonNull::from(&mut w.runs[at]))
     }
 
+    // ------------------------------------------------------------------ arena.hpp:462-467, 470-481, 494-497, 536-549
+    //
+    // The `take_parked` chain, pulled forward from U4 into U3b by
+    // `docs-sam/fibmalloc-arena-lane-sam.md` section 2 item 4: `take_parked` is the only consumer of
+    // a parked run and it reaches `spill_hot` -> `store_slot` -> `vacate_slot`, so those three come
+    // with it to close the dependency chain inside one build step rather than leaving a `TODO(U4)`
+    // hole in the middle of U3. `store_slot` bottoms out in `Magazine::put` (`runs.rs:655`, already
+    // shipped) and `vacate_slot` in `release_run`/`list_run` (both already landed above), so nothing
+    // new state is introduced; the only new field reads are `r.magazine`, `r.used`, `r.retired`,
+    // `r.vacant_bits` and `r.window`, all U1 storage.
+
+    /// Return one run's grant to the tree by resolving its window from `r.window`, the form U3b
+    /// needs when a caller reaches a run by pointer rather than by page.
+    ///
+    /// [`Self::release_run`] deliberately takes `(&mut Window, page)` instead of a `&mut Run`, for
+    /// the two reasons spelled out at its own doc: aliasing, and the fact that `r.window` is `None`
+    /// for a page that was never granted. Both reasons still hold here, but these callers *do* have a
+    /// granted run in hand: `vacate_slot` (`:475`) and `quarantine_run` (`:712`) are reached only from
+    /// the alloc/free paths, so `r.window` is populated by [`Self::reserve_run`] (`arena.rs:2997`).
+    /// The page is recovered as `nodes[r.node].start`, the fallback `release_run`'s doc names for
+    /// exactly these two call sites (the same value its `:409` uses).
+    ///
+    /// A run with no window is refused, not silently released: upstream dereferences `*r.window`
+    /// (`:403`), which cannot be sound for a hand-built state, so the debug assertion names it.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "production caller is vacate_slot, below; more paths in U4")
+    )]
+    fn release_run_for(&mut self, r: &mut Run, discard_idle: bool) {
+        let Some(mut w_ptr) = r.window else {
+            debug_assert!(
+                false,
+                "release_run_for: run at rank {} has no window; cannot resolve the sheet to release into",
+                r.rank
+            );
+            return;
+        };
+        // `nodes[r.node].start` is the page within the window the run begins on. `r.node` is a `u16`
+        // the tree wrote; node 0 is the null node and an out-of-range id names no node, so the release
+        // is skipped (the same policy `release_run` applies to an out-of-range node). In range,
+        // `start` is below `FIB_UNITS` by the ladder bound `release_run` relies on, so the page is safe.
+        let nodes = &crate::topology::TOPOLOGY.nodes[..];
+        let node_id = usize::from(r.node);
+        if node_id == 0 || node_id >= nodes.len() {
+            debug_assert!(false, "release_run_for: run node {node_id} is not a real node");
+            return;
+        }
+        let page = usize::from(nodes[node_id].start);
+        // SAFETY: `w_ptr` is `r.window`, which [`Self::reserve_run`] set to a live tracked window and
+        // never clears, so it is in this arena's list. The `&mut Window` from `w_ptr` cannot alias
+        // `&mut self`: windows are separately mapped from `ArenaState` (the standing `release_run`
+        // argument), so `release_run`'s `(&mut self, &mut Window)` pair is a legal split here too.
+        let w = unsafe { w_ptr.as_mut() };
+        self.release_run(w, page, discard_idle);
+    }
+
+    /// Cache a freed slot in its run's magazine, or fall through to [`Self::vacate_slot`],
+    /// `store_slot` (`:494`-`:497`).
+    ///
+    /// ```cpp
+    /// if ( !recent[r.magazine].put(p, r, slot) ) vacate_slot(r, slot);
+    /// ```
+    ///
+    /// One line of substance. `Magazine::put` returns false when the pile is full, and that refusal
+    /// is the whole condition: a full magazine means the slot is not cheaply cacheable, so it goes
+    /// back to the run's own vacancy bitmap instead. The index is `r.magazine`, a raw `u8`
+    /// (`runs.rs:327`) against a `CLASS_MAGAZINES`-entry array; an out-of-range magazine cannot index
+    /// `recent`, so the put is skipped and the slot is vacated, which is the correct handling for a
+    /// run with no magazine rather than a fold onto a neighbouring class.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "production caller is spill_hot, below; take_slot adds the rest"
+        )
+    )]
+    fn store_slot(&mut self, p: *mut u8, r: &mut Run, slot: usize) {
+        let mag = usize::from(r.magazine);
+        if mag < self.recent.len() {
+            // `:496`. `put` takes `&Run` for the run tag it stores in the cache slot; we hold
+            // `&mut Run` and pass the shared reborrow.
+            if self.recent[mag].put(p, &*r, slot) {
+                return;
+            }
+        } else {
+            debug_assert!(
+                false,
+                "store_slot: magazine {mag} is outside the {}-entry recent array",
+                self.recent.len()
+            );
+        }
+        self.vacate_slot(r, slot);
+    }
+
+    /// Return a single slot to its run's vacancy bitmap, re-listing the run if it became non-full,
+    /// `vacate_slot` (`:470`-`:481`).
+    ///
+    /// ```cpp
+    /// r.vacant_bits[slot/64] |= u64{1} << (slot % 64);
+    /// if ( !--r.used && !r.retired ) {
+    ///   if ( vacant[r.cls] && vacant[r.cls] != &r ) { release_run(r); return; }
+    ///   vacant[r.cls] = &r;
+    /// }
+    /// if ( !r.listed ) list_run(r);
+    /// ```
+    ///
+    /// The bitmap word is `slot / 64` over a two-word `[u64; 2]` (`runs.rs:305`), so a slot at or
+    /// beyond 128 is a logic error upstream shares; it is debug-asserted and, in release, skipped
+    /// rather than folded, because indexing the wrong word would set another slot's bit.
+    ///
+    /// `!--r.used` is decrement-then-test on a `u16`, so a wrapping decrement followed by a zero test
+    /// (underflow is a bookkeeping bug elsewhere; a debug panic would hide it behind a different
+    /// failure and saturating would keep a wrong count, per the `Magazine::evict` precedent).
+    /// `r.retired` is a `u16` count of slots awaiting reclaim (`runs.rs:320`), so upstream's
+    /// `!r.retired` becomes `r.retired == 0`, the same zero test used at `arena.rs:1928`.
+    ///
+    /// The `vacant[r.cls]` arm is the substantive one: a run that has just emptied becomes that
+    /// class's single vacancy-representative, unless another run already holds the slot, in which
+    /// case this redundant emptied run is released whole to the tree. The comparison is by pointer
+    /// identity against the stored `NonNull`, so `r` is never dereferenced through `vacant`.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "production caller is store_slot, above; cache_slot adds the rest"
+        )
+    )]
+    fn vacate_slot(&mut self, r: &mut Run, slot: usize) {
+        // `:472`.
+        if slot < 128 {
+            r.vacant_bits[slot / 64] |= 1u64 << (slot % 64);
+        } else {
+            debug_assert!(false, "vacate_slot: slot {slot} exceeds the two-word vacant bitmap");
+        }
+        // `:473`, decrement then test for zero.
+        r.used = r.used.wrapping_sub(1);
+        if r.used == 0 && r.retired == 0 {
+            let cls = usize::from(r.cls);
+            if cls < FIB_CLASSES {
+                // `r_id` is a handle for identity only; parked across `release_run_for` it is not
+                // dereferenced, and the run it names is `r` itself (borrowed mutably below).
+                let r_id = NonNull::from(&mut *r);
+                // `:474`-`:477`: another run already represents this class, so this emptied run is
+                // redundant and goes back to the tree, and the function returns before re-listing.
+                if let Some(v) = self.vacant[cls]
+                    && v != r_id
+                {
+                    self.release_run_for(r, true);
+                    return;
+                }
+                // `:478`: this run becomes the class's vacant representative.
+                self.vacant[cls] = Some(r_id);
+            } else {
+                debug_assert!(
+                    false,
+                    "vacate_slot: class {cls} is outside the {FIB_CLASSES}-entry vacant array"
+                );
+            }
+        }
+        // `:480`: a run that was full and unlink'd is reachable by `take_slot` again only once re-listed.
+        if !r.listed {
+            self.list_run(r);
+        }
+    }
+
+    /// Flush the one-slot fast path back into its run's magazine, `spill_hot` (`:462`-`:467`).
+    ///
+    /// ```cpp
+    /// auto item = hot; hot = {}; store_slot(item.ptr, *item.run, item.slot);
+    /// ```
+    ///
+    /// The copy-then-reset order is load-bearing: `hot` must be empty before `store_slot` runs, so a
+    /// `store_slot` -> `vacate_slot` -> `release_run` chain that tests `hot.run == &r` (`:416`) sees
+    /// it already cleared. Reading the slot from the copied `item` keeps that invariant true even
+    /// though `store_slot` takes the run mutably. The reset is `HotSlot::default()`, the same whole
+    /// `hot = {}` assignment `release_run` uses (`arena.rs:2194`).
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "production callers are take_slot/take_parked; wired further in U4"
+        )
+    )]
+    fn spill_hot(&mut self) {
+        let item = self.hot;
+        self.hot = HotSlot::default();
+        // The C++ gates the *caller* on `hot.available` (`:521`, `:545`); `spill_hot` itself assumes a
+        // run is present. A held slot with no run is representable but nonsensical, so it is asserted
+        // rather than dereferenced.
+        let Some(mut run_ptr) = item.run else {
+            debug_assert!(!item.available, "spill_hot: hot.available is set but hot.run is null");
+            return;
+        };
+        // SAFETY: `item.run` names the run `hot` was last assigned, which is live (a run is dropped
+        // only when its window is discarded, and `release_run` clears `hot.run` when it releases the
+        // hot run). `&mut Run` into a window cannot alias `&mut self` for the standing reason.
+        let r = unsafe { run_ptr.as_mut() };
+        self.store_slot(item.ptr, r, item.slot as usize);
+    }
+
+    /// Grant a parked run back out as a whole chunk, `take_parked` (`:536`-`:549`).
+    ///
+    /// ```cpp
+    /// parked[rank] = r.next; --parked_count[rank]; r.next = nullptr; r.parked = false;
+    /// r.set(0, true); r.used = 1;
+    /// if constexpr (hot_enabled) { if (hot.available) spill_hot(); hot = { r.address, &r, 0, false }; }
+    /// return { r.address, r.capacity };
+    /// ```
+    ///
+    /// This is the inverse of [`Self::park`] and the only consumer of `parked[]`: `whole` (`:578`) and
+    /// `__hot_pop` (`:982`) pop a parked run of a requested rank and hand it back as a live grant.
+    /// Being that consumer is why the whole `spill_hot` -> `store_slot` -> `vacate_slot` chain was
+    /// pulled into U3b; without it this body would reach a later sub-unit.
+    ///
+    /// # Deviations
+    ///
+    /// 1. `parked[rank]` and `parked_count[rank]` are indexed by the **argument** `rank`, matching
+    ///    upstream (`:538`-`:539`), *not* `r.rank`. `park` inserts at `r.rank`, so the two agree for
+    ///    any run `park` placed, but a caller drives this by its requested rank. An out-of-range
+    ///    `rank` is refused with [`Chunk::EMPTY`] rather than indexing past the arrays.
+    /// 2. `r.set(0, true)` needs the window. Upstream reaches it through `r->window->live_objects`;
+    ///    [`crate::runs::Run::set`] takes the `&Window` as an argument (`runs.rs:415`), and `r.window`
+    ///    is the grant-path field ([`Self::reserve_run`], `arena.rs:2997`). A parked run came from a
+    ///    grant, so the field is set; if it somehow is not, the set is skipped under a debug
+    ///    assertion (the liveness byte would still move, only the `live_objects` count would not).
+    /// 3. The returned length widens `r.capacity` (`u32`, `runs.rs:309`) to the C++ `chunk::size_type`.
+    ///
+    /// The `hot` write order mirrors `reserve_run`'s: the run's own fields are finalised before
+    /// [`Self::spill_hot`] runs, so the run `hot` ends up naming (this `r`) is fully initialised, and
+    /// any prior hot owner (a different run) is flushed with `hot` already cleared.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "production callers are whole/__hot_pop; those are U4/U8")
+    )]
+    pub fn take_parked(&mut self, r: &mut Run, rank: usize) -> Chunk {
+        if rank >= RANK_COUNT {
+            debug_assert!(
+                false,
+                "take_parked: rank {rank} is outside the {RANK_COUNT}-entry parked arrays"
+            );
+            return Chunk::EMPTY;
+        }
+        // `:538`: pop `r` off the head of `parked[rank]` by re-pointing the head at its successor.
+        self.parked[rank] = r.next;
+        // `:539`. Saturating: the count is maintained by `park`/`reserve_run` and should never be zero
+        // here (the caller popped a non-null head), but a mismatched hand-built state must not wrap.
+        self.parked_count[rank] = self.parked_count[rank].saturating_sub(1);
+        // `:540`-`:541`: `r` is now detached from the parked list and no longer flagged parked.
+        r.next = None;
+        r.parked = false;
+        // `:542` `r.set(0, true)`: slot 0 is the whole grant, mark it live and bump the window's
+        // live-object count. The return value ("window became empty") drives a trim, which a grant
+        // does not consult, so it is dropped. Deviation 2 above covers a missing window.
+        if let Some(wp) = r.window {
+            // SAFETY: `r.window` names the tracked window this run was granted from and never
+            // cleared. `wp` is a copy of the `NonNull` out of `r.window`, so it borrows neither `r`
+            // nor `self`; the shared `&Window` lives only across `set`, which takes `&self` and
+            // touches no `&mut self` state (it bumps `live_objects`, an `AtomicUsize`). The C++ does
+            // the same write through a raw `window->live_objects` while holding only `&r`.
+            let w = unsafe { wp.as_ref() };
+            let _ = r.set(0, true, w);
+        } else {
+            debug_assert!(false, "take_parked: parked run has no window; live_objects not bumped");
+        }
+        // `:543`: one live unit (the whole run).
+        r.used = 1;
+        // `:544`-`:547`, inside `if constexpr (hot_enabled)`, true on this profile. Flush any prior hot
+        // owner first (a *different* run, back to its own magazine), then adopt this run as the new hot
+        // slot, marked not-available (`{ ..., false }`) exactly as upstream and as `take_slot` `:522`.
+        if HOT_ENABLED {
+            if self.hot.available {
+                self.spill_hot();
+            }
+            self.hot = HotSlot {
+                ptr: r.address,
+                run: Some(NonNull::from(&mut *r)),
+                slot: 0,
+                available: false,
+            };
+        }
+        // `:548`.
+        Chunk { ptr: r.address, len: usize::try_from(r.capacity).unwrap_or(usize::MAX) }
+    }
+
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
     ///
     /// Upstream's guard is `if ( spare.base )` (`:100`) - a raw-pointer null test, not a length test - and the
