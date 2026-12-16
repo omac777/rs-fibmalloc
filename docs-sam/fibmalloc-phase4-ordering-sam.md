@@ -398,3 +398,20 @@ Two hazards came out of actually running it this way, both worth repeating.
     than from reading. The generalisable rule: when an error looks systematic, the systematic claim is the
     thing under test, not the thing to apply; and a lane that self-reports "every X was wrong" has handed the
     reviewer a bulk change far harder to verify than the single line that started it.
+
+13. **A review verdict has an expiry date, and I resent an expired one as though it were current.** After
+    the arena lane grew its file from 823 to 1048 lines, I repeated my earlier isolated-compile finding ("15
+    clippy errors: 9 missing-doc fields, 2 unnecessary qualifications, ...") in the next message, without
+    re-running anything. The line numbers in that list no longer existed in the file they were being quoted
+    against; `:445` was a blank comment line and `:232` was a struct field. Re-compiling the current file
+    cleanly gave **zero** errors: the lane had fixed all fifteen, adopted the module-level
+    `#![allow(unsafe_code, reason = ...)]` convention, and added 380 lines of tests. So my message told a
+    worker to fix things it had already fixed, which wastes a lane's time and, worse, trains it to discount
+    review findings. The mechanical cause was reusing a conclusion instead of re-deriving it, and the reason
+    it survived my own check is that a stale verdict still *reads* correctly. Two rules follow. A verdict
+    must carry the artifact it was measured against (file length or commit), and if that artifact has moved,
+    the verdict is re-run, not re-sent. And when verifying a worker's file myself, the harness must contain
+    everything the module graph references: my first probe copied `arena.rs` but not the `arena_test.rs` it
+    declares via `#[path]`, so `cargo fmt -- --check` returned rc=1 for a *missing file*, which I very nearly
+    reported to the lane as formatting drift. Confirm which diagnostic you are actually looking at before
+    naming it.

@@ -104,13 +104,16 @@ implements them, and any hand-written fence must be `rw,rw` / `r,rw` / `rw,w`.
 From any directory with `clang`/`llvm-mc` from this toolchain:
 
 ```sh
-printf '.text\nfence.tso\nfence rw,rw\nfence r,rw\nfence rw,w\n' > f.s
-llvm-mc -triple=riscv64 -show-encoding f.s          # the four encodings above
-as -o g.o f.s && objdump -s -j .text g.o            # GNU binutils: 0f003083 0f003003
-clang --target=riscv64 -c d.s -o d.o                # d.s contains .word 0x8340000f
-llvm-objdump -d d.o                                 # prints .word, i.e. not a known insn
-printf 'pub fn w(f:&std::sync::atomic::AtomicBool){while !f.load(std::sync::atomic::Ordering::Relaxed){std::hint::spin_loop()}}' > x.rs
-rustc -O --emit=asm --crate-type=lib x.rs -o x.s && grep -n 'option\|pause' x.s   # +zihintpause, then pause
+cd "$JCODE_SCRATCH_DIR"   # throwaway names, all with the -sam marker
+printf '.text\nfence.tso\nfence rw,rw\nfence r,rw\nfence rw,w\n' > fence-sam.s
+llvm-mc -triple=riscv64 -show-encoding fence-sam.s      # the four encodings above
+as -o fence-sam.o fence-sam.s && objdump -s -j .text fence-sam.o   # 0f003083 0f003003
+printf '.text\n.word 0x8340000f\n' > bad-sam.s
+clang --target=riscv64 -c bad-sam.s -o bad-sam.o
+llvm-objdump -d bad-sam.o                               # prints .word, not a known insn
+printf 'pub fn w(f:&std::sync::atomic::AtomicBool){while !f.load(std::sync::atomic::Ordering::Relaxed){std::hint::spin_loop()}}' > spin-sam.rs
+rustc -O --emit=asm --crate-type=lib --crate-name=spin_sam spin-sam.rs -o spin-sam.s
+grep -n 'option\|pause' spin-sam.s                      # +zihintpause, then pause
 ```
 
 Note: there is no `riscv64-*-as` cross-prefix binary installed here. Because the host is riscv64, the
