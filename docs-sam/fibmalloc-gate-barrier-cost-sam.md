@@ -48,7 +48,8 @@ repeats, spread over 5 repeats given).
 | **fences only** (`membarrier` call removed) | 29.8 ns | **48.3 ns** (48.3..48.6) | **304.2 ns** (304..318) |
 
 - borrower, uncontended: **10.9x**
-- borrower, contended: **16.4x**
+- borrower, contended: **16.4x** (single point estimate; an independent re-run measured a 3.9x-20x range on this
+  board and this figure should not be quoted as fixed - see `fibmalloc-gate-lane-sam.md` section 10)
 - owner path: unchanged, as expected (it never calls `membarrier`), and it stays ~30 ns.
 
 The contended column has a second reading that matters more than the borrower's own latency. In the same timed
@@ -137,14 +138,25 @@ expedited arm for upstream fidelity, the finding still stands: on this hardware 
 10.9x slower than plain fencing, and upstream's comment at `fib_gate.hpp:13-15` describes an x86-shaped trade that
 does not transfer to RVWMA.
 
-### 4.4 Outcome: variant A adopted (2026-12-15)
+### 4.4 Outcome: adopted, then refined (2026-12-15)
 
-The coordinator applied exactly this patch. `Exclusive::new` now reads
-`if injected_barrier.is_some() && gate.resolve_expedited() {`, byte-identical to
-`probes-sam/variantA-skip-prod-membarrier.patch`. Re-verified on the board after
-adoption: 98 unit + 11 integration pass, `clippy --all-targets -- -D warnings` exit 0,
-so the patch needs no companion test edits. The two section 4.2 doc-comment tweaks
-remain optional editorial.
+The coordinator applied this patch and then replaced its condition. The merged tree does **not** read
+`if injected_barrier.is_some() && gate.resolve_expedited()`; it reads, at `gate.rs:424`:
+
+```rust
+if injected_barrier.is_some() || (PRODUCTION_MEMBARRIER && gate.resolve_expedited()) {
+```
+
+with `const PRODUCTION_MEMBARRIER: bool = false` (`gate.rs:88`). Same behaviour on the production path, better
+provenance: the `&&` form gated the arm off the *injected argument*, so `unwrap_or_else(private_expedited)` had no
+reachable caller at all (the short-circuit skips `resolve_expedited()` when the argument is `None`, and inside the
+arm the argument is always `Some`). The constant instead keeps upstream's whole shape, precondition and
+syscall-failure return included, one word away. `probes-sam/variantA-skip-prod-membarrier.patch` is preserved as
+the audit's proposal and no longer applies.
+
+The re-verification in this section (98 unit + 11 integration, clippy exit 0) was correct against `5440c95` at the
+time it ran. On merged master the lib count is 102, because the mpsc lane added 4 unit tests.
+Decision and an independent reproduction: `fibmalloc-gate-lane-sam.md` section 10.
 
 ## 5. Test strength, and the trap I hit
 

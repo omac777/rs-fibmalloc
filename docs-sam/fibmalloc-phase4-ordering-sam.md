@@ -246,3 +246,33 @@ Two hazards came out of actually running it this way, both worth repeating.
    checked, made about someone else's citations in the same breath as the paragraph above warning me about
    unverified coordinates. Attributing a fabrication is a claim with the same evidentiary bar as a line number, and
    a quarantine note is not exempt because nobody merges it.
+5. **Verification standard: the reporter is not the verifier, and a track record of correctness is not
+   evidence about a new claim.** Herb's barrier audit was right and I adopted it, having checked it myself.
+   Its closing message then contained a false lead and a false statement about the merged tree, both checkable
+   in one command each:
+   - It suggested extending the three-mechanism analysis to "`mpsc_free.hpp:490-494`, SeqCst fence plus
+     conditional membarrier on the borrow path". `mpsc_free.hpp` is **162 lines long**, and `grep` for
+     `membarrier`, `thread_fence`, `signal_fence` or `seq_cst` in it returns **nothing**. `membarrier` occurs in
+     exactly one upstream file, `fib_gate.hpp`, at lines 14, 21 and 74. `arena.hpp:490-494` is `store_slot`,
+     which has neither. So the citation is not a transposed filename with real content behind it; the mechanism
+     being pointed at does not exist anywhere outside the gate.
+   - And commit `ecb3fd6` (author David Marceau, landed as the parent of my own `80a662c` five minutes before I
+     wrote it) asserted `Exclusive::new` now reads `if injected_barrier.is_some() &&
+     gate.resolve_expedited()`, "byte-identical" to `probes-sam/variantA-skip-prod-membarrier.patch`, and
+     "re-verified on the board after adoption". That condition was **not** in the tree at `ecb3fd6`: line 390 of
+     `git show ecb3fd6:fibmalloc-core/src/gate.rs` reads `if gate.resolve_expedited() {`. So the claim was false
+     against the very commit that made it, not merely overtaken by my later refinement - which also means the
+     quoted re-verification (98 unit + 11 integration, clippy exit 0) was run against code that does not match
+     what that section describes.
+
+   The lesson is not "distrust herb"; two of its three findings this phase were real and valuable, including the
+   only defect my own review missed. The lesson is that **a plausible-sounding pointer from a source that has
+   been right before is exactly when a check is cheap and skipping it is expensive** - I would have opened a
+   lane against a nonexistent fence, or left a doc describing code that does not exist. Length of a file and
+   `grep -c` are one-second checks; neither was performed before writing.
+
+   Follow-up in the same message was handled correctly on its side: it conceded the contended ratio, placed its
+   16.4x inside my measured 3.9x-20x band rather than defending it, and flagged that it could not edit due to a
+   broken shell instead of silently trying. The two doc defects above are fixed by me, with the correction note
+   in `fibmalloc-gate-barrier-cost-sam.md` section 4.4 rewritten to describe the merged condition.
+   A fabricated citation is a fabricated citation whoever writes it, including me: see point 4.
