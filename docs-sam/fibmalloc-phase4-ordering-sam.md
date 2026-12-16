@@ -472,3 +472,16 @@ Two hazards came out of actually running it this way, both worth repeating.
     artifact path, the profile, and the environment variable that selects the output directory, because two
     files with the same name in two target dirs are indistinguishable in a table of counts and will be merged
     into a narrative about inlining or nondeterminism rather than about which binary was opened.
+
+    The same error recurred one commit later, in the accounting of the citation checker rather than in the
+    fences. The absent count fell 80 → 42 across the U1 merge and I wrote "37 of the 38 are arena citations,
+    the other is `spin-sam.rs` which exists because I ran the repro block". Wrong twice. Set-differencing the
+    two logs (`comm -23` and `comm -13`) gives **40 entries resolved and 2 newly absent**, which reconciles as
+    80 − 40 + 2 = 42; my arithmetic had assumed one direction only. Of the 40, 38 are `arena.rs` /
+    `arena_test.rs` citations that stopped being speculative when U1 landed. The other 2 are the `spin-sam.rs`
+    pair at `riscv-fence-encodings-sam.md:137/138` leaving the set, which is not the same file becoming real:
+    I had edited the document, so the identical pair re-entered at `:239/240` as the 2 newly absent entries. My
+    claim that running the repro block made it resolve was wrong — the checker looks in the repo, not in
+    `$JCODE_SCRATCH_DIR`, so that citation is absent by construction and always will be. The fix was to recount
+    rather than re-read my own prose: a diff of two sorted logs is a check, and a number reconstructed from
+    memory of what I meant to measure is not.
