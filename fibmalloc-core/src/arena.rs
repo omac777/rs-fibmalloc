@@ -1776,7 +1776,10 @@ impl ArenaState {
     /// second `&mut Run` into the same list is live at the same time. Every caller obtains the run out of
     /// `active[r.cls]`, and the lists here are arena-owned, single-threaded under the gate, and acyclic, which is
     /// the same trust [`Self::list_run`] and U3b's eviction walk place in the links.
-    #[cfg_attr(not(test), allow(dead_code, reason = "first production caller is U3b's release_run/evict path"))]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "first production caller is U3b's release_run/evict path")
+    )]
     pub fn unlink_run(&mut self, r: &mut Run) -> bool {
         if !r.listed {
             // `:209`.
@@ -1827,7 +1830,10 @@ impl ArenaState {
     /// `config.rs:162`) - the array is sized for the whole table, not for the four provisioned tiers. A `cls`
     /// outside that is a corrupt run: the debug assert names it and the early return keeps a release build from
     /// writing out of bounds.
-    #[cfg_attr(not(test), allow(dead_code, reason = "first production caller is U3b's release_run path"))]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "first production caller is U3b's release_run path")
+    )]
     pub fn list_run(&mut self, r: &mut Run) {
         debug_assert!(
             usize::from(r.cls) < FIB_CLASSES,
@@ -1882,13 +1888,12 @@ impl ArenaState {
     /// Never. Both indexes are bounded: `end` clamped to the run array, `cls` to `FIB_CLASSES - 1` for the demand
     /// read, the slot loop to [`crate::config::RUN_SLOTS`] against [`Run`]'s fixed `live` array, and `first` goes
     /// through `get()` so a caller passing `first > runs.len()` yields an empty iteration rather than a panic.
-    #[cfg_attr(not(test), allow(dead_code, reason = "first production caller is U3b's reclaim_subtree"))]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "first production caller is U3b's reclaim_subtree")
+    )]
     pub fn can_reclaim(&self, w: &Window, first: usize, end: usize) -> bool {
-        for r in w
-            .runs
-            .get(first..end.min(w.runs.len()))
-            .unwrap_or(&[][..])
-        {
+        for r in w.runs.get(first..end.min(w.runs.len())).unwrap_or(&[][..]) {
             // `:233`. Node id 0 is the reserved nil sentinel (`config.rs:48`), i.e. "not in the tree".
             if r.node == 0 {
                 continue;
@@ -1947,7 +1952,10 @@ impl ArenaState {
     /// The counter increment is saturating rather than wrapping: a `parked_count` that wraps to a small value
     /// silently agrees with neither the list length nor the limit test, which is worse than a stalled count.
     /// Unreachable unless the list is already corrupt, since the limit is 256 and the counter is 32-bit.
-    #[cfg_attr(not(test), allow(dead_code, reason = "first production callers are U3b's cache_whole/release_run"))]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "first production callers are U3b's cache_whole/release_run")
+    )]
     pub fn park(&mut self, r: &mut Run) -> bool {
         let rank = usize::from(r.rank);
         if rank >= RANK_COUNT {
