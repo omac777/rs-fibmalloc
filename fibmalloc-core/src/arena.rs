@@ -1906,7 +1906,11 @@ impl ArenaState {
     /// through `get()` so a caller passing `first > runs.len()` yields an empty iteration rather than a panic.
     #[cfg_attr(
         not(test),
-        allow(dead_code, reason = "first production caller is U3b's reclaim_subtree")
+        allow(
+            dead_code,
+            reason = "only production caller so far is reclaim_for's whole-window scan, below; reserve_run \
+            and discard_window/purge still have to reach it"
+        )
     )]
     pub fn can_reclaim(&self, w: &Window, first: usize, end: usize) -> bool {
         for r in w.runs.get(first..end.min(w.runs.len())).unwrap_or(&[][..]) {
@@ -2129,7 +2133,11 @@ impl ArenaState {
     /// Recorded as such rather than papered over by an extra parameter here.
     #[cfg_attr(
         not(test),
-        allow(dead_code, reason = "first production caller is the next unit's evict/reclaim arms")
+        allow(
+            dead_code,
+            reason = "only production caller so far is reclaim_for's release loop, below; reserve_run, \
+            park/teardown and discard_window still have to reach it"
+        )
     )]
     pub fn release_run(&mut self, w: &mut Window, page: usize, discard_idle: bool) {
         if page >= FIB_UNITS {
@@ -2238,7 +2246,7 @@ impl ArenaState {
 
         // `:426`-`:427`. Both counters are `u16` (`runs.rs:485`, `:487`) and both go down by amounts
         // the grant itself added, so a borrow past zero means the bookkeeping was already wrong; the
-        // saturating form is chosen for the same reason `park`'s count is (`arena.rs:1968`-`:1970`) - a
+        // saturating form is chosen for the same reason `park`'s count is (`arena.rs:1972`-`:1974`) - a
         // clamped counter stalls reclaim, a wrapped one can discard a window that still has runs on it.
         debug_assert!(
             usize::from(w.pages_in_use) >= units && w.runs_in_use >= 1,
@@ -2359,7 +2367,8 @@ impl ArenaState {
         not(test),
         allow(
             dead_code,
-            reason = "first production callers are U3b's discard_window/purge, which are not wired yet"
+            reason = "only production caller so far is reclaim_for's whole-window evict, below; \
+            discard_window/purge are not wired yet"
         )
     )]
     pub(crate) fn evict(&mut self, w: &mut Window, whole: bool, first: usize, end: usize) {
@@ -2493,7 +2502,7 @@ impl ArenaState {
             // The rank comes from the node, as upstream does at `:1241`, not from `run.rank`. They agree for
             // any run `reserve_run` produced - it sets `r.rank = rank` (`:331`) from the value it took out
             // of the tree at `:322` - but the tree is what has to stay consistent, so its record wins. Same
-            // choice and same reasoning as `release_run` at `arena.rs:2088`.
+            // choice and same reasoning as `release_run` at `arena.rs:2092`.
             let rank = match nodes.get(usize::from(run.node)) {
                 Some(n) => usize::from(n.rank),
                 None => continue,
@@ -2511,13 +2520,13 @@ impl ArenaState {
             // only (`:454`, `:480`, `:803`). So a parked run has `cls == 0` and is never `listed`.
             //
             // [`Self::park`] documents that *its own* caller may park a linked run without unlinking
-            // (`arena.rs:1962`), which is the same hole upstream leaves and closes at the callsites instead.
+            // (`arena.rs:1966`), which is the same hole upstream leaves and closes at the callsites instead.
             // Keeping upstream's order keeps the two implementations identical where they are observable;
             // swapping it would make a caller bug corrupt the parked list here and not there.
             if run.listed {
                 self.unlink_run(run);
             }
-            // `:1242`-`:1249`. The parked list is singly-linked through `next` alone (`arena.rs:1947`), so
+            // `:1242`-`:1249`. The parked list is singly-linked through `next` alone (`arena.rs:1951`), so
             // removal is a predecessor walk and there is no `prev` to lean on.
             if run.parked {
                 // Upstream's `while ( *link != &r ) link = &(*link)->next;` (`:1244`) assumes membership and
@@ -2612,6 +2621,116 @@ impl ArenaState {
                 }
             }
         }
+    }
+
+    /// Try to free enough runs to satisfy `rank`, `reclaim_for` (`:275`-`:293`).
+    ///
+    /// Walks the window list looking for a sheet the whole of which can be reclaimed, and
+    /// releases all of its runs in place. This is the whole-window reclaim path; the partial
+    /// path (`reclaim_subtree`, `:246`-`:273`) that reclaims one subtree is not ported because
+    /// `SUBTREE_RECLAIM` is `false` in the shipped riscv64 profile and hard-asserted off at
+    /// [`crate::config::SUBTREE_RECLAIM`] (`config.rs:448`). Upstream's `if constexpr
+    /// (__fib_subtree_reclaim)` at `:283`-`:284` is therefore a compile-time no-op, so the
+    /// `continue` at `:285` is unconditional here. This is represented by the comment at the
+    /// call site rather than a dead call, so a later flip of the config constant shows up as a
+    /// missing symbol instead of silently staying inert.
+    ///
+    /// Two independent budgets bound the walk, both from `:278`:
+    /// - `links` (8): the number of windows stepped over, decremented once per iteration in the
+    ///   loop increment (`:279`), so it also charges skipped windows. This is the traversal cost
+    ///   ceiling, keeping a long free list from making allocation unbounded.
+    /// - `candidates` (2): the number of windows that pass the eligibility filter at `:280`,
+    ///   decremented only after a window is *not* skipped (`:281`). This is the work ceiling.
+    ///
+    /// A skipped window consumes a `links` unit but not a `candidates` unit, so eight cold or
+    /// oversized windows can exhaust the walk before two eligible ones are examined. That is
+    /// upstream's behaviour and the port keeps it: `links` bounds how far we look, `candidates`
+    /// bounds how hard we try.
+    ///
+    /// # Safety
+    ///
+    /// Requires the same window-list integrity as [`Self::discard_window`]: `self.windows` is
+    /// either null or a chain of live, consistently linked, region-allocated windows, none of
+    /// which is the borrow passed elsewhere. Windows are reached through `NonNull` and live in
+    /// region memory, not inside `self`, so the `&mut Window` obtained here does not alias
+    /// `&mut self`, which is what lets [`Self::evict`] and [`Self::release_run`] be called with
+    /// both while the walk continues through `w.next`.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "first production caller is U3b's reserve_run (`arena.hpp:313`), not landed yet"
+        )
+    )]
+    pub(crate) fn reclaim_for(&mut self, rank: u8) -> bool {
+        let mut cur = self.windows;
+        let mut links: u32 = 8;
+        let mut candidates: u32 = 2;
+        // `:279` `for ( auto *w = windows; w && links && candidates; w = w->next, --links )`.
+        // The `w &&` test is the `while let`; `links && candidates` is the guard below; the
+        // `w = w->next, --links` increment runs on every non-returning exit, i.e. each `continue`.
+        while let Some(mut p) = cur {
+            if links == 0 || candidates == 0 {
+                break;
+            }
+            // SAFETY: `p` is a live window in this arena's list, by the function's precondition
+            // (the same one [`Self::discard_window`] relies on for its own walk).
+            let w = unsafe { p.as_mut() };
+
+            // `:280` eligibility filter. `w.layout` is only ever a `next_layout` that cleared the
+            // ladder bound in [`Self::prepare_window`] (`arena.rs:1270`), so it is in range for any
+            // live window; the `.get` guard keeps a hand-built or corrupted window from indexing
+            // past `LAYOUTS` - such a window is treated as skipped, which is the safe reading of
+            // upstream's otherwise-undefined `__fib_layouts[w->layout]`.
+            let Some(layout) = LAYOUTS.get(w.layout) else {
+                cur = w.next;
+                links -= 1;
+                continue;
+            };
+            if w.region.frozen.load(Ordering::Relaxed)
+                || w.trim
+                || w.runs_in_use == 0
+                || layout.max_rank < rank
+            {
+                cur = w.next;
+                links -= 1;
+                continue;
+            }
+
+            // `:281`. Only an eligible window charges the work budget.
+            candidates -= 1;
+            // `pages` is the whole-window extent. Clamped to the run array length so the release
+            // loop below cannot index past `runs` on a hand-built window; for any real layout
+            // `pages` is already within `FIB_UNITS` and the clamp is inert. `can_reclaim` does its
+            // own internal clamp, so passing the clamped value changes nothing there either.
+            let pages = (usize::from(layout.pages)).min(w.runs.len());
+
+            // `:282`-`:286`: whole-window reclaim is only possible if every live run passes
+            // `can_reclaim`. If not, upstream's `reclaim_subtree` is a compile-time no-op
+            // (`SUBTREE_RECLAIM == false`) and we move on.
+            if !self.can_reclaim(&*w, 0, pages) {
+                cur = w.next;
+                links -= 1;
+                continue;
+            }
+
+            // `:287`. Whole-window evict: drop every cached/temporal reference to runs in this
+            // window before the runs are actually released, so nothing later reaches a freed run.
+            self.evict(w, true, 0, 0);
+            // `:288`-`:289`. Release each real run (a set `node`, not the nil sentinel). The
+            // loop re-reads `node` each step because `release_run` zeroes it, which is harmless
+            // (already-released slots stay zero) and matches upstream's `if (auto &r = w->runs[i];
+            // r.node)` filter exactly.
+            for i in 0..pages {
+                if w.runs[i].node != 0 {
+                    self.release_run(w, i, false);
+                }
+            }
+            // `:290`.
+            return true;
+        }
+        // `:292`.
+        false
     }
 
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
