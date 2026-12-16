@@ -603,7 +603,11 @@ Two hazards came out of actually running it this way, both worth repeating.
 
     The general form: `citations_checked=N` is only interpretable with the denominator of what could have been
     cited. I now quote scope with every count, and the header says so, because cat and chicken each measured a
-    different superset and got 43, 46, and 202 from the same script legitimately.
+    different superset and got 43, 46, and 202 from the same script legitimately. I then made the error again
+    about ninety seconds later, in a message to chicken: "docs-only 1621 vs default 2157 on the same tree", where
+    1621 had been measured on 83d00a7 and 2157 came from 54d6940. Different trees, so the pair proves nothing
+    about scope. Writing the lesson did not install the habit. If a number is worth sending, re-derive it at the
+    moment you send it.
 
 21. **A line number into a file you are editing is not an address, and only a content comparison proves it
     still points.** My own `4ee4345` added seven lines to `region.rs`. Every citation below the edit shifted:
