@@ -421,3 +421,21 @@ Two hazards came out of actually running it this way, both worth repeating.
     declares via `#[path]`, so `cargo fmt -- --check` returned rc=1 for a *missing file*, which I very nearly
     reported to the lane as formatting drift. Confirm which diagnostic you are actually looking at before
     naming it.
+
+14. **My own snapshot procedure destroyed evidence a committed document cited, and no gate could catch it.**
+    When the arena lane's `arena.rs` grew from 823 to 1048 lines I refreshed `probes-sam/arena-wip-sam.rs` in
+    place, which is what a snapshot labelled "current WIP" invites. That file is cited by path and line range
+    in `docs-sam/fibmalloc-arena-config-sam.md` — `:780-782` for the `size_of::<HotSlot>() == 32` assertion and
+    `:405-416` for the struct it is written over, plus `:187-191` and `:776-777` for the alignment reasoning.
+    After the overwrite, line 780 was an unrelated doc comment and the assertion at `:966` read `== 24`. Every
+    one of those citations became silently false. Nothing caught it: the citation checker only verifies a line
+    exists and 1048 > 823, so all four ranges stayed in bounds; `probes-sam` is in no module graph so no
+    compile could notice; the lane's own work was unaffected. Fixed by restoring the 823-line capture from
+    `152dd34` byte-exact, keeping the newer captures under suffixed names, and writing
+    `probes-sam/README-sam.md` to state that a snapshot of a moving file is append-only and the cited name
+    must stay pinned to the capture the documents describe.
+
+    The general failure is that a range check is a bounds test, not a content test, so any edit that keeps a
+    file *long enough* is invisible to it. My earlier reasoning about the arena lane — that snapshots are a
+    safe landing spot precisely because nothing builds them — was right about builds and wrong about
+    citations, which is the one thing here that genuinely references them.
