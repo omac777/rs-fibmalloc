@@ -9,8 +9,9 @@
 //! - `active` and `requested` become real atomics, because a plain Rust `bool` shared between threads is UB where
 //!   C++ tolerates it as a de-facto relaxed atomic.
 //! - The owner's compiler-only `signal_fence` becomes a hardware `fence(SeqCst)`.
-//! - The borrower fences unconditionally rather than only when not expedited, which is a superset of relying on
-//!   `membarrier` to have ordered the other threads.
+//! - The borrower fences unconditionally on the production path. Upstream picks *one* barrier (`:73-74`): a fence
+//!   when not expedited, otherwise `membarrier` with no fence. This port always fences and never issues the IPI, so
+//!   it never depends on `membarrier` having ordered the other thread. See `PRODUCTION_MEMBARRIER`.
 //! - `expedited` resolves lazily instead of in a member initialiser, because Rust cannot make a syscall in `const`
 //!   context.
 //!
@@ -63,6 +64,28 @@ const _: () = assert!(REGISTER_EXPEDITED == 16, "register_expedited is 1<<4 (`fi
 const EXPEDITED_UNKNOWN: u8 = 0;
 const EXPEDITED_UNSAFE: u8 = 1;
 const EXPEDITED_SAFE: u8 = 2;
+
+/// Whether the production borrower path is allowed to take upstream's expedited arm, i.e. issue
+/// `membarrier(PRIVATE_EXPEDITED)` instead of relying on the `fence(SeqCst)` in `Exclusive::new`.
+///
+/// `false`, and the reason is measured rather than stylistic (`docs-sam/fibmalloc-gate-barrier-cost-sam.md`):
+/// - Cost. Dropping the syscall and keeping both fences measures 527.6 ns -> 48.3 ns idle (10.9x) and
+///   4980.9 ns -> 304.2 ns with the owner live on another core (16.4x). The owner path is unaffected either way
+///   (~30 ns), but the IPI interrupts it: in the same timed window the owner completed 61911 acquisitions with
+///   `membarrier` against 80550 without it, so the syscall costs the owner ~23% of its gate throughput, and every
+///   allocation runs on that path.
+/// - Sufficiency. `{both fences}` and `{membarrier}` are each sound on their own (0 overlaps in 2M rounds), while
+///   either fence *alone* is unsound (2 overlaps each) and bare release/acquire is badly unsound (267). So the
+///   fence pair is not a weaker guarantee here, it is the cheaper sound set.
+///
+/// Upstream prefers the IPI because on x86 a fence is an `mfence` while `membarrier` can spare the *other* cores
+/// any fence at all (`fib_gate.hpp:13-15`). Under RVWMA the fence is a single `fence rw,rw` and the broadcast is
+/// the expensive part, so the premise does not transfer; the port takes upstream's own fallback arm instead.
+/// The `private_expedited` call site is kept behind this constant rather than deleted, so restoring upstream's
+/// shape is a one-line change and the seam below can still exercise the fall-through path (`:74-76`). Flipping it
+/// to `true` reproduces upstream exactly, including the precondition that `expedited` resolved true and the
+/// failure return when the syscall itself errors.
+const PRODUCTION_MEMBARRIER: bool = false;
 
 /// True once `membarrier(PRIVATE_EXPEDITED, 0, 0)` is known to work on this kernel.
 ///
@@ -124,6 +147,12 @@ pub struct Gate {
     ///   the same value for the same reason (idempotent, monotone, per-process), and it is what keeps a syscall out
     ///   of arena construction, which sits on the allocation path.
     ///
+    /// **This port resolves `expedited` but does not act on it for ordering.** `PRODUCTION_MEMBARRIER` is false, so
+    /// `Exclusive::new` fences on the production path whatever this field resolves to. It is kept for two reasons:
+    /// upstream field parity, and `is_expedited` remains a live, testable statement about the *kernel* (the
+    /// registration genuinely happens, once, on first query). A reader who assumes the expedited arm is taken is
+    /// wrong; see `PRODUCTION_MEMBARRIER`.
+    ///
     /// `AtomicU8` rather than a plain `u8` because resolution runs through `&self` on several threads at once. It
     /// costs one byte over upstream's `bool`; a racing second resolver can only write the same value.
     expedited_state: AtomicU8,
@@ -168,6 +197,10 @@ impl Gate {
 
     /// Has this gate resolved to the expedited `membarrier` path? Public so callers (and tests) can tell which arm
     /// they are on, and so the stability of upstream's `const` can be asserted across repeated construction.
+    ///
+    /// Answers a question about the *kernel*, not about this port's strategy: since `PRODUCTION_MEMBARRIER` is
+    /// false, a `true` here does not mean a borrower will issue `membarrier`. It is a hardware/kernel probe kept
+    /// for upstream field parity and for the availability assertion in the tests.
     pub fn is_expedited(&self) -> bool {
         self.resolve_expedited()
     }
@@ -388,8 +421,11 @@ impl<'g> Exclusive<'g> {
         // Member-init order (`:68`): the guard is taken before `requested` is touched at all.
         let guard = Guard::new(&gate.borrowers);
         gate.requested.store(true, Ordering::Release);
-        if gate.resolve_expedited() {
-            // Upstream's fast arm (`:74`): the membarrier's own success decides, and it can fail.
+        if injected_barrier.is_some() || (PRODUCTION_MEMBARRIER && gate.resolve_expedited()) {
+            // Upstream's fast arm (`:74`): the membarrier's own success decides, and it can fail. Reached in
+            // production only if `PRODUCTION_MEMBARRIER` is flipped; the seam reaches it so the fall-through and
+            // the destructor it still runs stay covered. `unwrap_or_else` is live only on the production arm,
+            // since an injected value *is* the outcome.
             let ok = injected_barrier.unwrap_or_else(private_expedited);
             if !ok {
                 gate.requested.store(false, Ordering::Release);

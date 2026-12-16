@@ -137,12 +137,17 @@ it as a CPU courtesy and changes nothing else: no fence is added to "make the hi
 stay atomic rather than becoming plain reads. Both of those edits look equivalent to the C++ and both
 would be wrong. The re-read comes from the atomic load, which is what makes the loop progress.
 
-## 4. Why the expedited `membarrier` arm is kept, and lazily initialised
+## 4. The expedited `membarrier` arm: kept, resolved, and **not taken** in production
 
-`expedited` (`:21`) is `__default_multithread_safe && membarrier(register_expedited, 0, 0) == 0`. The port
-keeps the arm because it is part of what upstream does, and because dropping it would make the Rust gate
-claim a different value than the C++ one on a kernel where registration fails. Three constraints shape
-how it is represented:
+> **This section was written before the cost audit and is now superseded on one point.** The arm is still
+> implemented and still resolved, but `PRODUCTION_MEMBARRIER = false` means the borrower no longer *issues* the
+> syscall on the production path. See section 10 and
+> `docs-sam/fibmalloc-gate-barrier-cost-sam.md` (herb, `d8c1e2c`/`9ebf63a`). What follows stays because the
+> *representation* decisions below are unchanged and still correct.
+
+`expedited` (`:21`) is `__default_multithread_safe && membarrier(register_expedited, 0, 0) == 0`. The port keeps the
+arm because it is part of what upstream does, and because dropping it would make the Rust gate claim a different
+value than the C++ one on a kernel where registration fails. Three constraints shape how it is represented:
 
 1. **It cannot be `const`.** Rust has no way to run a syscall in a `const` or `static` initialiser, and a
    `const` initialiser is the only way to fill a field at construction without going through `&self`. So
@@ -162,15 +167,16 @@ how it is represented:
    `false` safe to reuse. This is also what keeps a syscall out of arena construction, which is on the
    allocation path.
 
-`gate.rs:67-73` records that on this board the fast branch is the one taken: H4's probe of
+`gate.rs:67-73` records that on this board the fast branch *would* be the one taken: H4's probe of
 `MEMBARRIER_CMD_QUERY`, `REGISTER_PRIVATE_EXPEDITED`, and `PRIVATE_EXPEDITED` all returned 0 on kernel
-7.3.8 riscv64. That is why the `:74-76` fall-through is a live risk rather than a theoretical one, and
-why it is tested.
+7.3.8 riscv64. That is a fact about the kernel. It is not a reason to take the arm, once measured (section 10):
+being available and being cheap are different properties, and on RVWMA this one is available and expensive.
 
-The one semantic consequence, stated plainly: because the fence is unconditional (section 3), a
-successful `membarrier` at `:74` is a *superset* of what the port needs, not the sole barrier. The
-syscall is still issued, so upstream's observable behaviour and failure mode are preserved. What is no
-longer load-bearing is the syscall's ordering effect.
+The one semantic consequence, stated plainly: because the fence is unconditional (section 3), a successful
+`membarrier` at `:74` would be a *superset* of what the port needs, not the sole barrier. With
+`PRODUCTION_MEMBARRIER = false` the syscall is issued only through the `exclusive_with_barrier_result` seam, so
+the `:74-76` fall-through stays testable while the production path never pays for it. What was never load-bearing
+for correctness is the syscall's ordering effect; the `failed_exclusive_*` tests remain the coverage for it.
 
 ## 5. The failed-acquisition path
 
