@@ -489,6 +489,22 @@ From the owner, enforced per-project and never globally:
      `window_count` need no atomic; the arena counters do, because `musage()` reads every arena through
      `__for_each_live_arena` (`tapi.hpp:290`) rather than only the caller's own thread-local arena, so a foreign
      thread can read an owner's `mapped_bytes` while the owner writes it.
+   - **`gate.rs` and `mpsc.rs` landed** (`bc22a73`, pushed). `gate.rs` 515 lines / 11 integration tests, `mpsc.rs`
+     596 lines / 4 unit + 11 integration tests, bringing the crate to 102 lib + 22 integration tests with the full
+     pipeline green. Two results from those lanes are worth carrying into `arena.rs`:
+     - The gate shipped a **defect that review had missed and measurement caught**: `Exclusive::new` fenced *and*
+       issued `membarrier`, where upstream picks one (`fib_gate.hpp:73-74` is an `else if`). Sound, but it paid for
+       both. Fixing it is 10.9x cheaper on the borrower path idle (48.2 ns vs 526.1 ns, reproduced independently on
+       this board) and costs the owner core ~23% of its gate throughput in IPIs. Recorded as
+       `PRODUCTION_MEMBARRIER = false`, one constant away from upstream's shape. See
+       `fibmalloc-gate-lane-sam.md` section 10 and `fibmalloc-gate-barrier-cost-sam.md`.
+     - The port's **test suite cannot validate memory ordering, and does not claim to.** Three of five mpsc mutants
+       (control-flow ones) were caught; the two that changed only ordering *strength* survived a 22-test suite and
+       4302 real full-ring retries. That is not a fixable coverage gap: the miscompile they model requires a
+       compiler or hardware reorder of a payload store past a tag store in the same 64-byte cell, and no functional
+       test on one board can falsify that. The `Release`/`Acquire` pair on `seq` rests on the RISC-V memory model
+       and on upstream's own choice, not on a passing test. `arena.rs` inherits that limitation for its own
+       `pending` and counter orderings.
 5. `fibmalloc` (`GlobalAlloc`) and `fibmalloc-abi` (C symbols).
 6. Tests from the invariant set, then soak/concurrency/RSS-reclaim.
 7. `inspect.rs` with generated offsets, last.
