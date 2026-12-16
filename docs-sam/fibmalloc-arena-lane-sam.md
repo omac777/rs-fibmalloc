@@ -684,8 +684,45 @@ tests*, and after writing 869 lines of test code I ran `cargo test` and the cita
 re-ran clippy. A green test suite says nothing about lints. The habit to keep is running clippy *after*
 the battery, not only after the port.
 
-Section 10's other half applies forward here. `new_small` carries
-`cfg_attr(not(test), allow(dead_code, ...))` because its only caller, `small`, is unported - the same
-stale-suppression shape section 10 describes. When `small` lands that attribute has to be deleted and
-re-checked rather than carried forward, and if `small` turns out reachable only from the test target it
-needs an unconditional allow instead, as `advance_window` did at `bd6f89c`.
+Section 10's other half points at a suppression here that turned out to be unnecessary, and the check was
+to delete it and measure rather than reason about it. `new_small` carries
+`cfg_attr(not(test), allow(dead_code, ...))`. Removing that attribute and building gives no `dead_code`
+warning under `cargo build`, `cargo build --release`, or clippy on `--lib --all-targets` with
+`-D warnings`: the allow suppresses a lint that cannot fire on this function. The reason
+is visibility, and it is exactly why section 10's `advance_window` case went the other way. This crate
+exposes the module (`lib.rs:28` `pub mod arena`) and the type (`arena.rs:704` `pub struct ArenaState`),
+so a `pub fn` on it (`arena.rs:3442`) is externally reachable and therefore never dead. `advance_window`
+is a plain private `fn` (`arena.rs:1563`), which is why its allow was load-bearing and had to go
+unconditional once the test target lost interest. `store_slot` (`:3109`), `vacate_slot` (`:3160`) and
+`spill_hot` (`:3216`) are private too, so if any of them ever loses its callers the lint will genuinely
+fire there. The general rule this unit should have taught me: a `cfg_attr(not(test), allow(dead_code))`
+on a `pub` item is only meaningful if the item is not externally reachable, and before trusting one, drop
+it and build.
+
+## 14. Resume state after the U4 pair, and what the kernel reboot changes
+
+Recorded because the board was paused for a kernel upgrade on the Milk-V Titan. At the point this lands
+nothing else is in flight: the U4 pair and both doc notes are committed and pushed to `origin/master`.
+
+**A reboot clears the build cache.** `CARGO_TARGET_DIR` resolves under `/mnt/rust-ramdisk`, which `df -T`
+reports as `tmpfs` (32 GiB total, 307 MiB used by `target-fibmalloc-sam` at the time of writing). So the
+first build after the restart is a full cold build and every timing expectation from the previous session
+is void, including the `linker-evidence` and `clippy-cold` gates, which already rebuild from scratch and
+so cost little extra, but every other stage gets slower. Worth re-running `run-gates-sam.sh` once before
+comparing any numbers, and worth re-measuring rather than reusing a figure quoted in prose.
+
+**Next unit, with the dependency check already done.** `cache_slot` still waits on `purge` (planned U11),
+so `take_slot` and `small` wait behind it. The rest of U4 is therefore blocked, but U5's `whole`
+(`arena.hpp:576`-`:595`) is not: it was checked callee-by-callee against this tree and every one of
+`take_parked`, `reserve_run`, `account`, `publish_run`, `spill_hot`, `remember_hint`, `tier`, the
+`TOPOLOGY.sizes` table it reads, and the `parked`/`parked_count`/`tier_bytes` fields already exist, and
+unlike `cache_whole` it never calls `purge`. One correction to the paragraph above, which I wrote before
+measuring: `whole` gives `publish_run` a second non-test caller but cannot clear `new_small`'s allow, and
+not for the reason I first assumed. The allow is inert either way, because `new_small` is `pub` on a
+`pub` type in a `pub` module and so is externally reachable. `publish_run` (`arena.rs:3347`) carries no
+attribute at all. Worth deleting `new_small`'s inert `cfg_attr` while `whole` is in the tree anyway, so
+the file does not keep carrying a suppression that no longer suppresses anything. The two other U5
+candidates are worse first choices:
+`bin` (`:598`) needs `micron::log2_floor`, which has no Rust counterpart yet, and `dedicated`
+(`:620`-`:663`) needs `__fib_back`/`__fib_publish`, neither ported, plus `direct_cache`, which is
+documented as a field at `arena.rs:772`-`:778` but not held as one.
