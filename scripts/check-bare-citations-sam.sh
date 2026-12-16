@@ -8,8 +8,8 @@
 # against 207 filename-qualified citations, so 79% of that file's citations are in a form no gate parses.
 # Drift additionally cannot collect `.hpp` even qualified, because its extension set is `rs|md|cpp`, which
 # excludes 60 of `arena.rs`'s `.hpp` citations and 11 of its `.h`. Verified by injection rather than by
-# reading: in a synthetic tree, `probe.rs:61` citing `arena.hpp:99999` produced `OUT_OF_RANGE` while
-# `probe.rs:62` citing a bare `:99999` produced nothing at all and was excluded from the citation count.
+# reading (citation-check:ignore): in a synthetic tree, a probe line citing an impossible qualified line
+# gave OUT_OF_RANGE, while the next line citing the same number bare gave nothing and was not counted.
 # The drift script admits both limits in its own header (`check-cited-drift-sam.sh:25-27`). See lesson 30a,
 # `docs-sam/fibmalloc-phase4-ordering-sam.md`.
 #
@@ -69,18 +69,36 @@ CITE_RE=$(sed -n "s/^cite_re='\(.*\)'$/\1/p" "$root/scripts/check-citations-sam.
 # class containing `/`, which is why the pattern arrives through -v.
 tok_re='[A-Za-z0-9_+-]*\.[A-Za-z]+(:[0-9]+)?|:[0-9]+'
 
-show=0; lo=1; hi=0; files=(); ranged=0
+scanned=0; sum_total=0; sum_bad=0; any_bad=0
+show=0; lo=1; hi=0; files=(); ranged=0; explicit=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --show|-s) show=1; shift ;;
     --from) [ $# -ge 2 ] || { echo "--from needs a value" >&2; exit 2; }; lo=$2; ranged=1; shift 2 ;;
     --to)   [ $# -ge 2 ] || { echo "--to needs a value" >&2; exit 2; }; hi=$2; ranged=1; shift 2 ;;
-    --file) shift; [ $# -ge 1 ] || { echo "--file needs a value" >&2; exit 2; }; files+=("$1"); shift ;;
+    --file) shift; [ $# -ge 1 ] || { echo "--file needs a value" >&2; exit 2; }; files+=("$1"); explicit=1; shift ;;
     -h|--help) sed -n '1,50p' "$0"; exit 0 ;;
-    *) files+=("$1"); shift ;;
+    *) files+=("$1"); explicit=1; shift ;;
   esac
 done
-[ ${#files[@]} -gt 0 ] || files=("$root/fibmalloc-core/src/arena.rs")
+# Default to tracked *landed* sources and docs, not one file. Naming arena.rs alone was a bug in an earlier
+# draft: the summary then read as a repo-wide pass while the other files that carry citations were never
+# opened, which is the silent-undercoverage failure lesson 20 is about. Measured: 34 of the 42 files this
+# sweep opens have at least one filename-qualified citation. A caller who names files gets the zero-citation
+# guard below; a sweep skips files that legitimately have nothing to check.
+#
+# probes-sam is deliberately NOT in the fatal set, and that is a stated scope limit rather than an oversight.
+# It is the quarantine area created by c54f1eb to keep recovered work from being lost, and its citations were
+# written against a different upstream reading: arena-recovered-sam.rs has seven `config_fib.hpp` citations,
+# two of them past that file's 127 lines (`:263` -> :160-163, `:331` -> :143), and at least one of the five
+# in range points at the wrong construct - `:329` cites `config_fib.hpp:97` for a claim about claims
+# scrubbing, and that line is `inline u32 __oom_budget{};`. Making recovery scratch a build failure would
+# block landed work on notes that are scheduled to be rewritten. Name the file to check it.
+if [ ${#files[@]} -eq 0 ]; then
+  while IFS= read -r f; do files+=("$root/$f"); done < <(
+    git -C "$root" ls-files -- 'fibmalloc-core' 'docs-sam' 'scripts' \
+      | grep -E '\.(rs|md|sh|toml)$' | grep -v '^probes-sam/' || true)
+fi
 [ "$hi" -gt 0 ] || hi=2147483647
 # A whole-file dump of every resolved citation is 965 rows nobody reads, so --show is opt-in there. When the
 # caller has named a range they are looking at a specific block, which is the intended workflow: write a block,
@@ -245,10 +263,25 @@ for src in "${files[@]}"; do
   # A scan that found nothing is a broken scan, not a clean file. This is the exit-0-having-examined-nothing
   # failure the other gates had (lesson 20) and this script must not reproduce: an awk or regex regression would
   # otherwise look like success.
-  if [ "$total" -eq 0 ]; then
+  # Only when a caller named the file. A sweep over every tracked source includes files that carry no
+  # citation at all - lib.rs, sync.rs, test_lock.rs, region_test.rs, va_test.rs, and
+  # check-topology-footprint-sam.sh - and a zero there is correct, not a broken scanner.
+  if [ "$total" -eq 0 ] && [ "$explicit" = 1 ]; then
     printf 'check-bare-citations: ZERO citations in %s, the scanner is not working\n' "$name" >&2
     exit 2
   fi
-  [ "$bad" -eq 0 ] || exit 1
+  scanned=$((scanned + 1)); sum_total=$((sum_total + total)); sum_bad=$((sum_bad + bad))
+  # Not `|| exit 1`. Doing that aborted the sweep at the first failing file, so the files after it were never
+  # opened and the aggregate line never printed: a repo-wide run reported 35 of 42 files and looked like a
+  # partial pass rather than an incomplete one. Record the worst case and finish the list.
+  [ "$bad" -eq 0 ] || any_bad=1
 done
+printf 'check-bare-citations: %s file(s) scanned, %s citation(s), %s range failure(s)\n' \
+  "$scanned" "$sum_total" "$sum_bad"
+# A sweep that opened its whole file list and found nothing is the same silent-success failure as an empty
+# single-file run, just at aggregate scale: a broken CITE_RE or tokenizer regression yields zero citations
+# repo-wide. Guarded on scanned rather than on ${#files[@]}, because zero files opened is also exit 2.
+[ "$scanned" -gt 0 ] || { printf 'check-bare-citations: opened no files\n' >&2; exit 2; }
+[ "$sum_total" -gt 0 ] || { printf 'check-bare-citations: ZERO citations across %s files\n' "$scanned" >&2; exit 2; }
+[ "$any_bad" = 1 ] && exit 1
 exit 0
