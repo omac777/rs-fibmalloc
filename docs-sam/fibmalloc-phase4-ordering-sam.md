@@ -439,3 +439,36 @@ Two hazards came out of actually running it this way, both worth repeating.
     file *long enough* is invisible to it. My earlier reasoning about the arena lane — that snapshots are a
     safe landing spot precisely because nothing builds them — was right about builds and wrong about
     citations, which is the one thing here that genuinely references them.
+
+    Closed as a gate, not just a rule: `scripts/run-gates-sam.sh` now has a `pins` stage backed by
+    `scripts/pins-sam.txt`, which fails the pipeline when a cited mutable file's line count changes. Both
+    directions were tested before committing — pinned at 823 it passes, and appending two lines produced
+    `probes-sam/arena-wip-sam.rs(823->825)` with exit 1.
+
+15. **A measurement can be honest, reproducible, and still be about the wrong artifact.** In the same session
+    that produced lesson 13 I recorded a fence-count disagreement with the gate-strength lane — its
+    `281 / 56 / 34 / 27 / 1` against a recount of `278 / 53 / 31 / 24 / 0` — and wrote both into
+    `docs-sam/riscv-fence-encodings-sam.md` as evidence that such counts are build-specific. Both numbers were
+    genuinely produced by genuinely running `objdump`. Neither was fabricated or miscounted. They differ because
+    they are two different binaries: `scripts/run-gates-sam.sh` exports
+    `CARGO_TARGET_DIR=/mnt/rust-ramdisk/target-fibmalloc-sam`, while the repo also has a stale `target/` from an
+    earlier build, and both contain a file named identically, `fibmalloc-core-fibmalloc_core_unit_test`. The
+    discriminator is `nm -C | grep -c core::sync::atomic::fence`: 1 for the pipeline binary and 0 for the stale
+    one, which also explains the only qualitative difference between them, the presence or absence of the single
+    `fence.tso` inside that un-inlined generic function. My write-up asserted the second set "cannot be
+    reproduced from any artifact in this tree", which was false and would have been caught by running the
+    command once more with the path printed.
+
+    Two further errors surfaced while verifying it, both of the "tool output read too fast" family. I wrote a
+    specific binary filename with a hex hash into this lesson without ever having listed it; the file does not
+    exist anywhere, and the string came from my own earlier prose. And `xxd -c4 -g4 | grep 003083` appeared to
+    find four `fence.tso` byte sequences in the release rlib, where all four were the dump's *address* column
+    (`00030830` … `0003083c`); the correct scan is `perl -0777 -ne 'my $c = () = $_ =~ /\x0f\x00\x30\x83/g'`,
+    which gives 0. Relatedly, `grep -E 'fence|pause'` over a disassembly also counts jumps *to*
+    `core::sync::atomic::fence` and a `pause@GLIBC_2.27` relocation as instructions; anchoring on
+    `^[[:space:]]+[0-9a-f]+:[[:space:]]+[0-9a-f]+[[:space:]]+fence` and printing the raw word column fixes both.
+
+    The general failure is that "I ran a command and read its output" is not provenance. A number needs the
+    artifact path, the profile, and the environment variable that selects the output directory, because two
+    files with the same name in two target dirs are indistinguishable in a table of counts and will be merged
+    into a narrative about inlining or nondeterminism rather than about which binary was opened.
