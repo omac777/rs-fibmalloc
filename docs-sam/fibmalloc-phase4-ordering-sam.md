@@ -510,3 +510,46 @@ Two hazards came out of actually running it this way, both worth repeating.
     justification arrive in the same sentence, and the verification I performed applies only to the first part.
     Lesson 11 was the same failure. Splitting a report into claims that need tooling and claims that need
     reasoning is not optional, because the reasoning half reads like it came free with the evidence.
+
+17. **A worker's premise can be wrong even when the blocker it describes is real, and fixing the actual
+    blocker needs independent checking.** Chicken reported two things standing between it and `prepare_window`:
+    `region::map` and `region::unmap` were module-private, and `region.rs:60`'s `Owner` alias needed repointing
+    at `Arena`. Both sounded plausible and I nearly relayed them as fact. The first was true and I fixed it:
+    `arena.hpp:93` maps a standby directly and `:875`, `:880`, `:885` unmap the standby, window and direct
+    objects, so `inline` in `fib_region.hpp` has no module-private counterpart, and both are `pub(crate)` now.
+    The second was impossible. `arena.rs:117` is `use crate::region::Region;`, so `region.rs` naming
+    `arena::Arena` is a cycle. It was also unnecessary: nothing dereferences the alias, `__fib_unback` never
+    reads `owner`, and all nine upstream reads (`arena.hpp:719`, `:1134`, `:1159`, `:1264`, `:1310`, `:1340`,
+    `:1388`, `:1511`, `:1521`) are identity comparisons wanting an address, not a type. `NonNull<c_void>` is
+    the faithful rendering of `class __arena;` forward-declared at `fib_region.hpp:14`.
+
+    The trap is that `region.rs:56` says "Phase 4 repoints the alias at the real type and nothing else
+    changes", so the plan's own prose authorised a change the plan's own module graph forbids. A comment
+    written in an earlier phase is a prediction, not a permission.
+
+18. **A stage that checks nothing and a stage that passes look identical unless the tool reports what it
+    examined.** `check-citations-sam.sh` resolved upstream as `$root/../../fibmalloc-upstream-sam`. Correct for
+    the main checkout, wrong for every sibling worktree, which sit one level shallower. It exited 2, the harness
+    mapped 2 to `CITE_RC=0`, and the summary printed `citations=0`, the same string a clean pass over 1599
+    citations produces. Every lane's citation gate had been off this entire phase, including the reports in this
+    document. Fixed by searching ancestors, printing the resolved path, and carrying `citations_checked` so a
+    skip is `citations=0 citations_checked=0`.
+
+    The general rule: every gate needs a denominator. A pass count with no inspected count cannot distinguish
+    verification from absence of work, and the failure is silent and in the direction of green.
+
+19. **The fix for an unchecked claim can itself be unchecked, so a content screen needs a positive control and
+    a stated false-positive rate.** Chicken noted `out_of_range=0` proves a line exists, never that it says what
+    prose claims, and that its own wrong comment citation sat inside a line where the convention made it
+    in-range. I built `QUOTE_MISMATCH`. It inspects 43 spans and reports 9. I read all 9 and most are legitimate:
+    a citation to `fib_region.hpp:41`, the `entry[256]` member, naming the enclosing `struct __fib_radix`
+    declared at `:40` is normal prose, not an error. So it reports rather than blocks, because a gate that cries
+    wolf gets ignored, which is how lesson 18 survived a whole phase.
+
+    Then I tested it in the failing direction, which is the part usually skipped: injecting an early `continue`
+    before the comparison dropped the fixture from 4 spans/2 mismatches to 4/0 and `SELFTEST=1` exited 1. Without
+    that, "my new check passes" means only that the check ran, the same error as lesson 18 in a new costume.
+
+    I also quoted the prototype's 44/8 numbers in messages to both lanes after committing a filter that gives
+    43/9. Same failure as lesson 11 in a third costume: reporting a measurement I did not take from the artifact
+    that shipped.
