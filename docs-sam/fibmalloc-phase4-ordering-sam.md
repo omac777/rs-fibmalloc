@@ -724,8 +724,9 @@ Two hazards came out of actually running it this way, both worth repeating.
     is at 162 throughout and line 64 closes `impl SpinLock`.
 
     And the code is real, which I confirmed by reading the lane's own commits: `account` and `sync_ranks` are in
-    `e52fb5c` (I do not cite their line numbers, because that file lives in two trees at once - the lane's
-    uncommitted 1725-line working copy and my committed 1105-line one - and a bare `arena.rs:1031` resolves to
+    `e52fb5c` (I do not cite line numbers into `arena.rs`, because at that moment it lived in two trees at once:
+    my committed 1105-line file at `9b2cf5f`, and a lane working copy that measured 1725 lines when this lesson
+    was written and stands at 2023 committed at `1c2543c`. A bare line number into that file resolves to
     whichever tree the checker is standing in, which is a subtler vacuity than the one this gate was built to kill).
     Correct author, correct C++ access reasoning, a genuine use-after-unmap in `sync_ranks` that they root-caused
     with gdb and fixed by writing the missing `untrack_window`. So this is not a lazy worker inventing work. It is a
