@@ -2252,7 +2252,7 @@ impl ArenaState {
 
         // `:426`-`:427`. Both counters are `u16` (`runs.rs:485`, `:487`) and both go down by amounts
         // the grant itself added, so a borrow past zero means the bookkeeping was already wrong; the
-        // saturating form is chosen for the same reason `park`'s count is (`arena.rs:1972`-`:1974`) - a
+        // saturating form is chosen for the same reason `park`'s count is (`arena.rs:1973`-`:1975`) - a
         // clamped counter stalls reclaim, a wrapped one can discard a window that still has runs on it.
         debug_assert!(
             usize::from(w.pages_in_use) >= units && w.runs_in_use >= 1,
@@ -2287,7 +2287,7 @@ impl ArenaState {
         // reclaiming its pages is the whole point of freezing it.
         if discard_idle && w.runs_in_use == 0 && (frozen || self.window_count > WINDOW_LIMIT) {
             // SAFETY: `w` is a live window linked in `self.windows`, which is the same precondition
-            // `discard_window` states at `arena.rs:1674`-`:1678`; the caller reached `r` through it.
+            // `discard_window` states at `arena.rs:1675`-`:1679`; the caller reached `r` through it.
             // No borrow of `r` survives to here - `r.node` above was the last touch.
             unsafe { self.discard_window(w, true) };
         }
@@ -2345,7 +2345,7 @@ impl ArenaState {
     /// Pass order is upstream's: hot (`:1227`), hints (`:1235`), magazines (`:1237`), page walk (`:1238`),
     /// temporal (`:1253`). Two things genuinely cannot move:
     ///
-    /// 1. **`run.next` is read after the unlink, not before.** `unlink_run` nulls it (`arena.rs:1821`-`:1823`)
+    /// 1. **`run.next` is read after the unlink, not before.** `unlink_run` nulls it (`arena.rs:1822`-`:1824`)
     ///    and the parked splice (`:1245`) reads it, so the unlink sits between the two in upstream and a
     ///    reordering here would quietly change what a caller bug does. The note above the splice covers why
     ///    that is not just a style point.
@@ -2474,7 +2474,7 @@ impl ArenaState {
         //
         // Upstream reads `r.listed`, `r.parked`, `r.cls` and `nodes[r.node].rank`, and this port must read
         // them before calling `unlink_run`, because that call clears `listed` and nulls both links
-        // (`arena.rs:1821`-`:1823`). C++ has the same exposure and dodges it by hoisting the rank only.
+        // (`arena.rs:1822`-`:1824`). C++ has the same exposure and dodges it by hoisting the rank only.
         // Tripwire for the interim deviation above, not a correctness check for this function. `reserve_run`
         // now writes the field (`arena.rs:2992`), so this is live: any run that reaches `evict` carrying a
         // `window` other than the one whose array holds it fires here, rather than leaving slot containment
@@ -2514,7 +2514,7 @@ impl ArenaState {
             // The rank comes from the node, as upstream does at `:1241`, not from `run.rank`. They agree for
             // any run `reserve_run` produced - it sets `r.rank = rank` (`:331`) from the value it took out
             // of the tree at `:322` - but the tree is what has to stay consistent, so its record wins. Same
-            // choice and same reasoning as `release_run` at `arena.rs:2092`.
+            // choice and same reasoning as `release_run` at `arena.rs:2095`.
             let rank = match nodes.get(usize::from(run.node)) {
                 Some(n) => usize::from(n.rank),
                 None => continue,
@@ -2532,13 +2532,13 @@ impl ArenaState {
             // only (`:454`, `:480`, `:803`). So a parked run has `cls == 0` and is never `listed`.
             //
             // [`Self::park`] documents that *its own* caller may park a linked run without unlinking
-            // (`arena.rs:1966`), which is the same hole upstream leaves and closes at the callsites instead.
+            // (`arena.rs:1967`), which is the same hole upstream leaves and closes at the callsites instead.
             // Keeping upstream's order keeps the two implementations identical where they are observable;
             // swapping it would make a caller bug corrupt the parked list here and not there.
             if run.listed {
                 self.unlink_run(run);
             }
-            // `:1242`-`:1249`. The parked list is singly-linked through `next` alone (`arena.rs:1951`), so
+            // `:1242`-`:1249`. The parked list is singly-linked through `next` alone (`arena.rs:1952`), so
             // removal is a predecessor walk and there is no `prev` to lean on.
             if run.parked {
                 // Upstream's `while ( *link != &r ) link = &(*link)->next;` (`:1244`) assumes membership and
@@ -2564,7 +2564,7 @@ impl ArenaState {
                     // `:1245`. `run.next` is deliberately read *here*, after the unlink above, because that
                     // is where upstream reads it, and the difference is not cosmetic: if a caller ever did
                     // park a listed run, `unlink_run` would already have spliced `run`'s class-list
-                    // neighbours using the parked chain as the replacement (`arena.rs:1809`), and the
+                    // neighbours using the parked chain as the replacement (`arena.rs:1810`), and the
                     // damage is done before this line. Capturing `next` earlier would paper over that in
                     // this function while leaving the other list still wrong, which is worse than matching
                     // upstream exactly.

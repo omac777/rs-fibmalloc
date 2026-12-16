@@ -3313,7 +3313,7 @@ fn evict_takes_the_rank_from_the_node_and_not_the_run() {
     // `:1241` is `auto rank = __fib_topology.nodes[r.node].rank;`, and this port follows it at `:2497`, even
     // though `Run::rank` carries the same value for any run `reserve_run` built (`:331`). The two tests
     // below are what makes that a real choice rather than a comment: a run whose `rank` field disagrees
-    // with its node is handled under the *node's* rank. `park` reads `r.rank` (`arena.rs:1979`), so the
+    // with its node is handled under the *node's* rank. `park` reads `r.rank` (`arena.rs:1980`), so the
     // disagreement is reachable through the public API and is not a hand-fabricated state.
     // SAFETY: one live window; every pointer addresses an element of its inline array.
     unsafe {
@@ -3795,7 +3795,7 @@ fn reclaim_for_does_not_discard_the_window_it_releases() {
     // `:289` is `release_run(r, false)`. Upstream reclaims a whole sheet and *keeps* it: the next
     // `prepare_window` can grant from it again, and discarding mid-reclaim would also unlink the very
     // window whose `runs[]` the loop is still indexing. The flag is only observable past
-    // `WINDOW_LIMIT` (`arena.rs:2282`), because `discard_idle` ANDs the count test - which is why the
+    // `WINDOW_LIMIT` (`arena.rs:2288`), because `discard_idle` ANDs the count test - which is why the
     // release test above can leave `window_count` at 0 without hiding a flipped flag. Force the count
     // over the limit (same technique `release_run_discards_the_window_only_past_a_strict_count_limit`
     // uses for the `:430` comparison, and for the same reason: a hand-set count tests the comparison
