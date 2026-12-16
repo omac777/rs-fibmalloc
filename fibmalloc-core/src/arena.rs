@@ -1751,6 +1751,224 @@ impl ArenaState {
         self.idle_window = Some(NonNull::from(w));
     }
 
+    /// Detach a run from its class list. `unlink_run` (`:207-217`).
+    ///
+    /// Returns whether a link was actually broken, i.e. `r.listed` at entry. Upstream returns `void`; the bool is
+    /// a Rust-side addition so the tests can assert the idempotence guard fires, and U3b's callers can discard it.
+    ///
+    /// The five C++ statements map as follows. Order matters twice over: `r.prev` and `r.next` are each read
+    /// before being cleared, and `listed` is cleared last so nothing below has to re-test it.
+    ///
+    /// | line | C++ | Rust behaviour |
+    /// |---|---|---|
+    /// | `:209` | `if ( !r.listed ) return;` | the guard: unlinking a run that is not on a list is a no-op, not a corruption |
+    /// | `:210-213` | `r.prev ? r.prev->next = r.next : active[r.cls] = r.next` | a null `prev` means this run *is* the head, which is why the head is written rather than a neighbour dereferenced |
+    /// | `:214` | `if ( r.next ) r.next->prev = r.prev` | the tail case: no successor, so no back-pointer to fix |
+    /// | `:215` | `r.prev = r.next = nullptr` | both links cleared together |
+    /// | `:216` | `r.listed = false` | the membership bit follows the pointers |
+    ///
+    /// Clearing `prev`/`next` is what makes a sole-element list go back to a null head at `:213` instead of
+    /// leaving the run as its own successor.
+    ///
+    /// # Safety
+    ///
+    /// The two neighbours are reached through `as_mut()`. That is only sound while this arena owns them, i.e. no
+    /// second `&mut Run` into the same list is live at the same time. Every caller obtains the run out of
+    /// `active[r.cls]`, and the lists here are arena-owned, single-threaded under the gate, and acyclic, which is
+    /// the same trust [`Self::list_run`] and U3b's eviction walk place in the links.
+    #[cfg_attr(not(test), allow(dead_code, reason = "first production caller is U3b's release_run/evict path"))]
+    pub fn unlink_run(&mut self, r: &mut Run) -> bool {
+        if !r.listed {
+            // `:209`.
+            return false;
+        }
+        let next = r.next;
+        let prev = r.prev;
+        match prev {
+            // `:211`. Removing from the middle or the end: the predecessor adopts our successor, which is null
+            // when this run was the tail, so the list terminates correctly either way.
+            Some(mut p) => unsafe { p.as_mut().next = next },
+            // `:213`. Removing the head, so the head becomes our successor. `cls` is not re-checked here the way
+            // [`Self::list_run`] checks it: this branch only rewrites a slot that already named this run, so a
+            // valid `listed` run implies a valid `cls` by construction. The `:213` index can still panic on a
+            // corrupt `cls`, which is the intended failure - see `list_run` for why the value is bounded.
+            None => self.active[usize::from(r.cls)] = next,
+        }
+        // `:214`.
+        if let Some(mut n) = next {
+            unsafe { n.as_mut().prev = prev };
+        }
+        // `:215-216`.
+        r.prev = None;
+        r.next = None;
+        r.listed = false;
+        true
+    }
+
+    /// Push a run onto the front of its class list. `list_run` (`:220-226`).
+    ///
+    /// Unconditional, exactly like the C++. There is no `listed` test, so calling this on a run that is already
+    /// linked makes the run its own predecessor and drops the old head's prefix from the list. [`Self::unlink_run`]
+    /// is the idempotent half; here the precondition belongs to the caller, and U3b's `release_run` satisfies it
+    /// by unlinking first.
+    ///
+    /// | line | C++ | Rust behaviour |
+    /// |---|---|---|
+    /// | `:222` | `r.next = active[r.cls]` | the old head becomes our successor |
+    /// | `:223` | `if ( r.next ) r.next->prev = &r` | the old head now points back at us; skipped when the list was empty |
+    /// | `:224` | `active[r.cls] = &r` | we become the head |
+    /// | `:225` | `r.listed = true` | the membership bit is set after the pointers, so no observer of `listed` can see a half-linked run |
+    ///
+    /// # Safety
+    ///
+    /// Same neighbour ownership as [`Self::unlink_run`], plus `r.cls < FIB_CLASSES`. The class byte comes from
+    /// [`crate::runs::classes_by_size`], whose entries are `capacity / 32` (`fib_runs.hpp:37`) over a table that
+    /// stops at 4096 bytes, so a real value is at most 128 against a 129-entry array (`FIB_CLASSES`,
+    /// `config.rs:162`) - the array is sized for the whole table, not for the four provisioned tiers. A `cls`
+    /// outside that is a corrupt run: the debug assert names it and the early return keeps a release build from
+    /// writing out of bounds.
+    #[cfg_attr(not(test), allow(dead_code, reason = "first production caller is U3b's release_run path"))]
+    pub fn list_run(&mut self, r: &mut Run) {
+        debug_assert!(
+            usize::from(r.cls) < FIB_CLASSES,
+            "list_run: class {} is outside the {FIB_CLASSES}-entry active list",
+            r.cls
+        );
+        if usize::from(r.cls) >= FIB_CLASSES {
+            return;
+        }
+        // `:222`.
+        r.next = self.active[usize::from(r.cls)];
+        // `:223`.
+        if let Some(mut n) = r.next {
+            unsafe { n.as_mut().prev = Some(NonNull::from(&mut *r)) };
+        }
+        // `:224-225`.
+        self.active[usize::from(r.cls)] = Some(NonNull::from(&mut *r));
+        r.listed = true;
+    }
+
+    /// Whether every published run in `w.runs[first..end]` is reclaimable. `can_reclaim` (`:229-244`).
+    ///
+    /// A subtree cannot be torn down while one of its runs is still reachable through a list the allocator hands
+    /// out of, still draining, still quarantined, or still holding a live object. Those are four separate C++
+    /// tests, in this order:
+    ///
+    /// | line | C++ | Rust behaviour |
+    /// |---|---|---|
+    /// | `:233` | `if ( !r.node ) continue;` | a run that was never published to the tree blocks nothing, so it is skipped rather than counted |
+    /// | `:234` | `r.temporal \|\| r.retired \|\| quarantined[r.rank] == &r` | three blockers; the quarantine test is pointer identity against this exact run, not a value compare |
+    /// | `:235-236` | `if constexpr ( __fib_provisioned ) if ( __fib_class_demand[r.cls] )` | see the demand note below |
+    /// | `:239-241` | `if ( r.used ) for ( slot < r.slots ) if ( r.has(slot) )` | `used` is the cheap gate in front of a 128-slot scan |
+    ///
+    /// The `// NOTE: used includes cached slots` comment at `:237` is load-bearing and remains true here:
+    /// [`Run::used`] counts slots handed out and not yet returned, which includes a slot resting in a magazine,
+    /// and a remote free does not decrement it. That is why this function can be a pure read with no fence - the
+    /// run stays un-reclaimable until its owner drains it, and [`Run::has`] is the acquire load paired with the
+    /// release store in [`Run::set`].
+    ///
+    /// The demand branch at `:235-236` cannot fire in this build, and for two independent reasons: `__fib_provisioned`
+    /// measures **false** on this profile (`config.rs:227`, pinned at compile time by `const _: () =
+    /// assert!(!PROVISIONED, ...)` at `config.rs:469` because `BYTES_PER_WORKER` is 0 and the demand table is
+    /// zero), *and* [`crate::config::CLASS_DEMAND`] is the all-zero default (`config.rs:220`). Upstream folds the
+    /// arm out entirely under `if constexpr`. Ported unconditionally anyway so the predicate still matches the C++
+    /// if provisioning is ever enabled, and because it costs one indexed load behind the `node` gate.
+    ///
+    /// `end` is clamped to the run array and an empty range returns `true`, matching the vacuous C++ loop: a
+    /// caller that computes a zero-width span gets "reclaimable", not a failure.
+    ///
+    /// # Panics
+    ///
+    /// Never. Both indexes are bounded: `end` clamped to the run array, `cls` to `FIB_CLASSES - 1` for the demand
+    /// read, the slot loop to [`crate::config::RUN_SLOTS`] against [`Run`]'s fixed `live` array, and `first` goes
+    /// through `get()` so a caller passing `first > runs.len()` yields an empty iteration rather than a panic.
+    #[cfg_attr(not(test), allow(dead_code, reason = "first production caller is U3b's reclaim_subtree"))]
+    pub fn can_reclaim(&self, w: &Window, first: usize, end: usize) -> bool {
+        for r in w
+            .runs
+            .get(first..end.min(w.runs.len()))
+            .unwrap_or(&[][..])
+        {
+            // `:233`. Node id 0 is the reserved nil sentinel (`config.rs:48`), i.e. "not in the tree".
+            if r.node == 0 {
+                continue;
+            }
+            // `:234`. An out-of-range rank cannot name a quarantine slot, so it cannot *be* the quarantined run;
+            // reading it as un-quarantined matches every other `quarantined` reader, which only indexes ranks this
+            // tree bounds (`sync_ranks` skips `i >= RANK_COUNT` at `:1048`).
+            let quarantined = usize::from(r.rank) < RANK_COUNT
+                && self.quarantined[usize::from(r.rank)]
+                    .is_some_and(|q| q.as_ptr() == core::ptr::from_ref(r).cast_mut());
+            if r.temporal || r.retired != 0 || quarantined {
+                return false;
+            }
+            // `:235-236`. Clamped rather than trusted, because `cls` is a raw `u8` and its 0..=128 range is an
+            // emergent property of the size table, not a type-level guarantee this function can see.
+            if crate::config::CLASS_DEMAND[usize::from(r.cls).min(FIB_CLASSES - 1)] != 0 {
+                return false;
+            }
+            // `:239-241`. The `used` gate first: a run with nothing outstanding has no live slot by construction,
+            // so the acquire loads are skipped entirely.
+            if r.used != 0 {
+                let slots = usize::from(r.slots).min(crate::config::RUN_SLOTS);
+                for slot in 0..slots {
+                    if r.has(slot) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Push a run onto the front of its rank's parked list. `park` (`:552-559`).
+    ///
+    /// This is the singly-linked half. `parked[rank]` is walked through `next` only, unlike the doubly-linked
+    /// class list, and `park` never touches `prev` because a run reaches here already detached by
+    /// [`Self::unlink_run`], which nulls both links.
+    ///
+    /// | line | C++ | Rust behaviour |
+    /// |---|---|---|
+    /// | `:554` | `const auto rank = r.rank;` | captured first, so the head write and the counter increment agree even if a caller mutates the byte meanwhile |
+    /// | `:555` | `r.next = parked[rank]` | the old head becomes our successor |
+    /// | `:556` | `parked[rank] = &r` | we become the head |
+    /// | `:557` | `++parked_count[rank]` | the count U3b's eviction compares against [`PARKED_LIMIT`] |
+    /// | `:558` | `r.parked = true` | the membership bit, set after the list is consistent |
+    ///
+    /// What `park` deliberately does *not* do, since U3b depends on the boundary: it does not unlink from `active`,
+    /// does not clear `listed`, and does not enforce `parked_limit`. Upstream's caller `cache_whole` (`:561-573`)
+    /// checks `parked_count[rank] == parked_limit` at `:565` before calling this at `:570`, and that limit test is
+    /// a U3b function. A run can therefore be both `listed` and `parked` if a caller parks it without unlinking -
+    /// upstream has the same hole and closes it at the call sites, not here.
+    ///
+    /// Returns `false` and changes nothing for an out-of-range rank. Upstream would index off the end of both
+    /// arrays, and `rank` is a raw `u8` this function cannot assume was normalised.
+    ///
+    /// The counter increment is saturating rather than wrapping: a `parked_count` that wraps to a small value
+    /// silently agrees with neither the list length nor the limit test, which is worse than a stalled count.
+    /// Unreachable unless the list is already corrupt, since the limit is 256 and the counter is 32-bit.
+    #[cfg_attr(not(test), allow(dead_code, reason = "first production callers are U3b's cache_whole/release_run"))]
+    pub fn park(&mut self, r: &mut Run) -> bool {
+        let rank = usize::from(r.rank);
+        if rank >= RANK_COUNT {
+            debug_assert!(
+                false,
+                "park: rank {} is outside the {RANK_COUNT}-entry parked arrays",
+                r.rank
+            );
+            return false;
+        }
+        // `:555`.
+        r.next = self.parked[rank];
+        // `:556`.
+        self.parked[rank] = Some(NonNull::from(&mut *r));
+        // `:557`.
+        self.parked_count[rank] = self.parked_count[rank].saturating_add(1);
+        // `:558`.
+        r.parked = true;
+        true
+    }
+
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
     ///
     /// Upstream's guard is `if ( spare.base )` (`:100`) - a raw-pointer null test, not a length test - and the
