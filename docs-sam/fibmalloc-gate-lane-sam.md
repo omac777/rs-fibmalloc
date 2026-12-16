@@ -332,3 +332,35 @@ the injected blocks, was checked directly: the restore predates all tests, and t
 differences from their pre-mutation states are formatting and the one doc comment above. A grep for the
 injected phrases, the upstream call sites they cited, and the `probes-sam` paths returns nothing in either
 file, and neither file contains an intra-doc link that could dangle.
+
+## 10. Decision: production takes the fencing arm (`80a662c`)
+
+Section 8 left the cost of the expedited arm unmeasured. `docs-sam/fibmalloc-gate-barrier-cost-sam.md`
+(herb, `d8c1e2c` + `9ebf63a`) measured it and found the defect this section closes: `Exclusive::new` fenced
+**and** issued `membarrier`, where upstream chooses one or the other (`fib_gate.hpp:73-74`, an `else if`).
+
+Adopted as `const PRODUCTION_MEMBARRIER: bool = false` rather than by deleting the arm, so that flipping one
+word restores upstream's exact shape including its `expedited` precondition and its syscall-failure return.
+The `exclusive_with_barrier_result` seam still reaches the arm, so `failed_exclusive_still_clears_requested` and
+`failed_exclusive_leaves_the_gate_usable` stay live coverage of `:74-76` instead of testing a branch that
+production can never enter.
+
+### Reproduced on this board before adopting
+
+Not copied from the audit. `probes-sam/gate-cost-sam.rs`, release, `taskset -c 4`, `iters=20000 repeats=5`,
+built twice from the same tree with only the constant changed.
+
+| | owner | exclusive idle | exclusive + live owner |
+|---|---|---|---|
+| `PRODUCTION_MEMBARRIER = false` | 30.0 ns (30.0..30.7) | **48.2 ns** (48.2..53.5) | 47.9 ns best, 348.2 ns worst |
+| `PRODUCTION_MEMBARRIER = true` | 30.0 ns (30.0..35.6) | **526.1 ns** (526.1..863.3) | 955.6 ns best, 1345.0 ns worst |
+
+- **Idle ratio 10.9x, reproduced exactly** (526.1 / 48.2). Matches the audit's 527.6 / 48.3.
+- **Owner path unchanged at ~30 ns**, as predicted: it never calls `membarrier`.
+- **Owner throughput confirms the IPI claim**: first repeat of each phase gave 80700 acquisitions without
+  `membarrier` against 62325 with it, against the audit's 80550 and 61911. Same effect, same magnitude.
+- **The contended ratio did not reproduce as a single number.** The audit reports 4981 -> 304 ns (16.4x) with a
+  tight spread; this run measured 955.6 -> 47.9 at best and 1345.0 -> 348.2 at worst, i.e. a ratio anywhere from
+  ~3.9x to ~20x. The direction is robust and the borrower is unambiguously far cheaper without the syscall, but
+  the 16.4x figure is noise-sensitive on this board (shared with a live web server) and is **not** restated here
+  as established. Quote the ~11x idle figure instead; it is stable across both runs.
