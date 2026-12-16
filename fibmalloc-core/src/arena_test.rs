@@ -5124,8 +5124,10 @@ fn publish_run_refuses_a_node_that_is_not_in_the_table() {
 fn publish_run_takes_its_extent_from_the_named_node_not_the_run_address() {
     // The other half of the same lookup: a node id that *is* in the table but names a different page
     // must move the write, because `at` comes from `nodes[r.node].start` (`:345`) and not from the
-    // run's address. Node 1016 exists and starts at page 509, so a rank-4 run holding it publishes
-    // five pages high in the window instead of at its own grant.
+    // run's address. Any node starting at least `sizes[4]` = 8 pages above this grant will do, and the
+    // search takes the first one; the publish then lands on *that* page instead of the run's own.
+    // Only the head page is asserted, since a node high in the window has its span clamped by
+    // deviation 2 and the tail is that test's job.
     let _s = serialise();
     let mut st = ArenaState::new();
     unsafe {
@@ -5136,10 +5138,7 @@ fn publish_run_takes_its_extent_from_the_named_node_not_the_run_address() {
             .iter()
             .enumerate()
             .map(|(i, n)| (i, usize::from(n.start)))
-            .filter(|(i, s)| {
-                *i < crate::topology::TOPOLOGY.nodes.len() && *s > at + 8 && *s + 1 <= FIB_UNITS
-            })
-            .next()
+            .find(|&(_, s)| s > at + 8 && s < FIB_UNITS)
             .expect("a node starting well above this grant, inside the window");
         // SAFETY: live run; only `node` is rewritten and no publish happens for that run afterwards.
         (*r.as_ptr()).node = nid as u16;
@@ -5271,6 +5270,16 @@ struct ExpectedSmall {
     hint_pages: usize,
 }
 
+/// Derives every value `new_small` should write, from the C++ text.
+///
+/// Kept in upstream's raw rounding spellings rather than `div_ceil`, for the same reason
+/// `stride_and_reciprocal_match_the_arena_formula` is (`runs_test.rs:216`-`:220`): rewriting the oracle in
+/// the port's own vocabulary would make the comparison check the implementation against itself.
+#[allow(
+    clippy::manual_div_ceil,
+    reason = "upstream writes the ceiling as (x + d - 1) / d at arena.hpp:436, :438 and :445; keeping that \
+              spelling here is the point, so the oracle is not the port's own div_ceil re-tested against itself"
+)]
 fn expected_small(cls: usize) -> ExpectedSmall {
     const SIZES: [usize; 13] = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377];
     const MEDIUM: [usize; 9] = [576, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096];
