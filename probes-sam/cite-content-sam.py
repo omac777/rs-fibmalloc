@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Screen code citations for CONTENT agreement, not just line-range existence.
+r"""Screen code citations for CONTENT agreement, not just line-range existence.
 
 Why this exists: `scripts/check-citations-sam.sh` verifies a cited line EXISTS. It cannot tell whether the
 line still says what the surrounding prose claims. That gap is not theoretical - in this lane's `arena.rs`
@@ -28,6 +28,35 @@ six flags. The counts move as the files are edited, which is the point - run it,
 Not wired into the gate. phase4-gate and phase4-gate-strength both already modify
 scripts/check-citations-sam.sh, so folding this in is the coordinator's merge-order call, not this lane's.
 It is committed rather than left in a scratch directory so the claims above can be reproduced.
+
+Separate, bigger gap found while checking whether this even applies to the lane's own files:
+
+  `scripts/run-gates-sam.sh:248` invokes `check-citations-sam.sh` with NO arguments, and with no arguments
+  that script scans only `docs-sam/*.md` (`check-citations-sam.sh:73-75`, the `docs` array is built from
+  `find "$root/docs-sam" -name '*.md'`). That scope is intentional - `:11` documents "default: every
+  docs-sam/*.md" and the gate stage comment at `run-gates-sam.sh:242` calls it "Doc citations", because the
+  stage was added after three phase-4 *documents* shipped false references. The gap is the consequence, not
+  the design: nothing in the pipeline checks a citation inside `fibmalloc-core/src/*.rs`, so the gate's
+  `citations -> ok 1571 out_of_range=0` says nothing about this lane's 152 source citations. Proven, not
+  inferred: appending a deliberately impossible `arena.hpp:99999` comment to `arena.rs` left the default
+  invocation reporting `1571 citations; out_of_range=0`, while `check-citations-sam.sh
+  fibmalloc-core/src/arena.rs` on the same file reported `OUT_OF_RANGE fibmalloc-core/src/arena.rs:1149 ->
+  arena.hpp:99999 (arena.hpp has 1565 lines at most)` and exited 1. The injection was then reverted;
+  `git status` clean.
+
+  Two consequences. (1) Source citations need the explicit form, which is what this lane uses:
+  `UPSTREAM=... bash scripts/check-citations-sam.sh fibmalloc-core/src/arena.rs \
+      fibmalloc-core/src/arena_test.rs probes-sam/chunk-layout-sam.cpp`
+  which gives 169 citations, out_of_range=0 (dropping the probe file gives 152 for the two `src` files
+  alone). (2) A lane that quotes the gate's citation count as evidence for its own `.rs` files is quoting a
+  number that does not include them. Any commit message in this repo that does that, including ones written
+  in this lane, should be read as covering docs only.
+
+  Also unfixed here on purpose: `run-gates-sam.sh:252-254` maps exit 2 (upstream tree absent) to `CITE_RC=0`
+  and the assertion line still prints `citations=0`, so skip and pass are indistinguishable in the summary.
+  In a linked worktree the script's `UPSTREAM` guess at `check-citations-sam.sh:32`
+  (`$root/../../fibmalloc-upstream-sam`) does not resolve, which means every lane's green run in a worktree
+  has been printing `citations -> SKIPPED` with a zero that reads like a pass.
 
 Usage:  UPSTREAM=/path/to/fibmalloc-upstream-sam python3 probes-sam/cite-content-sam.py [file ...]
         (defaults to fibmalloc-core/src/arena.rs and arena_test.rs; header defaults to src/arena.hpp)
