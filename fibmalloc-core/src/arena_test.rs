@@ -2700,35 +2700,48 @@ fn evict_whole_evicts_only_this_window_from_the_magazines() {
         let theirs = NonNull::new(foreign[0]).unwrap();
         (*theirs.as_ptr()).used = 6;
         (*theirs.as_ptr()).vacant_bits[0] = 0;
-        // Seed the first and last magazines deliberately rather than every one. The pair proves the
-        // sweep covers the whole array: a loop that stopped early would leave the last magazine holding
-        // `mine`, and the survivor check below would catch it. The middle index carries the foreign run
-        // so that a blanket clear instead of a filtered one is caught too - `recent` is shared across all
-        // windows, so wiping it on any single eviction would discard slots that are still servable.
+        // Seeded this way because `recent` is `[Magazine; CLASS_MAGAZINES]` and `Magazine` resolves to
+        // either `StackMagazine` or `BatchMagazine` depending on `RUN_BATCH` - the gate suite builds both
+        // (`run-gates-sam.sh`, `--all-features`). An earlier version of this test put *two different runs*
+        // in magazine 0 and expected two decrements, which is only true for the stack: `BatchMagazine::put`
+        // refuses a second run (`runs.rs:739`) rather than adopting it, so the foreign entry was silently
+        // dropped and `mine` was visited once (5, not 4). Asserting every `put` is what turns that class of
+        // mismatch into a failure instead of a wrong count.
+        //
+        // Two slots of the *same* run in one magazine, plus the foreign run in another, is the shape both
+        // types agree on: the stack holds two entries and decrements twice (`fib_runs.hpp:225`-`:226`), the
+        // batch accumulates two bits and decrements `popcount(bits)` once (`fib_runs.hpp:277`-`:278`, ported
+        // at `runs.rs:794`). First and last magazine rather than one index, so a sweep that stopped early
+        // would leave the foreign run checked against nothing.
         let last = st.recent.len() - 1;
         assert!(last > 0, "the test needs more than one magazine to mean anything");
-        st.recent[0].put(core::ptr::null_mut(), &*theirs.as_ptr(), 3);
-        st.recent[0].put(core::ptr::null_mut(), &*mine.as_ptr(), 2);
-        st.recent[last].put(core::ptr::null_mut(), &*mine.as_ptr(), 2);
+        assert!(st.recent[0].put(core::ptr::null_mut(), &*mine.as_ptr(), 2), "first slot accepted");
+        assert!(
+            st.recent[0].put(core::ptr::null_mut(), &*mine.as_ptr(), 3),
+            "second slot accepted"
+        );
+        assert!(
+            st.recent[last].put(core::ptr::null_mut(), &*theirs.as_ptr(), 1),
+            "foreign run accepted"
+        );
 
         st.evict(&mut *w, true, 0, 0);
 
-        // `:1237` hands one predicate to every `recent[]` magazine, so both of `mine`'s entries go and
-        // each decrements the run once. Two entries, two decrements: `used` counting the removals is the
-        // cheapest way to show no entry was visited twice and none was skipped.
+        // `:1237` hands one predicate to every `recent[]` magazine, so both of `mine`'s slots go and each
+        // costs one decrement. `used` counting the removals is the cheapest way to show no slot was visited
+        // twice and none was skipped.
         assert_eq!(
             (*mine.as_ptr()).used,
             4,
-            "one decrement per evicted entry, across both magazines"
+            "one decrement per evicted slot, whatever the magazine shape"
         );
         assert_eq!(
             (*mine.as_ptr()).vacant_bits[0],
-            1u64 << 2,
-            "and the slot went back to the pile (`:704`)"
+            (1u64 << 2) | (1u64 << 3),
+            "and both slots went back to the pile (`fib_runs.hpp:226`, batch form `:277`)"
         );
-        assert_eq!(st.recent[0].take().run, theirs, "magazine 0 kept only the foreign run");
-        assert!(st.recent[0].empty(), "and nothing else survived in it");
-        assert!(st.recent[last].empty(), "the last magazine was emptied, so the sweep reached it");
+        assert!(st.recent[0].empty(), "magazine 0 was emptied of this window's run");
+        assert_eq!(st.recent[last].take().run, theirs, "the last magazine kept the foreign run");
         assert_eq!((*theirs.as_ptr()).used, 6, "the surviving run took no decrement");
         assert_eq!((*theirs.as_ptr()).vacant_bits[0], 0, "and no slot bit");
         free_runs(&foreign);
@@ -2884,7 +2897,7 @@ fn evict_clears_a_stale_parked_flag_without_touching_the_count() {
         // which made the "no splice happened" assertion vacuous: clearing an already-null link is
         // indistinguishable from not clearing it, so the mutant that nulls `next` unconditionally survived.
         // Pointing at the real chain occupant is the state upstream's unconditional `r.next = nullptr`
-        // (`:1247`) actually corrupts - a live list link thrown away by a function that never walked it.
+        // (`:1246`) actually corrupts - a live list link thrown away by a function that never walked it.
         (*me.as_ptr()).next = Some(decoy);
         assert_ne!(st.parked[4], Some(me), "and the run under test is genuinely not on that chain");
 
@@ -2909,7 +2922,7 @@ fn evict_clears_a_stale_parked_flag_without_touching_the_count() {
         assert_eq!(
             (*me.as_ptr()).next,
             Some(decoy),
-            "and its link is kept: `:1247` nulls `next` only on the found path, because for an unfound \
+            "and its link is kept: `:1246` nulls `next` only on the found path, because for an unfound \
              run that link may belong to a list this function has no claim on"
         );
         release_teardown(w);
@@ -3243,10 +3256,13 @@ fn evict_partial_leaves_a_hot_run_outside_the_range_alone() {
 fn evict_rejects_a_slot_aligned_address_beyond_the_run_array() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // The bounds half of `classify` (`:1224`'s containment, against `stride * FIB_UNITS`) is what stops a
-    // one-past-the-array address from reading as "mine". The unaligned test above exercises only the
-    // divisibility half; a slot-aligned address *past* the array passes divisibility and is rejected purely
-    // by size, so without this case the bounds term is untested.
+    // The bounds half of `classify` is what stops a one-past-the-array address from reading as "mine". Note
+    // this term has no counterpart in upstream's text: `inside` (`arena.hpp:1224`) tests `r->window == &w`,
+    // a pointer identity that is trivially false for an address the window never held. Byte containment plus
+    // slot alignment is this port's *encoding* of that identity, since `Run::window` is unwritten (see the
+    // deviation note on `evict`). The unaligned-address test above exercises only the alignment half; a
+    // slot-aligned address past the end passes divisibility and is rejected purely by size, so without this
+    // case the bounds half of the encoding is untested.
     // SAFETY: `runs` is an array field, so one-past-its-end is a legal pointer (an array's own one-past-end
     // address), and it stays inside the enclosing `Box<Window>` allocation. `classify` only compares the
     // derived offset; nothing is ever read or written through it, because the bounds term rejects it.
