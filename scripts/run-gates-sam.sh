@@ -239,15 +239,35 @@ else
   FEAT_RC=1
 fi
 
-say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC ==="
+# Doc citations: phase 4 shipped three documents whose file:line references were false against the tree they
+# described, including one citing line 490 of a 162-line file. Each was a one-second check nobody ran, so it is
+# now a stage. Exit 2 means the vendored upstream tree is absent, which is a skip, not a failure: a clone without
+# fibmalloc-upstream-sam cannot be blamed for citations it has no way to resolve.
+CITE_LOG=$SCRATCH/fib-citations-sam.log
+say "--- citations: scripts/check-citations-sam.sh (log: $CITE_LOG)"
+"$PROJECT_DIR/scripts/check-citations-sam.sh" > "$CITE_LOG" 2>&1
+CITE_RC=$?
+if [ "$CITE_RC" -eq 0 ]; then
+  say "    citations -> ok $(tail -1 "$CITE_LOG")"
+elif [ "$CITE_RC" -eq 2 ]; then
+  say "    citations -> SKIPPED, vendored upstream tree absent"
+  CITE_RC=0
+else
+  say "    citations -> VIOLATION, out-of-range citation(s)"
+  grep -E "^OUT_OF_RANGE" "$CITE_LOG" | head -10 | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  tail -1 "$CITE_LOG" | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  CITE_RC=1
+fi
+
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC ==="
 FAIL=0
-for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC"; do
+for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC"; do
   [ "$rc" -eq 0 ] || FAIL=1
 done
 if [ "$FAIL" -ne 0 ]; then
   say "GATES: FAILED"
-  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC assertions=FAILED"
+  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC assertions=FAILED"
   exit 1
 fi
 say "GATES: all passed (fmt drift is reported but not fatal)"
-echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC"
+echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC citations=$CITE_RC"
