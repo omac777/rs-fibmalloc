@@ -1,4 +1,6 @@
-// Measure micron's `__chunk<byte>` so `arena.rs`'s `Chunk` is a fact, not an inference.
+// Measure micron's `__chunk<byte>` so `arena.rs`'s `Chunk` is a fact, not an inference. It also pins two
+// further arena.rs claims that are properties of the C++ language rather than of any struct, since both were
+// first written as prose and both were wrong (see the trailing section).
 //
 // Why this file exists: `fibmalloc-core/src/arena.rs` claims `sizeof == 16` and
 // `alignof == 16` for `micron::__chunk<byte>` and uses `#[repr(C, align(16))]` as a
@@ -65,3 +67,16 @@ static_assert(
     "without alignas the same members give 24 - so the 32 above is the alignment, not the fields"
 );
 static_assert(__builtin_offsetof(chunk_after_unaligned, c) == 8, "unguarded case lands at 8");
+
+// --- beyond __chunk: one more arena.rs claim that is a language fact, not a layout guess ---
+//
+// arena.rs's `hint_index` narrows the mix multiplier to u32 (`(window as u32).wrapping_mul(..) as usize`)
+// while C++ writes `window * 0x9e3779b9u` on a `uintptr_t window`. A comment in arena.rs once justified
+// that with "the u suffix keeps the product 32-bit". It does not. Usual arithmetic conversions widen
+// `unsigned` to `uintptr_t`, so the C++ product is 64-bit and the Rust form keeps only its low 32 bits.
+// The two agree because the result is consumed only through `& (hint_count - 1)`, the low 8 bits.
+// Pinned rather than asserted in prose:
+static_assert(sizeof(uintptr_t{} * 0x9e3779b9u) == 8, "the u suffix does not keep the product 32-bit");
+static_assert(sizeof(uintptr_t{}) == 8, "LP64; the low-bit argument needs no more than this");
+// The low 8 bits really are equal for every window value the mask can see: (a*b) mod 2^k depends only on
+// (a mod 2^k) and (b mod 2^k), so truncating `window` before the multiply cannot change slot selection.

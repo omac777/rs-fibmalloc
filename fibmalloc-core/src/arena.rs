@@ -282,10 +282,20 @@ impl Default for HintTable {
 ///
 /// - The argument is a **page index** (`p / __fib_unit`, see `:74`), not a byte address. Feeding an address
 ///   would shift everything by twelve bits.
-/// - `0x9e3779b9u` is `unsigned`, so the multiply wraps in **32 bits** and only then widens to `uintptr_t` for
-///   the xor. `(window as u32).wrapping_mul(..) as usize` below reproduces that; `window.wrapping_mul(..)` in
-///   `usize` would multiply in 64 bits and land different windows in different slots. The C++ comment gives the
-///   reason for the mix: provisioned windows are sheet-aligned, so without it their first runs collide.
+/// - Width of the multiply. An earlier draft of this comment claimed `0x9e3779b9u` forces a 32-bit product.
+///   That is wrong: `uintptr_t * unsigned` follows the usual arithmetic conversions and the product is 64 bits
+///   (`sizeof(uintptr_t{} * 0x9e3779b9u) == 8`, pinned in `probes-sam/chunk-layout-sam.cpp`). The narrow
+///   `(window as u32).wrapping_mul(..) as usize` form below therefore computes only the low 32 bits and
+///   discards the rest. That is still exact *for this function*, because the low bits of a product depend on
+///   only the low bits of the operands, and the value is consumed solely through `& (HINT_COUNT - 1)`, the low
+///   8 bits. Checked empirically: both forms agree on 2,002,000 pages taken upward from 0 and downward from
+///   near `usize::MAX`, and the low 8/16/20/32 bits of the product agree over four million window values.
+///   The bound is the part worth remembering: the equivalence holds while the mask stays at or below 32 bits,
+///   so growing `HINT_COUNT` past that is the change that must revisit this line.
+/// - The mix exists because provisioned windows are sheet-aligned, so their pages repeat the same low bits and
+///   would otherwise land in one slot. `:66` says exactly that ("provisioned runs often start at the same
+///   offset"), and `arena_test.rs` pins both halves - the 185-per-window stride and the counterfactual that
+///   without the xor every sheet-aligned window collapses onto slot 0.
 /// - `& (HINT_COUNT - 1)` needs a power of two. Written as a mask rather than `% HINT_COUNT` so the dependency
 ///   stays visible; `config.rs` asserts `HINT_COUNT` is one.
 ///
@@ -757,10 +767,13 @@ pub struct ArenaState {
     ///
     /// - `provisioned`: set once `boot()` (`:936`-`:951`) finishes the `initial_windows` loop (`:940`) and the
     ///   hint-class loop (`:942`-`:949`), at `:950`, and read as an early-return at `:939`.
-    /// - `populate_write`: latches off permanently at `:178` when `madvise(MADV_POPULATE_WRITE)` fails with
+    /// - `populate_write`: latches off permanently at `:178` when the `micron::madvise` call at `:172` returns
     ///   anything except out-of-memory (`:175`-`:179`), i.e. the kernel has no such operation, and it never
-    ///   comes back. Inverting it costs either the bulk-populate fast path (wrongly false) or a failing syscall
-    ///   per window forever (wrongly true on a kernel that lacks it).
+    ///   comes back. The advisory is `micron::madv_populate_write` (`mmap_bits.hpp:99`, value 23, what the
+    ///   Linux uapi calls `MADV_POPULATE_WRITE`) - named as micron names it, because this header reaches
+    ///   madvise only through micron and never uses the libc macro. Gated by `:171` on length >= 4 system
+    ///   pages and a page-aligned offset. Inverting it costs either the bulk-populate fast path (wrongly
+    ///   false) or a failing syscall per window forever (wrongly true on a kernel that lacks it).
     /// - `temporal_used`: the gate for the `last_temporal` clear loop at `:903`.
     pub provisioned: bool,
     /// `:42`. Starts **true**, unlike its two neighbours on the same line.

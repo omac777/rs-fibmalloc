@@ -121,7 +121,7 @@ fn hint_index_maps_window_zero_identically() {
 
 #[test]
 fn hint_index_spreads_windows_but_would_not_without_the_mix() {
-    // The C++ comment at `:64` states the purpose of the multiply: "provisioned runs often start at the same
+    // The C++ comment at `:66` states the purpose of the multiply: "provisioned runs often start at the same
     // offset". Both halves of that claim are testable, and the negative half is the one that would otherwise
     // go unnoticed: if `window` were dropped the function would still look reasonable and still pass every
     // single-window test.
