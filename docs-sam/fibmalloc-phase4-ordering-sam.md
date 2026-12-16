@@ -1111,16 +1111,34 @@ header states the limit outright:
 > only the FIRST citation on a line is read, and the regex requires a filename, so the bare `(:NNN)`
 > form this corpus uses heavily is not covered.
 
-Measured, because the sentence I wrote above it was my own recollection and too strong: `arena.rs` carries
-797 bare `:NNN` against 207 filename-qualified citations, so **79%** rather than all of them, and the landed
-`release_run` block specifically is 83 bare to 26 qualified. Every bare one sits in the shape the drift stage
-cannot parse, and the other gate is limited the same way from the other direction:
-`check-citations-sam.sh:201`'s `cite_re` (live, applied at `:243`) also requires a filename with an extension,
-so it reads those 207 and none of the 797. I had wrongly described it as blind to `arena.rs` as a whole.
+Measured, because the sentence I wrote above it was my own recollection and too strong in both directions.
+`arena.rs` carries **797 bare `:NNN`** against **169 citations that name a file *and* a line number**, so
+**83%** rather than all of them. My first count here said 207 qualified and 79%, and both were wrong for the
+same reason: 207 is every token matching `cite_re`, and 38 of those name a file with no line number, which no
+range-checker can act on. Of the 169, one sits on an ignore-marked line, leaving 168 that a gate actually
+parses; the auditor reports 965 for the file, which is 797 + 168. Counting only filename mentions also
+over-counts: `cite_re` has no trailing word boundary, so `self.hints`, `self.hot` and `r.has` each match as a
+file named `self.h` or `r.h`. That is 9 of the "11 `.h` citations" I claimed in an earlier draft. Real `.h`
+citations in this file are two (`mman-common.h:76`, `asm-generic/errno-base.h:16`), and the same C++ member
+syntax is why `check-bare-citations-sam.sh` dispatches on extension rather than treating every dotted name as
+a file.
 
-There is a second blind spot, bigger than the bare-citation one, found while measuring. Drift's collector
-regex admits extensions `rs|md|cpp`, so `.hpp` cannot be a drift target *even when fully qualified* - which
-excludes 71 of `arena.rs`'s qualified citations (60 `.hpp`, 11 `.h`) regardless of spelling. It is excluded
+The landed `release_run` function body (`arena.rs:2118`-`:2264`) is 37 bare to 14 numbered. A figure I had
+quoted here before, *83 bare to 26 qualified*, is real but was attached to the wrong range: it counts the
+citations among **the 280 lines added by landing commit `df800b3`** (one hunk, `arena.rs` only - an earlier
+draft of this sentence claimed it also spanned `arena_test.rs`, which is what you get for describing a diff
+without reading it). That range is the function body plus its doc comment, and it was measured against the
+commit as landed; the same region in the current file reads 88 bare to 28 numbered, because `430b24e` amended
+citations inside it afterwards. So 83/26 and 37/14 are two definitions - commit-wide addition versus function
+body - not two answers to one question, and neither should be read as the other. Every bare one sits in a shape
+the drift stage cannot parse, and the other gate is limited the same way from the other direction:
+`check-citations-sam.sh:201`'s `cite_re` (live, applied at `:243`) also requires a filename with an extension,
+so it reads those 169 and none of the 797. I had wrongly described it as blind to `arena.rs` as a whole.
+
+There is a second blind spot, found while measuring. Drift's collector regex admits extensions `rs|md|cpp`, so
+`.hpp` cannot be a drift target *even when fully qualified*. That excludes **56 of `arena.rs`'s 169 numbered
+citations** (54 `.hpp`, 2 `.h`) regardless of spelling; its 110 numbered `.rs` citations are the collectable
+set. It is excluded
 twice: the collection regex at `:80` never matches it, and the resolver's `case` at `:152` has no `.hpp`
 branch, so it falls to `*) continue` at `:165`, behind the comment at `:159-161` explaining that upstream names
 are deliberately not targets. That reasoning is sound for *drift* - an unmodified file cannot drift from
