@@ -20,6 +20,9 @@
 #   4. Every status report pastes the literal `LOCKED: <path>` line that acquire itself prints, plus its board row.
 #   5. `land` releases the claim and records the commit; `sync` records what a lane pulled. Staleness becomes a
 #      measured number instead of an assertion that a lane rebased onto current master.
+#   6. A wide change is possible but only COORDINATED: `lease <minutes> "<why>"` asks every other lane to drain
+#      first and is refused until they have, then expires on its own. `land` refuses a commit over the 3-file
+#      ceiling unless a live lease is held or a --sweep reason is given, so a sweep cannot be silent.
 #
 # THE CYCLE, which is the whole protocol and nothing more complicated is required (the user's formulation):
 #   1. pull            git pull, then `scripts/locks-sam.sh sync`      never start work from a stale base
@@ -33,6 +36,9 @@
 #   scripts/locks-sam.sh acquire <path> [note]
 #   scripts/locks-sam.sh release [<path>]
 #   scripts/locks-sam.sh land <path> [--sweep "<why it cannot be split>"]
+#   scripts/locks-sam.sh lease <minutes> "<why it must be wide>"   # halt everyone else, then sweep
+#   scripts/locks-sam.sh unlease
+#   scripts/locks-sam.sh lease                  # show the live lease, if any
 #   scripts/locks-sam.sh sync [ref]
 #   scripts/locks-sam.sh check <path>
 #   scripts/locks-sam.sh conflicts
@@ -63,6 +69,24 @@ OWNER=${OWNER:-$(basename "$top")}
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 short() { git rev-parse --short "$1" 2>/dev/null || echo "??"; }
+
+# The sweep lease (the user's second approach): a lane that genuinely must change many files at once asks the
+# register to halt everyone else, and holds that halt for a short, self-expiring window. Two properties matter.
+# It is REFUSED until every other lane is measurably drained, so the wide change lands on a quiet tree instead of
+# racing other lanes the way lesson 26's collision did. And it EXPIRES, because a lane that crashes or forgets to
+# unlease must not wedge the whole swarm - a lock with no timeout turns one dead worker into a stalled team.
+LEASE=$DIR/lease.tsv
+LEASE_MAX_MIN=10
+
+lease_live() {
+  # live lease as "owner<TAB>expires_epoch<TAB>reason", or non-zero if none; purges an expired one as a side effect
+  [ -s "$LEASE" ] || return 1
+  local o e r; IFS="$(printf '\t')" read -r o e r < "$LEASE" || true
+  [ -n "$o" ] || return 1
+  if [ "$(date -u +%s)" -lt "$e" ]; then printf '%s\t%s\t%s\n' "$o" "$e" "$r"; return 0; fi
+  printf '%s\tEXPIRE\t%s\t-\t%s\n' "$(now)" "$o" "$r" >> "$HIST"
+  rm -f "$LEASE"; return 1
+}
 
 with_mutex() {
   local i=0
@@ -105,9 +129,20 @@ do_list() {
 do_acquire() {
   local path=${1:-} note=${2:-}
   [ -n "$path" ] || { echo "locks acquire: need <path>" >&2; return 2; }
-  local held other dirtyby
+  local held other dirtyby lease_o lease_e lease_r sweeping=0
+  if lease_live > "$DIR/.lease.$$" 2>/dev/null && [ -s "$DIR/.lease.$$" ]; then
+    IFS="$(printf '\t')" read -r lease_o lease_e lease_r < "$DIR/.lease.$$"
+    if [ "$lease_o" != "$OWNER" ]; then
+      echo "locks: DENIED - $lease_o holds a sweep lease until $(date -u -d "@${lease_e}" +%H:%M:%SZ): $lease_r" >&2
+      echo "  wait for it to expire or be released, then pull. Do not edit during another lane's sweep." >&2
+      rm -f "$DIR/.lease.$$"; return 3
+    fi
+    sweeping=1
+  fi
+  rm -f "$DIR/.lease.$$"
+  # a lease holder is by definition about to touch many files, so the one-file rule is lifted for it only
   held=$(awk -F'\t' -v o="$OWNER" '$1==o{print $2}' "$TABLE")
-  if [ -n "$held" ]; then
+  if [ -n "$held" ] && [ "$sweeping" -eq 0 ]; then
     if [ "$held" != "$path" ]; then
       echo "locks: DENIED - $OWNER already claims $held" >&2
       echo "  one file per worker. Finish it, run 'land $held', then acquire $path." >&2
@@ -163,17 +198,32 @@ do_land() {
   # the ceiling and 4 is a sweep. An override exists because a rename refactor is legitimately wide, but it
   # requires a reason and the reason goes into history, so an override is auditable rather than silent.
   local rev; rev=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+  # ATTRIBUTION. land used to record whatever HEAD happened to be, so a lane could batch-commit ten files and then
+  # land them one at a time, each land stamping the same wide commit, producing a ledger that looks sequenced and
+  # proves nothing. A land is only meaningful if the commit it names actually contains the path being released.
+  if ! git show --pretty=format: --name-only "$rev" 2>/dev/null | grep -qxF "$path"; then
+    echo "locks: REFUSED - HEAD $(short "$rev") does not touch $path, so landing it would record a false sequence." >&2
+    echo "  Either commit $path first, or if it genuinely needed no change, use 'release $path'." >&2
+    return 6
+  fi
   local files; files=$(commit_files "$rev")
-  if [ "$files" -gt 3 ] && [ -z "$reason" ]; then
+  local lease_ok=0 lease_o="" lease_e="" lease_r=""
+  if lease_live > "$DIR/.l2.$$" 2>/dev/null && [ -s "$DIR/.l2.$$" ]; then
+    IFS="$(printf '\t')" read -r lease_o lease_e lease_r < "$DIR/.l2.$$"; [ "$lease_o" = "$OWNER" ] && lease_ok=1
+  fi
+  rm -f "$DIR/.l2.$$"
+  if [ "$files" -gt 3 ] && [ -z "$reason" ] && [ "$lease_ok" -eq 0 ]; then
     echo "locks: REFUSED - HEAD $(short "$rev") touches $files files, over the 3-file sweep ceiling." >&2
     echo "  DENY MASSIVE SWEEPING CHANGES. Split it, or land one file per cycle:" >&2
     for f in $(git show --pretty=format: --name-only "$rev" 2>/dev/null | grep -v '^$'); do echo "    $f" >&2; done
-    echo "  If a wide commit is genuinely right here, re-run with: land $path --sweep \"<why it cannot split>\"" >&2
+    echo "  If the width is genuinely required, either take a coordinated lease (scripts/locks-sam.sh lease <min> \"<why>\")" >&2
+    echo "  which halts every other lane first, or: land $path --sweep \"<why it cannot split>\"" >&2
     echo "  The claim stays held either way; refusing to land is the point." >&2
     return 5
   fi
   local tag=""
-  [ -n "$reason" ] && tag="  SWEEP-OVERRIDE($files files): $reason"
+  [ "$lease_ok" -eq 1 ] && tag="  UNDER-LEASE: $lease_r"
+  [ -n "$reason" ] && tag="$tag  SWEEP-OVERRIDE($files files): $reason"
   do_release "$path" >/dev/null
   printf '%s\tLAND\t%s\t%s\t%s\tfiles=%s%s\n' "$(now)" "$OWNER" "$path" "$rev" "$files" "$tag" >> "$HIST"
   if [ -n "$reason" ]; then
@@ -182,6 +232,57 @@ do_land() {
   else
     echo "locks: $OWNER landed $path at $(short "$rev") ($files file in commit) - other lanes may now pull and continue"
   fi
+}
+
+do_lease() {
+  local mins=${1:-2} reason=${2:-}
+  case $mins in ''|*[!0-9]*) echo "locks lease: <minutes> must be a number" >&2; return 2 ;; esac
+  [ "$mins" -le "$LEASE_MAX_MIN" ] || { echo "locks lease: $mins minutes exceeds the $LEASE_MAX_MIN-minute maximum. A longer halt is a different conversation with the coordinator." >&2; return 2; }
+  [ -n "$reason" ] || { echo "locks lease: a sweep halt needs a stated reason - it stops every other lane" >&2; return 2; }
+  if lease_live > "$DIR/.l3.$$" 2>/dev/null && [ -s "$DIR/.l3.$$" ]; then
+    local lo; IFS="$(printf '\t')" read -r lo _ _ < "$DIR/.l3.$$"
+    echo "locks: DENIED - $lo already holds the sweep lease" >&2; rm -f "$DIR/.l3.$$"; return 3
+  fi
+  rm -f "$DIR/.l3.$$"
+  # THE HALT PROOF. The lease is only granted once every other lane is drained: no claim outstanding and no
+  # tracked file dirty. This is what makes the user's second approach safe rather than merely announced - the
+  # sweep then happens against a tree no one else is mid-edit on, which is precisely the state lesson 26 lacked.
+  local blockers="" wt n dirty cl
+  for wt in $(worktrees); do
+    n=$(basename "$wt"); [ "$n" = "$OWNER" ] && continue
+    cl=$(awk -F'\t' -v o="$n" '$1==o{printf "%s ", $2}' "$TABLE")
+    dirty=$(dirty_in "$wt" | tr '\n' ' ')
+    [ -n "$cl" ] && blockers="${blockers:+$blockers\n}  $n claims: $cl"
+    [ -n "$dirty" ] && blockers="${blockers:+$blockers\n}  $n dirty: $dirty"
+  done
+  if [ -n "$blockers" ]; then
+    echo "locks: LEASE REFUSED - other lanes are not drained yet:" >&2
+    printf "%b\n" "$blockers" >&2
+    echo "  ask them to land or discard, then re-run. The whole point is that the sweep sees a quiet tree." >&2
+    return 4
+  fi
+  local exp; exp=$(( $(date -u +%s) + mins * 60 ))
+  printf '%s\t%s\t%s\n' "$OWNER" "$exp" "$reason" > "$LEASE"
+  printf '%s\tLEASE\t%s\t-\tminutes=%s %s\n' "$(now)" "$OWNER" "$mins" "$reason" >> "$HIST"
+  echo "locks: $OWNER holds the sweep lease for $mins minutes. Every other lane is halted from acquiring."
+  echo "SWEEPING: yes until $(date -u -d "@$exp" +%H:%M:%SZ) reason=$reason"
+  echo "  when finished: scripts/locks-sam.sh unlease, then notify the coordinator so others pull."
+}
+
+do_unlease() {
+  if ! lease_live > "$DIR/.l4.$$" 2>/dev/null || [ ! -s "$DIR/.l4.$$" ]; then rm -f "$DIR/.l4.$$"; echo "locks: no live lease"; return 0; fi
+  local lo; IFS="$(printf '\t')" read -r lo _ _ < "$DIR/.l4.$$"; rm -f "$DIR/.l4.$$"
+  [ "$lo" = "$OWNER" ] || { echo "locks: DENIED - lease held by $lo, not $OWNER" >&2; return 3; }
+  rm -f "$LEASE"
+  printf '%s\tUNLEASE\t%s\t-\tdone\n' "$(now)" "$OWNER" >> "$HIST"
+  echo "locks: $OWNER released the sweep lease - other lanes may acquire and pull"
+}
+
+do_lease_show() {
+  if lease_live > "$DIR/.l5.$$" 2>/dev/null && [ -s "$DIR/.l5.$$" ]; then
+    local lo le lr; IFS="$(printf '\t')" read -r lo le lr < "$DIR/.l5.$$"
+    echo "SWEEPING: $lo until $(date -u -d "@$le" +%H:%M:%SZ) reason=$lr"; rm -f "$DIR/.l5.$$"
+  else rm -f "$DIR/.l5.$$"; echo "SWEEPING: none"; fi
 }
 
 do_sync() {
@@ -256,7 +357,13 @@ do_board() {
   col=$((col + $(awk 'END{print NR}' "$collfile.report")))
   rm -f "$collfile" "$collfile.report"
   sync=$(awk -F'\t' '$2=="SYNC"{last[$3]=$5} END{for (k in last) printf "%s=%s ", k, last[k]}' "$HIST")
-  printf 'claims=%s collisions=%s stale_lanes=%s last-sync: %s\n' "$(awk 'END{print NR}' "$TABLE")" "$col" "$stale_total" "${sync:-none}"
+  local lshow="" lo le lr
+  if lease_live > "$DIR/.l6.$$" 2>/dev/null && [ -s "$DIR/.l6.$$" ]; then
+    IFS="$(printf '\t')" read -r lo le lr < "$DIR/.l6.$$"
+    lshow=" SWEEPING=$lo until $(date -u -d "@$le" +%H:%M:%SZ)"
+  fi
+  rm -f "$DIR/.l6.$$"
+  printf 'claims=%s collisions=%s stale_lanes=%s%s last-sync: %s\n' "$(awk 'END{print NR}' "$TABLE")" "$col" "$stale_total" "$lshow" "${sync:-none}"
   [ "$col" -eq 0 ]
 }
 
@@ -265,6 +372,9 @@ case $cmd in
   acquire) with_mutex do_acquire "$@" ;;
   release) with_mutex do_release "$@" ;;
   land) with_mutex do_land "$@" ;;
+  lease)
+    if [ $# -eq 0 ]; then with_mutex do_lease_show; else with_mutex do_lease "$@"; fi ;;
+  unlease) with_mutex do_unlease ;;
   sync) with_mutex do_sync "$@" ;;
   check) with_mutex do_check "$@" ;;
   conflicts) with_mutex do_conflicts ;;
