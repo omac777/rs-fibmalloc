@@ -2,7 +2,7 @@
 # Check line citations in the lane docs against the real files.
 #
 # Why this exists: three documents in phase 4 carried coordinates that were false against the tree
-# they described. One cited `mpsc_free.hpp:490-494` in a file that is 162 lines long; one asserted a
+# they described. One cited `mpsc_free.hpp:490-494` in a file that is 162 lines long; one asserted a  # citation-check:ignore
 # condition that never existed in the commit making the assertion; one cited stale gate.rs line
 # numbers after the file grew. All three are one-second checks that nobody ran, so they become a
 # script instead of a habit.
