@@ -345,3 +345,64 @@ first pass needs:
 - Build with `/mitts-build` and a lane-specific `CARGO_TARGET_DIR` + `MITTS_CACHE_DIR`; two lanes
   sharing a target dir serialise on the lock.
 - Commit identity: `git -c user.name="David Marceau" -c user.email="uticdmarceau2007@yahoo.ca" commit`.
+
+## 10. U2 landed: what measurement corrected
+
+U2 is in `fibmalloc-core/src/arena.rs` (`65ddae0`) with its tests in `arena_test.rs` (`9370a12`),
+both on `9b2cf5f`. All seven bodies are ported: `drop_spare`, `account`, `sync_ranks`,
+`prepare_window`, `advance_window`, `untrack_window`, `discard_window`. Lib suite 136 passed,
+0 failed, 0 ignored.
+
+Four claims that were in circulation during this unit were wrong and are recorded here because each
+one survived until something measured it rather than reasoning about it.
+
+**The layout ladder is four entries, not thirteen.** `topology::LAYOUTS` is `[FibLayout; 4]` and
+§8 already said so; the error was in `arena.rs`'s own prose about `advance_window`. Measured on this
+board:
+
+| index | pages | max_rank | rank_mask |
+|---|---|---|---|
+| 0 | 15 | 5 | `0b100010` |
+| 1 | 63 | 8 | `0b100010000` |
+| 2 | 255 | 11 | `0b100001000001` |
+| 3 | 511 | 12 | `0b1001010010100` |
+
+Column 0 of `YIELDS` is the Fibonacci ladder `[1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377]`,
+0 strictly above the diagonal, 1 on it. Those two facts together fix `advance_window`'s arithmetic:
+at rank 0, `YIELDS[1][0] + YIELDS[5][0]` = 15, so with layout 0's `next / units` = 15/1 = 15 and the
+stop test being a strict `>`, **two** completed default windows are already enough to stop
+provisioning. That makes the `:358` guard hard to *silence* in a test that needs control to reach `:360`.
+It is silenced in `advance_window_stops_when_the_window_is_already_committed` by raising `next` rather
+than by touching the mask: one completed provisioning steps the cursor to 1 (`:200`), so with no standby
+`next` = `LAYOUTS[1].pages` = 63, a threshold of 63 against a walk that can only reach 15, leaving `:360`
+as the sole reachable guard. `:360` then reads the *argument* window's own shape, which is why that window
+stays on layout 0 (15 pages) with `pages_in_use` 0.
+
+**Three `dead_code` suppressions were stale, and the check that finds it is `--all-targets`.**
+`metadata`, `account` and `sync_ranks` each carried `cfg_attr(not(test), allow(dead_code, ...))`
+with a reason naming a caller that did not exist yet. Under `cargo clippy -p fibmalloc-core --lib`
+they are silent whether or not a caller exists, because the test target is what supplies the call.
+`--all-targets` is what surfaces the truth, and deleting each attribute and re-running confirmed all
+three now have real production callers (`prepare_window`, `untrack_window`, `discard_window`). The
+same check proved the opposite for `advance_window`: it has no caller outside `arena_test.rs`, so
+`cfg_attr(not(test), ...)` *fails* with `method advance_window is never used` attributed to
+`fibmalloc-core (lib test)` and its suppression has to stay unconditional until U3's `reserve_run`
+lands. §5's promise that U2 tests assert the window subset is kept: `Self::account` is now called at
+four places corresponding to upstream `:335`, `:199`, `:201` and `:395`.
+
+**A public item may not link to a private one, and rustdoc warns even for an explicit link
+definition.** `discard_window` is `pub` and referenced `untrack_window`, which is `pub(crate)`. The
+only fix is prose, not link syntax. `cargo doc -p fibmalloc-core --no-deps` is now warning-free.
+
+**`prepare_window` clamps `end = units.min(touched + pages)` (`:174`), which silently hides
+over-provisioning.** This is what made two `advance_window` tests vacuous on their first attempt. An
+injection that makes the batch too *large* cannot be seen, because the clamp finishes the window
+exactly as the correct code does; only a batch that is too *small* is observable through `touched`.
+Any future test aimed at a quantity feeding `prepare_window` therefore has to bias the injected value
+downward. The `:353` layout test and the `max(2, ...)` floor test are both written that way, and the
+floor only bites near `remaining = 10` with `supply = 15`, where `(10 + 15) / (15 + 1)` = 1.
+
+One injection survived and is provably unkillable, so it is recorded instead of tested: removing
+`& (u32::MAX << rank)` from the supply walk is an *equivalent mutant*. `YIELDS[s][r]` = 0 for all
+`s < r`, so the unmasked walk adds the same zero over more iterations and touches no observable. The
+mask is a speed guard, not semantics.
