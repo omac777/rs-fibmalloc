@@ -292,3 +292,30 @@ Two hazards came out of actually running it this way, both worth repeating.
    all. This is the same failure shape as the mpsc M4/M5 ordering mutations: a test suite that cannot
    distinguish the correct implementation from a wrong one is not evidence of correctness, and the honest
    response is to change what you assert, not to celebrate the pass.
+
+7. **A green build is not evidence about a file the compiler never opened.** The arena lane reported
+   `checked target [dev]`, 1 unit, 0 errors, 3.08 seconds, for a 976-line `arena.rs` that was true in every
+   particular and worthless in every way: `fibmalloc-core/src/lib.rs` had no `pub mod arena;`, so rustc had
+   not read a single line of it. Adding the declaration exposed 8 hard errors, including four reads of
+   `config::TEMPORAL_HISTORY` which does not exist (that switch lives in `malloc.hpp`, and belongs to the
+   Q6 default-on decision rather than to config), an import of `gate::ArenaTag` which never existed because
+   the gate hands out RAII guards rather than tag values, and `topology::Rank`, where ranks are plain `u8`
+   with `RANK_COUNT` as the array length. The worker had translated upstream's names instead of reading our
+   exports. The control is now a gate stage: every file in `fibmalloc-core/src` must be reachable from
+   `lib.rs` by `mod name;` or by an `#[path = "name.rs"]` attribute, the latter being how the four
+   `*_test.rs` files are legitimately included. Reachability, not compilation, is what it checks, so it costs
+   milliseconds and cannot flake.
+
+8. **An uncommitted file in a worktree is not work, it is a risk with a countdown on it.** That same
+   `arena.rs` was untracked, and roughly ninety seconds later it was gone from disk - no git object, no
+   stash entry, no second copy anywhere on the filesystem. The lane's own tooling removed it while still
+   running, and a worker's report describing files that `git log` cannot see is the warning sign, not the
+   accident. It survived only because the agent record happened to store the file as one write input, which
+   I extracted and verified byte-exact at 976 lines / 51862 bytes with braces balanced 132/132; it is kept at
+   `probes-sam/arena-recovered-sam.rs` until the branch carries it properly. That recovery path is luck, not
+   a safety net: a file assembled over a hundred incremental edits has no single blob to recover, so the only
+   real control is commit-before-you-report. It is also worth naming the temptation this creates, because I
+   felt it - I ran a `mitts check` in a worker's worktree to help, and my verdict would have been a lie about
+   the lane if I had trusted it. Verification of someone else's claim has to establish that the thing being
+   claimed was actually exercised, which for a module means checking it is in the build, not that the build
+   is quiet.
