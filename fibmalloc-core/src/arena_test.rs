@@ -1224,10 +1224,326 @@ fn mapped_bytes_returns_to_start_over_a_provision_discard_cycle() {
     unsafe { drain_windows(&mut st) };
 }
 
+// ---------------------------------------------------------------------------
+// advance_window (`:351`-`:366`).
+//
+// Every expected number below comes from a measurement on this board, not from reading the tables by eye:
+//   LAYOUTS pages = [15, 63, 255, 511], max_rank = [5, 8, 11, 12], mask = [0b100010, 0b100010000,
+//   0b100001000001, 0b1001010010100]
+//   YIELDS column 0 = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377] (Fibonacci; 0 below the diagonal, 1 on it)
+//   RANK_COUNT = 13, FIB_UNIT = 4096, FIB_UNITS = 511, SHEET_ALIGN = 2097152
+//
+// The function has three exits and each one is a *decision not to provision*. Tests 1 and 2 are therefore written
+// as pairs: the state is chosen so that only one early-out can fire, and the other is deliberately made false. If
+// either condition were deleted the remaining path would fall through to `prepare_window`, which is observable as
+// a new window plus a `mapped_bytes` credit - so neither assertion is vacuous. Test 3 covers the standby case,
+// where both early-outs are skipped by construction, and test 4 pins the batch arithmetic.
+//
+// # Negative injections actually run against these tests
+//
+// Ten, each reverted and the file's hash checked against the pre-injection blob
+// (`b477a82aa39966fb5508666bf05e6e2bf4c58f18`) so no loop ran on a half-restored file. Nine were caught:
+//   1 `:358` early return removed -> `advance_window_stops_once_supply_covers_the_demand` failed
+//   2 `:360` early return removed -> `advance_window_stops_when_the_window_is_already_committed` failed
+//   3 `min(64, ...)` removed -> `advance_window_caps_the_batch_at_sixty_four` failed
+//   4 the `:353` ternary made to read `next_layout` always -> `..._uses_the_standbys_own_layout_not_the_cursor`
+//      failed (only after the test was reversed; see the note in that test about `:174` clamping)
+//   5 `:358`'s `!standby` conjunct removed -> `..._standby_suppresses_both_early_outs` failed
+//   6 `:360`'s `!standby` conjunct removed -> same test failed
+//   7 the `YIELDS` lookup dropped from the supply term -> three tests failed
+//   8 `max(2, ...)` removed -> `advance_window_floors_the_batch_at_two` failed
+//   9 the `standby->touched` read at `:361` made to return 0 -> same test failed
+//
+//   10 `& (u32::MAX << rank)` removed from the walk -> **survived, and provably could not have been caught**: with
+//      `rank` = 0 the mask is the identity, and for `rank` > 0 every skipped source `s < rank` contributes
+//      `YIELDS[s][rank]`, which the measured table gives as 0 (the triangle above the diagonal is all zeroes).
+//      So the unmasked walk accumulates the same 0 over more iterations, and because the in-loop test depends only
+//      on `supply`, which those iterations do not change, no observable differs. The mask is an optimisation, not
+//      semantics. Recorded rather than papered over, because "injection survived" otherwise reads as a weak test.
+// ---------------------------------------------------------------------------
+
+/// `:358`: the walk must stop as soon as projected supply covers demand, *inside* the loop.
 #[test]
-#[ignore = "measurement"]
-fn measure_yields_cols_sam() {
-    for t in 0..13 {
-        println!("col{t} = {:?}", (0..13).map(|r| crate::topology::YIELDS[r][t]).collect::<Vec<_>>());
-    }
+fn advance_window_stops_once_supply_covers_the_demand() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    assert!(st.prepare_window(FIB_UNITS, 0), "need one tracked window to have any supply");
+    // Measured: layout 0 has mask 0b100010, so rank bits 1 and 5, and `track` put exactly one block on each.
+    assert_eq!(st.rank_mask, 0b100010, "the arena mask is the window's own tree mask");
+    assert_eq!([st.inventory[1], st.inventory[5]], [1, 1]);
+
+    let mut head = st.windows.expect("prepare_window linked it");
+    // SAFETY: the window this test just caused to be created, and it is reachable only here.
+    let w = unsafe { head.as_mut() };
+    // `:360` must be provably false here so only `:358` can fire: this window is on layout 0, so
+    // `w.region.bytes / FIB_UNIT` = 15, and pages_in_use 15 gives 15 * 4 = 60, which is not < 15. Upstream's
+    // `reserve_run` owns this field (`:334`), so writing it here stands in for that caller.
+    w.pages_in_use = 15;
+
+    let mapped_before = st.mapped_bytes.load(Ordering::Acquire);
+    let windows_before = st.window_count;
+
+    // `next` is read from `next_layout`, which a *completed* `prepare_window` already stepped to 1 (`:200`), so
+    // next = LAYOUTS[1].pages = 63 - not the 15 a reader would get from the window in hand. units = 16 gives
+    // 63 / 16 = 3. The walk covers rank_mask 0b100010, i.e. sources 1 and 5:
+    //   source 1: supply = 1 * YIELDS[1][0] = 2, and 2 > 3 is false, so the loop continues
+    //   source 5: supply = 2 + 1 * YIELDS[5][0] = 2 + 13 = 15, and 15 > 3 -> return
+    // The first iteration being short of the threshold is what makes this a walk rather than a single term. Worth
+    // recording that the *placement* of the test inside the loop (`:358`) is not observable from here: `supply`
+    // only ever grows, since `inventory` and `YIELDS` are both non-negative, so "some prefix exceeds the threshold"
+    // and "the total exceeds it" are the same proposition. Moving the check after the loop would change no
+    // assertion in this suite. What is testable, and what this test does test, is that the threshold is `next /
+    // units` and that exceeding it returns *before* provisioning.
+    st.advance_window(w, 0, 16);
+
+    assert_eq!(
+        st.window_count, windows_before,
+        "`:358` returns before `:365`, so nothing is provisioned"
+    );
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), mapped_before, "and no credit is taken");
+    assert!(st.standby.is_none(), "the early return must not leave a seam open");
+
+    unsafe { drain_windows(&mut st) };
+}
+
+/// `:360`: with supply already past 2, a window that is still mostly untouched must *not* be abandoned - the
+/// guard's job is the opposite, to stop once the window is well committed. Reached here because `:358` cannot fire.
+#[test]
+fn advance_window_stops_when_the_window_is_already_committed() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    assert!(st.prepare_window(FIB_UNITS, 0));
+
+    let mut head = st.windows.expect("linked");
+    // SAFETY: as above.
+    let w = unsafe { head.as_mut() };
+    w.pages_in_use = 0;
+
+    let mapped_before = st.mapped_bytes.load(Ordering::Acquire);
+    // next = LAYOUTS[next_layout = 1].pages = 63, so units = 1 puts the `:358` threshold at 63. The whole walk
+    // only reaches supply = 2 + 13 = 15, so `15 > 63` is false on every iteration and `:358` cannot fire - control
+    // reaches `:360` alone: supply 15 > 2, and this window is on layout 0 with region.bytes / FIB_UNIT = 15, so
+    // pages_in_use 0 * 4 = 0 < 15 is true and the guard returns.
+    st.advance_window(w, 0, 1);
+
+    // The window has not been touched at all (`pages_in_use` 0), and upstream's rule returns in exactly that
+    // case: pre-touching is for windows that are already being consumed, not for an empty one.
+    assert_eq!(st.window_count, 1, "`:360` returns before `:365`");
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), mapped_before);
+    assert!(
+        st.standby.is_none(),
+        "advance_window must not create a window of its own on this path"
+    );
+
+    unsafe { drain_windows(&mut st) };
+}
+
+/// `:353`/`:361`: a standby suppresses *both* early-outs, and `next` comes from the standby's own layout rather
+/// than the arena's cursor.
+///
+/// The `w` argument is a standalone boxed window, not the standby. That is deliberate and load-bearing for
+/// soundness rather than tidiness: `advance_window` reaches the standby through `self.standby` and `prepare_window`
+/// then writes to it, so passing the standby itself as `w` would hold a `&Window` across a mutation of the same
+/// object - undefined behaviour that the borrow checker cannot see because `standby` is a `NonNull`. Upstream's
+/// real caller cannot hit this: `reserve_run` passes a window from `windows`, and a standby is by construction not
+/// linked there until `:193`.
+#[test]
+fn advance_window_standby_suppresses_both_early_outs() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // One tracked window, so the arena has real supply: mask 0b100010, inventory[1] = inventory[5] = 1, which
+    // measures out to supply = 1 * 2 + 1 * 13 = 15 across the rank-0 walk.
+    assert!(st.prepare_window(FIB_UNITS, 0));
+    assert_eq!(st.inventory[1], 1);
+    assert_eq!(st.inventory[5], 1);
+    // Cursor is now 1, and the standby that follows lands on layout 1 = 63 pages. So `next` is 63 whether read
+    // from the cursor or from the standby, and the *suppression* is what this test proves, not the layout choice.
+    assert_eq!(st.next_layout, 1);
+    assert!(st.prepare_window(3, 0), "a partial leaves a standby");
+    assert_eq!(st.window_count, 1, "the partial added no window");
+    let sb_ptr = st.standby.expect("partial leaves standby").as_ptr();
+
+    // A `w` chosen so that BOTH early-outs would fire if their `!standby` conjunct were dropped:
+    //   `:358` with units 8: next / units = 63 / 8 = 7, and supply reaches 15 > 7 on the second iteration.
+    //   `:360`: supply 15 > 2, and pages_in_use 0 * 4 = 0 < 63 = bytes / FIB_UNIT.
+    // Suppressing them is the only reason this call reaches `prepare_window` at all.
+    let arg = Box::new(Window::new());
+    // SAFETY: a window this test owns outright via `Box::new`, live for the rest of the test, and only its two
+    // read fields are set. `base` stays null, which is fine because `advance_window` never dereferences it.
+    let arg = unsafe { &mut *Box::into_raw(arg) };
+    arg.region.bytes = usize::from(LAYOUTS[1].pages) * FIB_UNIT;
+    arg.pages_in_use = 0;
+
+    st.advance_window(arg, 0, 8);
+
+    // Reclaim the argument before anything else, so a later assertion failure cannot strand the mapping: a
+    // `Window` is dominated by its `runs` array, so leaking one per test is not a rounding error.
+    // SAFETY: `arg` came from `Box::into_raw` above and nothing else owns it.
+    unsafe { drop(Box::from_raw(arg as *mut Window)) };
+
+    // next = 63, touched = 3, so remaining = 60 and supply = 15 gives
+    // batch = min(64, max(2, (60 + 15) / (15 + 1))) = min(64, 4) = 4.
+    // SAFETY: the standby `prepare_window` created and did not free; nothing else writes it while this borrow
+    // lives, because `advance_window` already returned.
+    let sb = unsafe { &*sb_ptr };
+    assert_eq!(
+        sb.touched,
+        3 + 4,
+        "both early-outs must be suppressed by the standby, then batch by 4"
+    );
+    assert_eq!(
+        st.window_count, 1,
+        "and the standby must not have been abandoned for a second window"
+    );
+    assert!(st.standby.is_some(), "still incomplete");
+
+    // Complete it so `drain_windows` owns the teardown, matching upstream's destructor which handles a leftover
+    // standby separately (`:873`-`:875`).
+    assert!(st.prepare_window(FIB_UNITS, 0));
+    unsafe { drain_windows(&mut st) };
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "both windows debited");
+}
+
+/// `:353` alone: `standby ? standby->layout : next_layout`. In every other test here the standby was created at
+/// the current cursor, so both operands of that ternary agree and either one passes. This one forces them apart.
+///
+/// The direction matters and an earlier version of this test got it wrong. Putting the standby on the *smaller*
+/// layout and reading `next` from the larger cursor makes the batch too big, and `prepare_window` clamps with
+/// `end = units.min(touched + pages)` (`:174`), so an oversized batch finishes the window exactly like the correct
+/// one - the injection survived. The standby therefore has to be on the *larger* shape, so that misreading the
+/// cursor produces a batch that is too small and stops short of completion, which `touched` does show.
+#[test]
+fn advance_window_uses_the_standbys_own_layout_not_the_cursor() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Standby on layout 2 = 255 pages, touched 3.
+    st.next_layout = 2;
+    assert!(st.prepare_window(3, 0), "partial on layout 2");
+    let sb_ptr = st.standby.expect("partial leaves standby").as_ptr();
+    // SAFETY: the standby this call just created and did not free.
+    assert_eq!(
+        unsafe { &*sb_ptr }.layout,
+        2,
+        "the standby must be on the large shape for this to discriminate"
+    );
+    assert_eq!(unsafe { &*sb_ptr }.touched, 3);
+
+    // Pull the cursor *back*. Upstream never does this: `:200` only advances, and only on a completed provisioning,
+    // which also clears the standby at `:202`. But `:353` is written as though the two could disagree, and making
+    // them disagree is the only way to observe which one the expression reads.
+    st.next_layout = 0;
+
+    // standby present, so both early-outs are skipped and supply is irrelevant (rank_mask is 0 anyway: nothing is
+    // tracked yet, no window completed).
+    //   correct, from the standby's layout 2: next = 255, remaining = 252,
+    //     batch = min(64, max(2, 252 / 1)) = 64 -> touched 3 + 64 = 67, still open.
+    //   injected, from the cursor 0:            next = 15,  remaining = 12,
+    //     batch = min(64, max(2, 12 / 1)) = 12   -> touched 15, still open.
+    // Both leave the seam open, which is why the assertion is on the count, not on completion.
+    let arg = unsafe { &mut *Box::into_raw(Box::new(Window::new())) };
+    st.advance_window(arg, 0, 1);
+    // SAFETY: created by `Box::into_raw` immediately above, and nothing else owns it.
+    unsafe { drop(Box::from_raw(arg as *mut Window)) };
+
+    // SAFETY: the live standby; `advance_window` has returned so nothing else writes it.
+    let sb = unsafe { &*sb_ptr };
+    assert_eq!(sb.touched, 67, "next must come from the standby's 255 pages, not the cursor's 15");
+    assert_eq!(sb.layout, 2, "and the standby must not have been re-shaped");
+    assert!(st.standby.is_some(), "67 of 255, so the seam stays open");
+    assert_eq!(st.window_count, 0, "nothing completed");
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "and a partial takes no credit");
+
+    // Finish it so `drain_windows` owns the teardown; upstream's destructor handles a leftover standby at its own
+    // `:873`-`:875`, which no test helper here reproduces.
+    assert!(st.prepare_window(FIB_UNITS, 0), "and it must still be resumable afterwards");
+    unsafe { drain_windows(&mut st) };
+    assert_eq!(
+        st.mapped_bytes.load(Ordering::Acquire),
+        0,
+        "the 255-page window must debit exactly what it credited"
+    );
+}
+
+/// `:364`: the `max(2, ...)` floor on `batch`. It only bites when `(remaining + supply) / (supply + 1)` is 0 or 1,
+/// which needs a nearly-finished standby sitting on top of a large supply - the ordinary cases are all clamped
+/// away by `prepare_window` and cannot see the difference.
+#[test]
+fn advance_window_floors_the_batch_at_two() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // One completed window, for real supply: rank_mask 0b100010, inventory[1] = inventory[5] = 1, so the rank-0
+    // walk measures supply = 1 * YIELDS[1][0] + 1 * YIELDS[5][0] = 2 + 13 = 15.
+    assert!(st.prepare_window(FIB_UNITS, 0));
+    assert_eq!(st.inventory[1], 1);
+    assert_eq!(st.inventory[5], 1);
+
+    // Standby on layout 2 (255 pages). `touched` is then pushed to 245 so remaining = 10; upstream's `reserve_run`
+    // owns that field (`:334`), and no cheap call sequence reaches it, so it is written directly. Only the
+    // arithmetic is being steered: pages past 245 are not faulted, and `prepare_window` will write them in bounds
+    // because `back` mapped all 255 for this layout (`region.bytes` is asserted below to keep that honest).
+    st.next_layout = 2;
+    assert!(st.prepare_window(3, 0));
+    let sb_ptr = st.standby.expect("partial leaves standby").as_ptr();
+    // SAFETY: the standby this call created; `advance_window` has not run yet so nothing else writes it.
+    assert_eq!(unsafe { &*sb_ptr }.region.bytes, 255 * FIB_UNIT);
+    // SAFETY: as above.
+    unsafe { &mut *sb_ptr }.touched = 245;
+
+    // next = 255, remaining = 10, supply = 15: (10 + 15) / (15 + 1) = 25 / 16 = 1, so the floor lifts batch to 2.
+    // Without `max(2, ...)` batch would be 1 and touched would stop at 246.
+    let arg = unsafe { &mut *Box::into_raw(Box::new(Window::new())) };
+    st.advance_window(arg, 0, 1);
+    // SAFETY: as above, reclaimed at once.
+    unsafe { drop(Box::from_raw(arg as *mut Window)) };
+
+    // SAFETY: the live standby, and `advance_window` has returned.
+    let sb = unsafe { &*sb_ptr };
+    assert_eq!(sb.touched, 245 + 2, "batch must be floored at 2, not the quotient 1");
+    assert!(st.standby.is_some(), "247 of 255, still open");
+    assert_eq!(st.window_count, 1, "only the first window");
+
+    assert!(st.prepare_window(FIB_UNITS, 0));
+    unsafe { drain_windows(&mut st) };
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "both windows debited");
+}
+
+/// `:363`: the `min(64, ...)` cap on `batch`. Upstream's own bound, and it is the only thing keeping one call from
+/// faulting in a whole window's worth of pages at once: without it `batch` would be 508 and the window would
+/// complete in a single step.
+#[test]
+fn advance_window_caps_the_batch_at_sixty_four() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // Force the widest shape so `remaining` is large enough for the cap to bite: layout 3 is 511 pages.
+    st.next_layout = 3;
+    assert!(st.prepare_window(3, 0));
+    let sb_ptr = st.standby.expect("partial leaves standby").as_ptr();
+    assert_eq!(
+        unsafe { &*sb_ptr }.layout,
+        3,
+        "the cursor must have been honoured, or the cap is not being tested"
+    );
+
+    // Standby present, so supply and both guards are irrelevant to the outcome; with supply = 0 (nothing tracked
+    // yet) batch = min(64, max(2, 508 / 1)) = 64.
+    let arg = unsafe { &mut *Box::into_raw(Box::new(Window::new())) };
+    st.advance_window(arg, 0, 1);
+    // SAFETY: as above, reclaimed immediately for the same reason.
+    unsafe { drop(Box::from_raw(arg as *mut Window)) };
+
+    // SAFETY: the live standby, and `advance_window` has returned.
+    let sb = unsafe { &*sb_ptr };
+    assert_eq!(sb.touched, 3 + 64, "the cap is 64, so touched must stop at 67");
+    assert_eq!(st.window_count, 0, "a capped batch cannot have completed the window");
+    assert!(st.standby.is_some());
+    // Without the `min`, batch would be 508 and the window would finish in one call - which is the failure this
+    // test exists to catch, and it is detectable precisely because the completion would have taken the counters.
+    assert_eq!(
+        st.mapped_bytes.load(Ordering::Acquire),
+        0,
+        "no credit while the standby is incomplete"
+    );
+
+    assert!(st.prepare_window(FIB_UNITS, 0), "and it must still be resumable afterwards");
+    unsafe { drain_windows(&mut st) };
 }
