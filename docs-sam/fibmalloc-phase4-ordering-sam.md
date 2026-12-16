@@ -989,3 +989,28 @@ precisely to clear that. Re-run against the frozen tree at `2359a4c` the result 
 diagnostic on a stale tree is still a correct diagnostic, and `fmt` is deliberately non-fatal here, so
 `fmt=1` never invalidated the other counters. A mid-run commit means *re-run on a frozen tree*, which I
 did, not *distrust the run*.
+
+**The masked-exit bug, twice more inside twenty minutes of writing it down.** After recording the
+`echo LOCKED` failure I reproduced its family immediately, which is the useful part: this is not a rule
+you adopt once.
+
+1. `cargo fmt --check 2>&1 | head -4; echo "  fmt_check_exit=$?"` printed `exit=0`. That `$?` was
+   `head`'s, which returns 0 whether or not it received any input. I reported the tree as formatted
+   from a status that had already been overwritten. Redone as `if cargo fmt --check >/dev/null 2>&1`,
+   which can only answer for `cargo`.
+2. `grep -n pycache .gitignore | sed ... || printf 'rule added'` appeared to append an ignore rule.
+   The `||` branched on the *pipeline's* status, which is `sed`'s, and `sed` exits 0 on empty input,
+   so the fallback never ran and no rule was ever written. Caught only by reading the file back:
+   `grep -c pycache .gitignore` → **0**.
+
+Both are the same shape as `echo LOCKED`: a verdict has to be syntactically bound to the command that
+earns it. In bash that means `if cmd; then` or a `$?` taken from the *last* stage of a pipeline, never
+a status read after a pipe, because a pipeline reports its final stage and any trailing `| head`,
+`| sed`, `| grep -v` silently replaces the exit code of the tool under test.
+
+The second lesson inside the lesson is the read-back. Both of these were invisible from the command's
+own output and only showed up when the same question was asked a second way, against the filesystem.
+That is the identical move that settled the chicken accusation in lesson 28, one paragraph above, and
+the reason the two entries are adjacent: in this session I both fabricated evidence about another agent
+and misread my own exit codes, and the correction for each was to stop trusting the transcript and
+query the state.
