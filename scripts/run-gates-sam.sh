@@ -259,15 +259,45 @@ else
   CITE_RC=1
 fi
 
-say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC ==="
+# Module reachability: a file that no `mod` declaration names is a file rustc never opens, and a
+# "check passed" result says absolutely nothing about it. Phase 4 nearly shipped a 976-line arena.rs on
+# exactly that basis - the lane reported 0 errors in 3.08s and was telling the truth, while lib.rs had no
+# `pub mod arena;`, so the compiler had not read one line of the file. Reachable means declared by name
+# (`mod x;`) or by path (`#[path = "x_test.rs"]`), the latter being this crate's test-module convention.
+orphans=()
+for f in fibmalloc-core/src/*.rs; do
+  base=$(basename "$f" .rs)
+  [ "$base" = lib ] && continue
+  if grep -qE "^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?mod[[:space:]]+${base}[[:space:]]*;" fibmalloc-core/src/*.rs 2>/dev/null; then
+    continue
+  fi
+  if grep -qE "path[[:space:]]*=[[:space:]]*\"[^\"]*${base}\.rs\"" fibmalloc-core/src/*.rs 2>/dev/null; then
+    continue
+  fi
+  orphans+=("$base")
+done
+ORPHAN_RC=0
+if [ "${#orphans[@]}" -gt 0 ]; then
+  printf '%s\n' "${orphans[@]}" > "$SCRATCH/fib-orphan-sam.log"
+  say "    orphan-modules -> VIOLATION, not reachable from lib.rs: ${orphans[*]}"
+  say "      rustc never compiled these, so every green stage above is silent about that code."
+  say "      declare \`pub mod <name>;\` in fibmalloc-core/src/lib.rs, or delete the file."
+  ORPHAN_RC=1
+else
+  say "    orphan-modules -> ok, every file in fibmalloc-core/src is in the module graph"
+fi
+
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC orphan=$ORPHAN_RC ==="
 FAIL=0
-for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC"; do
+for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$ORPHAN_RC"; do
   [ "$rc" -eq 0 ] || FAIL=1
 done
 if [ "$FAIL" -ne 0 ]; then
   say "GATES: FAILED"
-  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC assertions=FAILED"
+  echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC orphan=$ORPHAN_RC assertions=FAILED"
   exit 1
 fi
 say "GATES: all passed (fmt drift is reported but not fatal)"
-echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC citations=$CITE_RC"
+# The success line previously omitted fmt and banner, so a log reading of the passing form could not
+# tell whether those stages had run at all. Both lines now carry the identical field set.
+echo "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC orphan=$ORPHAN_RC"
