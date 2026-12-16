@@ -824,3 +824,13 @@ still produces stale coordinates - they just now show up as a `UNCLAIMED-COLLISI
 mysterious report. (Verified at this commit: `scripts/locks-sam.sh board`, exit 0, `collisions=0`,
 after the control test in which I forced the same file dirty in two worktrees and the board named it with
 exit 1.)
+
+**The claim does not stop a sweep; the release does.** The cycle above serialises lanes that *claim*, but a
+lane could still `git add -A` ten files and commit a sweeping change, because nothing checked the commit's
+width. The rule the user kept repeating is about width, not just concurrency, so `land` now refuses to
+release a claim over a wide commit (ceiling 3 files, chosen from this repo's own commit-size distribution:
+modal at 1, the only 4+ commits being the ones called sweeping), with a quoted-reason override recorded in
+history. Refusal happens at release, not as an acquire-time warning, and the claim is *retained*, so a lane
+cannot drain its own collision by landing the wayward commit - it has to split it first. Verified against
+the real code path in a throwaway repo: a 5-file commit is refused and the claim survives, a 3-file commit
+lands, an override lands and records the reason.
