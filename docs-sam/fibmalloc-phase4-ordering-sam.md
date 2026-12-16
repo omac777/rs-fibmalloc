@@ -133,8 +133,23 @@ Worth stating explicitly, because "the fields on line 38" is not the same set as
 `u16 start[__fib_units]` (`fib_runs.hpp:289`) is reached at `arena.hpp:347`, `:419` (release stores) and `:670`
 (acquire load); `u8 live[128]` (`:134`) at `fib_runs.hpp:161` (acquire load in `has`) and `:299` (release store in
 `set`). Those four are all of the `atom::` sites the dependency doc attributes to `fib_runs.hpp`, and two of them
-are already `AtomicU16`/`AtomicU8` in `runs.rs`, decided in phase 3 before this audit existed. Re-checked: no change
-needed.
+are already `AtomicU16`/`AtomicU8` in `runs.rs`, decided in phase 3 before this audit existed.
+
+Re-checked rather than copied: the *reason* `live[]` must be atomic is a borrower-thread read, and the audit's
+earlier draft did not prove it. `__remote_push` calls `r->has(i)` at `arena.hpp:1353`, which loads `live[slot]`
+acquire, and `__remote_push` itself is reached from `tapi.hpp:249` and `:273` on the thread performing the `free`, not
+the owner's. The `range->owner != this` test at `:1341` guards a different branch, the direct-allocation one, so the
+run path at `:1350-1353` runs foreign code against an owner's run. `has()` has eight call sites in arena
+(`:241`, `:684`, `:731`, `:1020`, `:1038`, `:1064`, `:1353`, `:1558`) and at least `:1353` is cross-thread, which is
+sufficient. Verdict unchanged, now with the evidence behind it.
+
+One cost consequence that is easy to miss and is not an ordering question at all: H5 in the dependency doc
+(`:330-344`) records that this CPU has `zaamo`/`zalrsc` but **not** `zabha`/`zacas` (probed from the `isa` line), so
+LLVM cannot emit a byte or halfword atomic and lowers each `AtomicU8`/`AtomicU16` access to an `lr.w`/`sc.w` CAS loop
+over the enclosing aligned word. Declaring `[AtomicU8; 128]` therefore buys *correctness*, not speed, and it places
+all four slots sharing a word inside one reservation, so unrelated slots contend. That is why `runs.rs` keeping
+per-entry atomics is a deliberate trade rather than an obvious win: the alternative, one publication word per run,
+needs both sides to agree on it, and `:1353` is one of those sides.
 
 ### 6. `requested[]` and `sizes[]` are not the same case
 
