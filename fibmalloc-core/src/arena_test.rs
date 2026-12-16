@@ -2708,40 +2708,60 @@ fn evict_whole_evicts_only_this_window_from_the_magazines() {
         // dropped and `mine` was visited once (5, not 4). Asserting every `put` is what turns that class of
         // mismatch into a failure instead of a wrong count.
         //
-        // Two slots of the *same* run in one magazine, plus the foreign run in another, is the shape both
-        // types agree on: the stack holds two entries and decrements twice (`fib_runs.hpp:225`-`:226`), the
-        // batch accumulates two bits and decrements `popcount(bits)` once (`fib_runs.hpp:277`-`:278`, ported
-        // at `runs.rs:794`). First and last magazine rather than one index, so a sweep that stopped early
-        // would leave the foreign run checked against nothing.
+        // The shape both types agree on is one run occupying two magazines: the stack holds two entries and
+        // decrements twice (`fib_runs.hpp:225`-`:226`), the batch accumulates two bits in one magazine and
+        // decrements `popcount(bits)` once (`fib_runs.hpp:277`-`:278`, ported at `runs.rs:794`). Either way
+        // three slots leave three decrements, which is the point - the count is the same under both profiles.
+        //
+        // Three magazine positions, not two, because the two slots carry different burdens and putting them
+        // in the same place loses one. `mine` has to appear at the *tail* as well as the head, or a sweep
+        // that broke out early would leave that entry untouched and nothing would notice: an unvisited
+        // magazine "survives" just as a correctly-skipped one does, so a survivor check alone cannot prove
+        // coverage. The foreign run goes in the middle so a blanket clear instead of a filtered one is
+        // caught too - `recent` is shared across every window, so wiping it on a single eviction discards
+        // slots that are still servable.
         let last = st.recent.len() - 1;
-        assert!(last > 0, "the test needs more than one magazine to mean anything");
+        let mid = last / 2;
+        assert!(mid > 0, "need three distinct positions 0/{mid}/{last}");
         assert!(st.recent[0].put(core::ptr::null_mut(), &*mine.as_ptr(), 2), "first slot accepted");
         assert!(
             st.recent[0].put(core::ptr::null_mut(), &*mine.as_ptr(), 3),
             "second slot accepted"
         );
         assert!(
-            st.recent[last].put(core::ptr::null_mut(), &*theirs.as_ptr(), 1),
+            st.recent[mid].put(core::ptr::null_mut(), &*theirs.as_ptr(), 1),
             "foreign run accepted"
+        );
+        assert!(
+            st.recent[last].put(core::ptr::null_mut(), &*mine.as_ptr(), 5),
+            "tail entry accepted"
         );
 
         st.evict(&mut *w, true, 0, 0);
 
-        // `:1237` hands one predicate to every `recent[]` magazine, so both of `mine`'s slots go and each
-        // costs one decrement. `used` counting the removals is the cheapest way to show no slot was visited
-        // twice and none was skipped.
+        // `:1237` hands one predicate to every `recent[]` magazine. Three of `mine`'s slots go, across two
+        // magazines, so `used` counting the removals is the cheapest way to show no slot was visited twice
+        // and none skipped - and that the tail magazine was reached at all.
         assert_eq!(
             (*mine.as_ptr()).used,
-            4,
+            3,
             "one decrement per evicted slot, whatever the magazine shape"
         );
         assert_eq!(
             (*mine.as_ptr()).vacant_bits[0],
-            (1u64 << 2) | (1u64 << 3),
-            "and both slots went back to the pile (`fib_runs.hpp:226`, batch form `:277`)"
+            (1u64 << 2) | (1u64 << 3) | (1u64 << 5),
+            "and all three slots went back to the pile (`fib_runs.hpp:226`, batch form `:277`)"
         );
         assert!(st.recent[0].empty(), "magazine 0 was emptied of this window's run");
-        assert_eq!(st.recent[last].take().run, theirs, "the last magazine kept the foreign run");
+        assert!(
+            st.recent[last].empty(),
+            "so was the tail, which is what proves the sweep reached it"
+        );
+        assert_eq!(
+            st.recent[mid].take().run,
+            theirs,
+            "and the middle magazine kept the foreign run"
+        );
         assert_eq!((*theirs.as_ptr()).used, 6, "the surviving run took no decrement");
         assert_eq!((*theirs.as_ptr()).vacant_bits[0], 0, "and no slot bit");
         free_runs(&foreign);
