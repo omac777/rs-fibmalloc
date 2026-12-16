@@ -3260,10 +3260,6 @@ impl ArenaState {
     /// The `hot` write order mirrors `reserve_run`'s: the run's own fields are finalised before
     /// `spill_hot` runs, so the run `hot` ends up naming (this `r`) is fully initialised, and
     /// any prior hot owner (a different run) is flushed with `hot` already cleared.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "production callers are whole/__hot_pop; those are U4/U8")
-    )]
     pub fn take_parked(&mut self, r: &mut Run, rank: usize) -> Chunk {
         if rank >= RANK_COUNT {
             debug_assert!(
@@ -3435,10 +3431,6 @@ impl ArenaState {
     ///    handed back) fall back to the run's own `rank`, which `reserve_run` set to the requested
     ///    rank and which `tree::take` guarantees equals the node's. A mismatch is therefore
     ///    self-correcting rather than leaky, and the debug assertion still names it.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "production caller is small, ported after this unit's tests")
-    )]
     pub fn new_small(&mut self, cls: u8) -> Option<NonNull<Run>> {
         let cls = usize::from(cls);
         // Deviations 1 and 4: every fallible check runs *before* the grant, because there is no way
@@ -3564,6 +3556,151 @@ impl ArenaState {
         }
         // `:457`.
         Some(rp)
+    }
+
+    /// Grant a whole run of a rank as one chunk, `whole` (`:576`-`:595`).
+    ///
+    /// ```cpp
+    /// if ( auto *r = parked[rank] ) return take_parked(*r, rank);
+    /// auto *r = reserve_run(rank);
+    /// if ( !r ) return {};
+    /// const usize bytes = usize(__fib_topology.sizes[rank]) * __fib_unit;
+    /// r->capacity = bytes - __fib_diagnostic;
+    /// r->slots = 1;  r->tier = __fib_tier(size);
+    /// account(tier_bytes[r->tier], tier_bytes[r->tier] + bytes);
+    /// r->set(0, true); r->used = 1; publish_run(*r);
+    /// if constexpr (hot_enabled) { if (hot.available) spill_hot();
+    ///                              hot = {r->address, r, 0, false};
+    ///                              remember_hint(r->address, r); }
+    /// return { r->address, r->capacity };
+    /// ```
+    ///
+    /// A whole-grant run is a run with exactly one slot covering the entire extent, which is why
+    /// `slots = 1` and why the slot is numbered 0 everywhere downstream. `stride` and `reciprocal`
+    /// stay zero from [`Self::reserve_run`]'s `Run::new()`; [`crate::runs::Run::index`] documents that
+    /// the combination happens to resolve every pointer to slot 0 only at the base address, which is
+    /// all a one-slot run has.
+    ///
+    /// Unlike `cache_whole` in the C++ (`:562`-`:573`), which shares this shape, this function never
+    /// reaches `purge`, which is the whole reason it could be ported before U11. `cache_whole` itself
+    /// is not ported yet for exactly that reason.
+    ///
+    /// # Deviations
+    ///
+    /// 1. `rank` is range-checked against [`RANK_COUNT`] before it indexes `parked` or `sizes`, where
+    ///    the C++ indexes both unguarded (`:578`, `:581`). A rank past the table would panic in
+    ///    Rust, so it is refused with [`Chunk::EMPTY`] under a debug assertion, matching
+    ///    [`Self::take_parked`]'s deviation 1 for the same arrays.
+    /// 2. Every fallible computation is hoisted above [`Self::reserve_run`], for the reason
+    ///    [`Self::new_small`]'s deviation 4 gives: once a run is granted there is no way to hand the
+    ///    extent back without going through `release_run`, so a bail-out after the grant would leak
+    ///    it. `bytes` depends only on the *requested* rank (`:581`), never on the granted node, so
+    ///    both the `sizes` lookup and the `u32` fit of `capacity` can be settled before anything is
+    ///    reserved. The rank identity that makes `sizes[rank]` the true extent is the same one
+    ///    `publish_run`'s deviation 3 records: `tree::take` descends to the requested rank exactly
+    ///    (`arena.rs:2971`-`:2977`).
+    /// 3. `capacity` saturates against [`crate::config::FIB_DIAGNOSTIC`] rather than subtracting
+    ///    blindly (`:582`). Measured on this profile `FIB_DIAGNOSTIC` is 0 (`config.rs:120`) and the
+    ///    largest extent is 1597 units = 6,541,312 bytes, so neither the underflow nor the `u32`
+    ///    narrowing can bind; both are checked so a config change fails here instead of silently
+    ///    granting a run whose recorded capacity is wrong.
+    /// 4. `r.set(0, true)` needs the window; [`crate::runs::Run::set`] takes it as an argument
+    ///    (`runs.rs:415`). Same handling as [`Self::take_parked`]'s deviation 2.
+    /// 5. The returned length widens `r.capacity` (`u32`) to the C++ `chunk::size_type`.
+    pub fn whole(&mut self, rank: u8, size: usize) -> Chunk {
+        let ri = usize::from(rank);
+        // Deviation 1. Both `parked` and `sizes` are indexed by this value.
+        if ri >= RANK_COUNT {
+            debug_assert!(
+                false,
+                "whole: rank {rank} is outside the {RANK_COUNT}-entry parked and sizes tables"
+            );
+            return Chunk::EMPTY;
+        }
+        // `:578`. A parked run of the requested rank is handed straight back; `take_parked` pops the
+        // head it was given, so passing the value read here (rather than re-reading the field) is
+        // what keeps the pop consistent with the run actually at the head.
+        if let Some(mut pp) = self.parked[ri] {
+            // SAFETY: `park` only ever links live runs into `parked` (`arena.rs:1991`-`:1993`), and
+            // the phase-4 invariant is that a parked run outlives the arena entry naming it. The
+            // borrow is not held across `take_parked`'s own `&mut self` use of the same bucket.
+            return self.take_parked(unsafe { pp.as_mut() }, ri);
+        }
+        // Deviation 2: everything below is settled before the grant.
+        // `:581`. The requested rank, not the node's - upstream reads `sizes[rank]` here.
+        let units = usize::from(crate::topology::TOPOLOGY.sizes[ri]);
+        let bytes = units * FIB_UNIT;
+        // Deviation 3.
+        let capacity = match u32::try_from(bytes.saturating_sub(crate::config::FIB_DIAGNOSTIC)) {
+            Ok(c) => c,
+            Err(_) => {
+                debug_assert!(
+                    false,
+                    "whole: rank {rank} spans {bytes} bytes, past the u32 capacity field"
+                );
+                return Chunk::EMPTY;
+            }
+        };
+        // The grant.
+        let mut rp = match self.reserve_run(rank) {
+            Some(rp) => rp,
+            None => return Chunk::EMPTY,
+        };
+        // SAFETY: `rp` is the live run `reserve_run` handed back, inside a tracked window, and no
+        // other borrow of it is held. Each reborrow below ends before the next `&mut self` call, for
+        // the standing reason that window memory cannot alias `ArenaState`.
+        let r = unsafe { rp.as_mut() };
+        // `:582`-`:584`. `reserve_run` value-initialised the run (`arena.rs:2996`), so these are the
+        // only fields a whole grant needs; `tier` comes from the *requested size*, not the extent,
+        // which is why the caller's `size` argument exists at all.
+        r.capacity = capacity;
+        r.slots = 1;
+        r.tier = crate::runs::tier(size);
+        // `:585`. Load-add-store through `account`, as `new_small` does at `arena.rs:3541`. The tier
+        // is clamped because `r.tier` is derived from this function's `size` argument, not from the
+        // table, so it is the one value here a caller could push out of range.
+        let tier = usize::from(r.tier).min(self.tier_bytes.len() - 1);
+        let charged = self.tier_bytes[tier].load(Ordering::Relaxed);
+        Self::account(&self.tier_bytes[tier], charged.saturating_add(bytes));
+        // Deviation 4: `:586`. `set` bumps the window's live-object count; a grant never consults
+        // the "window became empty" return.
+        if let Some(wp) = r.window {
+            // SAFETY: `r.window` names the tracked window `reserve_run` just granted from
+            // (`arena.rs:2997`), so the `NonNull` is well-formed; the shared `&Window` lives only
+            // across `set`, which touches no `&mut self` state.
+            let w = unsafe { wp.as_ref() };
+            let _ = r.set(0, true, w);
+        } else {
+            debug_assert!(false, "whole: granted run has no window; live_objects not bumped");
+        }
+        // `:587`. One live unit: the whole run is the one slot.
+        unsafe { rp.as_mut() }.used = 1;
+        // `:588`. After the liveness and counter writes, so a finder thread that sees the published
+        // `start[]` entry also sees a run whose slot geometry is final - the ordering argument in
+        // `publish_run`'s own doc.
+        Self::publish_run(unsafe { rp.as_mut() });
+        // `:589`-`:593`, inside `if constexpr (hot_enabled)`, true on this profile. Flush any prior
+        // hot owner before adopting this run, and mark the new slot not-available exactly as
+        // `take_parked` does at `arena.rs:3302`-`:3307`.
+        if HOT_ENABLED {
+            if self.hot.available {
+                self.spill_hot();
+            }
+            // SAFETY: `rp` is live, as above.
+            let r = unsafe { rp.as_mut() };
+            self.hot = HotSlot {
+                ptr: r.address,
+                run: Some(NonNull::from(&mut *r)),
+                slot: 0,
+                available: false,
+            };
+            // One hint, at the run's base address only - unlike `new_small`, which writes one per
+            // page of its extent (`arena.rs:3548`-`:3554`). A whole grant is found by its first page.
+            unsafe { remember_hint(&mut self.hints, r.address, rp) };
+        }
+        // `:594`. Deviation 5.
+        let r = unsafe { rp.as_ref() };
+        Chunk { ptr: r.address, len: usize::try_from(r.capacity).unwrap_or(usize::MAX) }
     }
 
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
