@@ -4553,6 +4553,11 @@ fn take_parked_releases_the_successor_chain_on_pop() {
         );
         assert_eq!(st.parked_count[4], 1, "one left in the bucket");
         assert!((*r1.as_ptr()).parked, "the survivor r1 is still parked");
+        // The popped run is detached, not merely de-listed: `:540` clears its own `next`, so it
+        // cannot still name the successor it handed to the bucket. Without this the bucket update
+        // at `:538` and the detach at `:540` are the same observable fact for one of the two runs.
+        assert!((*r2.as_ptr()).next.is_none(), "the popped head r2 lost its parked link");
+        assert!(!(*r2.as_ptr()).parked, "the popped head r2 is unflagged");
         drain_windows(&mut st);
     }
 }
@@ -4738,6 +4743,177 @@ fn vacate_slot_skips_the_release_for_a_retired_run() {
 }
 
 #[test]
+fn vacate_slot_re_lists_an_unlisted_run_when_it_empties() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(4).expect("grant");
+        let (_w, _at, _u) = grant_of(r);
+        (*r.as_ptr()).cls = 1;
+        (*r.as_ptr()).used = 1;
+        (*r.as_ptr()).retired = 0;
+        // A full run is deliberately off the active list, which is what `unlink_run` leaves behind.
+        (*r.as_ptr()).listed = false;
+        (*r.as_ptr()).next = None;
+        (*r.as_ptr()).prev = None;
+        st.vacant[1] = None;
+        st.active[1] = None;
+        st.vacate_slot(&mut *r.as_ptr(), 5);
+        // `:478` filed the representative ...
+        assert_eq!(st.vacant[1], Some(r), "emptied run is class 1's vacant representative");
+        // ... and `:480` then put it back on the class list, so `take_slot` can find it again.
+        assert!((*r.as_ptr()).listed, ":480 the unlisted run was re-listed");
+        assert_eq!(st.active[1], Some(r), "class 1's list head is the re-listed run");
+        assert!((*r.as_ptr()).next.is_none(), "pushed onto an empty list, so no successor");
+        assert!((*r.as_ptr()).prev.is_none(), "as the head it has no predecessor");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn vacate_slot_leaves_an_already_listed_run_on_the_list_once() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(4).expect("grant");
+        let (_w, _at, _u) = grant_of(r);
+        (*r.as_ptr()).cls = 1;
+        (*r.as_ptr()).used = 2; // one free leaves it partly used, so the vacant arm is not entered
+        (*r.as_ptr()).retired = 0;
+        // Already the sole member of class 1's list, correctly linked with null neighbours.
+        (*r.as_ptr()).listed = true;
+        (*r.as_ptr()).next = None;
+        (*r.as_ptr()).prev = None;
+        st.vacant[1] = None;
+        st.active[1] = Some(r);
+        st.vacate_slot(&mut *r.as_ptr(), 9);
+        assert_eq!((*r.as_ptr()).used, 1, "used 2 -> 1");
+        assert!(st.vacant[1].is_none(), "not emptied, so no representative was filed");
+        // `:480` is gated on `!listed`. Re-listing a run that is already linked would make it its
+        // own successor and predecessor (`list_run` is unconditional by design, `arena.rs:1854`),
+        // dropping the old head's prefix - so the self-loop is the exact signature of the gate
+        // being gone, and the null neighbours here are what prove the gate held.
+        assert!((*r.as_ptr()).next.is_none(), "not re-listed: no self-loop");
+        assert!((*r.as_ptr()).prev.is_none(), "not re-listed: no self-loop backwards");
+        assert_eq!(st.active[1], Some(r), "still the head, by the original link not a new one");
+        drain_windows(&mut st);
+    }
+}
+
+#[cfg_attr(debug_assertions, should_panic(expected = "outside the 129-entry vacant array"))]
+#[test]
+fn vacate_slot_skips_an_out_of_range_class() {
+    // Double-profile shape as above. `cls` is a raw u8 against a 129-entry array and the index
+    // cannot fold, so the guard is the only thing between a corrupt run and an out-of-bounds
+    // write. Debug names the class; release skips the filing and leaves every class untouched.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(4).expect("grant");
+        let (_w, _at, _u) = grant_of(r);
+        (*r.as_ptr()).cls = FIB_CLASSES as u8;
+        (*r.as_ptr()).used = 1;
+        (*r.as_ptr()).retired = 0;
+        // Unlisted, so the `:480` branch reaches `list_run`, which has its own bound (`arena.rs:1857`)
+        // and returns without touching `active[129]`. A listed run would instead make the teardown
+        // helper index `active` by the same out-of-range class.
+        (*r.as_ptr()).listed = false;
+        st.vacate_slot(&mut *r.as_ptr(), 3);
+        assert_eq!((*r.as_ptr()).used, 0, "release profile: the debit still happened");
+        assert!((*r.as_ptr()).vacant_bits[0] & (1 << 3) != 0, "release profile: bit still set");
+        assert!(
+            st.vacant.iter().all(|v| v.is_none()),
+            "release profile: no class took a representative from an out-of-range run"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn vacate_slot_releases_a_run_that_is_not_on_page_zero() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        // The first grant occupies page 0, which is the one page a hard-coded 0 would get right. The
+        // second lands further into the window (measured: page 55 of a fresh second window), so
+        // `release_run_for` must resolve the page from `nodes[r.node].start` the way it does here.
+        let _g1 = st.reserve_run(4).expect("first grant");
+        let r = st.reserve_run(4).expect("second grant");
+        let (w, at, units) = grant_of(r);
+        assert_ne!(at, 0, "setup: this grant is not on page 0");
+        (*r.as_ptr()).cls = 1;
+        (*r.as_ptr()).used = 1;
+        (*r.as_ptr()).retired = 0;
+        (*r.as_ptr()).listed = false;
+        // Another run already represents class 1, so emptying this one makes it redundant and it
+        // goes back to the tree.
+        st.vacant[1] = Some(run_sentinel());
+        let free_before = st.free_pages.load(Ordering::Relaxed);
+        st.vacate_slot(&mut (*w).runs[at], 11);
+        assert_eq!((*r.as_ptr()).used, 0, "used debited before the release");
+        assert_eq!((*r.as_ptr()).node, 0, "the run at THIS page was the one released");
+        assert_eq!(
+            st.free_pages.load(Ordering::Relaxed) - free_before,
+            units,
+            "the credit came from this run's extent, so the right page was looked up"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn vacate_slot_sets_a_bit_in_the_second_word() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(4).expect("grant");
+        let (_w, _at, _u) = grant_of(r);
+        (*r.as_ptr()).cls = 1;
+        (*r.as_ptr()).used = 2; // stays partly used, so only the bitmap line is exercised
+        (*r.as_ptr()).retired = 0;
+        (*r.as_ptr()).listed = true;
+        st.vacant[1] = None;
+        st.vacate_slot(&mut *r.as_ptr(), 70); // word 1, bit 6
+        assert_eq!(
+            (*r.as_ptr()).vacant_bits[1],
+            1u64 << 6,
+            ":472 word index is slot/64, not always 0"
+        );
+        assert_eq!((*r.as_ptr()).vacant_bits[0], 0, "word 0 untouched");
+        drain_windows(&mut st);
+    }
+}
+
+#[cfg_attr(debug_assertions, should_panic(expected = "exceeds the two-word vacant bitmap"))]
+#[test]
+fn vacate_slot_ignores_a_slot_beyond_the_bitmap() {
+    // Double-profile guard. A run never has 128 slots on this profile, so the caller cannot reach
+    // this with a real slot; it is the port's own bounds check on a `usize` argument. Debug names
+    // it; release leaves BOTH words untouched. Without the guard a release build would index
+    // `vacant_bits[3]` on a two-word array, which is a bounds panic rather than silent corruption -
+    // so the release half of this test is what distinguishes the guarded code from the mutant.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.reserve_run(4).expect("grant");
+        let (_w, _at, _u) = grant_of(r);
+        (*r.as_ptr()).cls = 1;
+        (*r.as_ptr()).used = 2;
+        (*r.as_ptr()).retired = 0;
+        (*r.as_ptr()).listed = true;
+        st.vacant[1] = None;
+        st.vacate_slot(&mut *r.as_ptr(), 128);
+        assert_eq!((*r.as_ptr()).used, 1, "release profile: the debit still happened");
+        assert_eq!(
+            (*r.as_ptr()).vacant_bits,
+            [0, 0],
+            "release profile: no word was written for an impossible slot"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
 fn spill_hot_empties_the_slot_and_clears_hot() {
     let _s = serialise();
     let mut st = ArenaState::new();
@@ -4760,6 +4936,13 @@ fn spill_hot_empties_the_slot_and_clears_hot() {
         // The flushed slot was cached (empty pile), so the run was not vacated: used untouched.
         assert!(!st.recent[0].empty(), "the hot slot went into magazine 0");
         assert_eq!((*r.as_ptr()).used, 1, "cached, not vacated: used unchanged");
+        // The cached entry names hot.slot (6), not slot 0: `spill_hot` copies the slot out of the
+        // old hot value before resetting it, and the store takes the copy. `take()` reads it back
+        // on both magazine profiles - the stack pile stores it verbatim, the batch pile recomputes
+        // it from the bitmap bit and word, which for slot 6 is bit 6 of word 0.
+        let cached = st.recent[0].take();
+        assert_eq!(cached.slot, 6, "hot.slot 6 was flushed, not slot 0");
+        assert_eq!(cached.run, r, "the cached entry names the run hot held");
         drain_windows(&mut st);
     }
 }
