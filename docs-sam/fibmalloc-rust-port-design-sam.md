@@ -391,8 +391,11 @@ From the owner, enforced per-project and never globally:
 3. `va.rs`, `region.rs`, `sync.rs`, `runs.rs`: the VA reservation, address translation, the radix index, runs,
    windows, direct allocations, cached-slot magazines and the size-class table. Introduce `unsafe` here, one
    invariant comment per block.
-   **In progress (2026-12-15): `va.rs` + `region.rs` + `sync.rs` landed at `37aca96` (62 tests); `runs.rs` brings
-   the total to 93 default-feature tests, plus 92 under `--all-features`.**
+   **Done (2026-12-15): `va.rs` + `region.rs` + `sync.rs` landed at `37aca96` (62 tests); `runs.rs` at `444da02`
+   brings the total to 93 default-feature tests, plus 92 under `--all-features`.** Every type and method in
+   `fib_runs.hpp` is represented, checked by comparing the header's function names against the module's: the only
+   apparent gap, `inside`, is upstream's parameter name for the predicate `evict` takes, and it is a closure
+   argument here rather than a method.
    `va.rs` moved up from phase 4: `__fib_lookup` (`fib_region.hpp:112`) reads `__va_base` on every pointer, so
    the address map cannot exist without the reservation. Listing them in separate phases was a plan-ordering
    error, not a discovered dependency - the file was already in the inventory at line 39 of this doc.
