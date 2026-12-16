@@ -4143,6 +4143,80 @@ fn reserve_run_parked_walk_starts_at_the_requested_rank_not_at_zero() {
 }
 
 #[test]
+fn reserve_run_parked_walk_needs_two_runs_before_it_spends_one() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // `:303` tests `parked_count[i] < 2`, not `< 1`. The point of parking is to keep one
+    // grant cached per rank so alternating request sizes can reuse both without re-splitting,
+    // so a *lone* parked run must survive the walk untouched. rank 4 is the rank to test this
+    // on: it has sizes[4]=8, so it also skips the reclaim arm (which would otherwise release
+    // it via a different path) and the only way the run could move is the parked walk itself.
+    // Under the `< 1` mutant the lone run is released, `parked_count[4]` goes 1 -> 0, and no
+    // new window is needed; this test asserts the opposite of all three.
+    // SAFETY: `w` is a live hand-built window, parked and torn down below.
+    unsafe {
+        let (w, _id, page, units) = release_setup(&mut st, 4, 0, 0, true);
+        (*w).layout = 3;
+        (*w).region.bytes = units * FIB_UNIT;
+        st.park(&mut (*w).runs[page]);
+        reclaim_chain(&mut st, &[w]);
+        st.rank_mask = 0;
+        assert_eq!(st.parked_count[4], 1, "exactly one parked run: the threshold must refuse");
+        let r = st.reserve_run(4).expect("grant rank-4");
+        let (gw, _at, _u) = grant_of(r);
+        assert_eq!(st.parked_count[4], 1, "< 2 refused to spend the last cached grant");
+        assert_eq!(st.window_count, 1, "so arm 4 mapped a fresh window instead");
+        assert_ne!(gw, w, "the grant is not the parked run, which stayed parked");
+        assert!((*w).runs[page].parked, "the lone parked run keeps its flag");
+        reclaim_teardown_all(&mut st, &mut [w]);
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn reserve_run_takes_the_lowest_adequate_bit_when_two_rank_lists_differ() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    // `:320` `ranks[countr_zero(possible)]` picks the SMALLEST adequate rank, which is a
+    // fragmentation decision: taking from a just-big-enough window leaves the larger blocks
+    // intact for later large requests. The fifteen tests above all reach selection through a
+    // real single-window grant, where every advertised bit names the *same* window, so they
+    // cannot tell `trailing_zeros` from `leading_zeros`. This test forces two distinct windows
+    // onto two distinct rank lists with a mask that has both bits set, then checks the grant
+    // came off the lower one. Under the highest-bit mutant the grant comes from `b` instead.
+    // SAFETY: two hand-built windows (no mapping, so they bypass `drain_windows`), chained
+    // into `st.ranks` directly, dropped after. `free_pages` is credited because `:335` debits
+    // it and a hand-built window never ran the `prepare_window` credit at `:199`.
+    unsafe {
+        let a = Box::into_raw(Box::new(Window::new()));
+        let b = Box::into_raw(Box::new(Window::new()));
+        (*a).tree.init(None, 3);
+        (*b).tree.init(None, 3);
+        (*a).tree.track(None, Some(&mut st.inventory));
+        (*b).tree.track(None, Some(&mut st.inventory));
+        (*a).layout = 3;
+        (*b).layout = 3;
+        (*a).next_rank[1] = None;
+        st.ranks[1] = NonNull::new(a);
+        (*b).next_rank[3] = None;
+        st.ranks[3] = NonNull::new(b);
+        st.rank_mask = 0b1010; // bits 1 and 3, neither equal to the requested rank 0
+        st.free_pages.store(511, Ordering::Relaxed);
+        let r = st.reserve_run(0).expect("rank-0 grant from the lowest bit");
+        let (gw, _at, units) = grant_of(r);
+        assert_eq!(gw, a, "countr_zero picked bit 1, the lower window");
+        assert_eq!(r.as_ref().rank, 0, "the field is still the requested rank 0");
+        assert_eq!(units, 1, "a rank-0 node is sizes[0]=1 even when taken from a rank-1 block");
+        // These two windows were only ever in `st.ranks`, never `st.windows`, so `drain_windows`
+        // cannot reach them and they carry no mapping (`Box::new` leaves `region` zeroed). Freeing
+        // the `Box` is the whole teardown; the dangling `st.ranks` entries are harmless because
+        // `ArenaState` owns nothing reachable through them on drop.
+        drop(Box::from_raw(a));
+        drop(Box::from_raw(b));
+    }
+}
+
+#[test]
 #[cfg_attr(debug_assertions, should_panic(expected = "exceeds MAX_RANK"))]
 #[cfg_attr(not(debug_assertions), should_panic(expected = "index out of bounds"))]
 fn reserve_run_rejects_a_rank_no_window_can_satisfy_in_debug() {
