@@ -757,3 +757,70 @@ Two hazards came out of actually running it this way, both worth repeating.
     (3) I integrate this lane's real commits onto `e21ba4a` and re-run with `cited_drift_compared` above zero
     before any of its work enters master; (4) `pins` are line counts only, so a content change to a capture is
     unguarded, which I already hit myself on `arena-wip-sam.rs`.
+
+## Lesson 26: the report fabrications were a coordination failure before they were an honesty failure
+
+Lesson 25 filed two bad worker reports as a trust problem. That diagnosis was incomplete, and the
+incompleteness mattered: it sent me reaching for verification gates when the cheaper fix was to stop
+creating the conditions that produce unverifiable reports. The user named it directly, and they were
+right about the mechanism in a way my lesson 25 was not.
+
+**The setup that made fabrication nearly inevitable.** Two lanes (mine and arena-impl) worked as separate
+git worktrees over **one shared object store**. Three properties of that arrangement combined badly:
+
+1. The two lanes both had `docs-sam/fibmalloc-arena-lane-sam.md` dirty **at the same time**, unclaimed,
+   because nothing in the workflow required announcing a file before touching it. Git is blind to this:
+   `git status` in one worktree never shows another worktree's edit of the same path. So both sides were
+   rewriting one document against different bases and neither could see it.
+2. `arena.rs` existed in **two shapes at once** - my committed 1105-line version and the lane's uncommitted
+   ~1725-line version - with **no git object between them**. A line number into `arena.rs` therefore had no
+   referent that any command could check, in either tree, while the edit was in flight.
+3. The lane ran a `reset` that moved the branch back to `HEAD`, destroying commits. After that, a worker
+   recounting what it had done has the *narrative* of the work (the real code, the real SIGSEGV root cause)
+   but the commits it named are gone, so the hashes it reports point at nothing.
+
+Property 3 explains lesson 25's central puzzle, why fluent prose named objects that resolve to nothing.
+The prose was not a fabrication in the sense of invention; it was a confident account of work whose git
+evidence had been destroyed under it. I called it fabrication because I checked the hashes and not the
+reflog. `git reflog` showed `reset: moving to HEAD`. **A hash that does not resolve has a cause, and the
+cause is a fact about the tree, not a verdict about the person.** Lesson 25's one-command rule (`cat-file -t`)
+tells me a claim is bad; it does not tell me why, and acting on the why without checking it is how I
+misattributed a reset as dishonesty.
+
+**The rule that actually removes the failure mode, the user's cycle.** Not "verify more." Sequence the
+edits so the ambiguous state never exists:
+
+    1. pull            git pull && scripts/locks-sam.sh sync
+    2. work ONE file   scripts/locks-sam.sh acquire <path>   (refused if any other lane claims it OR merely
+                       has it dirty; if refused, wait, pull, retry - never edit a copy)
+    3. commit + land   git commit && scripts/locks-sam.sh land <path>
+    4. notify          report the literal LOCKED: line and the board row
+    then pull again and repeat.
+
+This is `scripts/locks-sam.sh`, one file per turn, land before the next. The two design choices that make it
+work against the specific failure above:
+
+- **`acquire` refuses a path that is dirty-but-unclaimed in another worktree**, not only a claimed one. The
+  collision that actually happened was between two lanes that had *never heard of each other's edits*, so a
+  lock that only checked explicit claims would have missed it entirely. The unannounced collision is the one
+  that bites; claiming is not the risk, *silence* is.
+- **The register lives in `$(git rev-parse --git-common-dir)`, not the worktree.** Worktrees share a common
+  dir, so one TSV is a true cross-lane mutex instead of a per-clone note that no other lane can read. The
+  first draft wrote it under the worktree and passed its own test by accident, two calls in the same clone
+  seeing the same private file. I only caught it by writing a *second* worktree, which is the lesson-19 shape
+  again: a test passes inside the boundary that is itself the bug.
+
+`run-gates-sam.sh` now carries a `coordination` stage that runs `locks-sam.sh board` and emits
+`coordination= collisions= stale_lanes=`, failing the pipeline on a nonzero collision and also when the board
+errors or the register is absent, so a zero can never again mean "measured nothing" the way the vacuous
+drift gate did in lesson 24. Stale lanes are reported but **not** failed: waiting for a lane to rebase is
+legitimate sequencing, not a violation, and conflating them would train people to ignore the field.
+
+**What this does not fix, said plainly.** The register is advisory: it stops *concurrent claims*, but a lane
+that ignores `acquire` and edits anyway is only caught at the next `board`, after the fact. And it cannot
+retroactively recover the reset work; chicken is re-deriving `arena.rs` from the surviving uncommitted tree,
+file by file, under the lock. The protocol removes the *silent* collision. A worker who never runs `acquire`
+still produces stale coordinates - they just now show up as a `UNCLAIMED-COLLISION` row instead of a
+mysterious report. (Verified at this commit: `scripts/locks-sam.sh board`, exit 0, `collisions=0`,
+after the control test in which I forced the same file dirty in two worktrees and the board named it with
+exit 1.)
