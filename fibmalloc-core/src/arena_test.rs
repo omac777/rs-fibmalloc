@@ -6674,3 +6674,193 @@ fn temporal_key_zero_is_a_contract_violation() {
     let st = ArenaState::new();
     let _ = st.temporal_key(0);
 }
+
+// ---------------------------------------------------------------------------
+// U7: run_at (arena.hpp:665-:672)
+// ---------------------------------------------------------------------------
+
+/// A window with a fake but self-consistent backing. `region.base` points at a real allocation of
+/// `FIB_UNITS * FIB_UNIT` bytes, so page arithmetic inside the window resolves against an address range the
+/// test owns, and `addr(page)` is what a caller holding a `lookup` result would hand to `run_at`. The window
+/// is boxed so `region.base` can be set without moving the window, and the leak is deliberate: these are
+/// test-scoped fixtures and freeing a raw `Vec` buffer by hand is more unsafe surface than it is worth here.
+struct BackedWindow {
+    w: Box<Window>,
+    base: *mut u8,
+}
+
+impl BackedWindow {
+    fn new() -> Self {
+        let mut w = Box::new(Window::new());
+        let base = vec![0u8; FIB_UNITS * FIB_UNIT].leak().as_mut_ptr();
+        w.region.base = base;
+        w.region.bytes = FIB_UNITS * FIB_UNIT;
+        Self { w, base }
+    }
+
+    /// Write the publish marker for a run starting at page `at` and spanning `units` pages, exactly as
+    /// `publish_run` (`arena.rs:3343`) does: the value `at + 1` across `[at, at + units)`.
+    fn mark(&mut self, at: usize, units: usize) {
+        for slot in &mut self.w.start[at..at + units] {
+            slot.store((at + 1) as u16, Ordering::Relaxed);
+        }
+    }
+
+    /// Address of the *first byte* of `page`. Split out so callers can bind it before taking `&mut w`, which
+    /// is what the borrow checker requires when both appear in one call.
+    fn addr(&self, page: usize) -> *const u8 {
+        unsafe { self.base.add(page * FIB_UNIT) as *const u8 }
+    }
+
+    /// `&runs[i]` as a raw pointer, for identity comparisons against what `run_at` returned.
+    fn run_ptr(&mut self, i: usize) -> *mut Run {
+        std::ptr::addr_of_mut!(self.w.runs[i])
+    }
+}
+
+/// `first == 0` is the "no run here" marker and must give `None`, not `runs[0]`. This is the branch where
+/// dropping the zero test would silently alias run 0, which is a real run whenever any run starts at page 0.
+#[test]
+fn run_at_unpublished_page_is_none() {
+    let mut bw = BackedWindow::new();
+    for page in [0usize, 100, FIB_UNITS - 1] {
+        let p = bw.addr(page);
+        assert!(
+            ArenaState::run_at(&mut bw.w, p).is_none(),
+            "all-zero start[] finds nothing at {page}"
+        );
+    }
+}
+
+/// The `- 1` on read is the inverse of the `+ 1` on write. A run starting at page 7 publishes marker 8 and
+/// must resolve to `runs[7]`. Both halves are pinned at once: the page division and the back-conversion,
+/// because dropping either still returns *a* run and only the identity check catches which one.
+#[test]
+fn run_at_marker_decodes_to_the_starting_page() {
+    let mut bw = BackedWindow::new();
+    let at = 7;
+    bw.mark(at, 1);
+    let p = bw.addr(at);
+    let want = bw.run_ptr(at);
+    let r = ArenaState::run_at(&mut bw.w, p).expect("marker is present");
+    assert_eq!(r.as_ptr(), want, "marker at+1 = 8 resolves to runs[7], not runs[8]");
+}
+
+/// A run spans several pages and every page in the span carries the *same* marker, so `run_at` from an
+/// interior page must still find the run. That is what the `+ 1` encoding buys: the marker is a run index
+/// published across the whole span, not a first-page flag.
+#[test]
+fn run_at_resolves_from_any_page_in_the_span() {
+    let mut bw = BackedWindow::new();
+    let (at, units) = (20usize, 8usize);
+    bw.mark(at, units);
+    let want = bw.run_ptr(at);
+    for off in 0..units {
+        let p = bw.addr(at + off);
+        let r = ArenaState::run_at(&mut bw.w, p).expect("span is fully marked");
+        assert_eq!(
+            r.as_ptr(),
+            want,
+            "page {} inside span [{at},{units}) resolves to runs[{at}]",
+            at + off
+        );
+    }
+    // `publish_run`'s loop is `i < end`, so the top of the span is exclusive and stays unmarked.
+    let past = bw.addr(at + units);
+    assert!(
+        ArenaState::run_at(&mut bw.w, past).is_none(),
+        "one past the span is unmarked, so end is exclusive"
+    );
+}
+
+/// Two runs in one window must resolve to their own indexes. Markers 3 and 9 come from runs starting at
+/// pages 2 and 8; a read that ignored which page it loaded, or returned the first marker anywhere in the
+/// array, passes every single-run test above and fails here.
+#[test]
+fn run_at_two_runs_resolve_to_their_own_indexes() {
+    let mut bw = BackedWindow::new();
+    bw.mark(2, 6);
+    bw.mark(8, 4);
+    let want_a = bw.run_ptr(2);
+    let want_b = bw.run_ptr(8);
+    let pa = bw.addr(2);
+    let pb = bw.addr(10);
+    let a = ArenaState::run_at(&mut bw.w, pa).expect("first run");
+    let b = ArenaState::run_at(&mut bw.w, pb).expect("second run, interior page");
+    assert_eq!(a.as_ptr(), want_a);
+    assert_eq!(b.as_ptr(), want_b);
+    assert_ne!(a.as_ptr(), b.as_ptr(), "distinct runs, not one alias");
+}
+
+/// The offset is divided by the page size, so every byte of a page resolves to that page: `base`, the last
+/// byte of page 0, and the first byte of page 1 must give page 0, page 0, page 1. Pins `/ FIB_UNIT` and would
+/// catch a shift by the wrong amount or a divisor that used an object size instead of the page size.
+#[test]
+fn run_at_page_is_floor_of_the_byte_offset() {
+    let mut bw = BackedWindow::new();
+    bw.mark(0, 1);
+    bw.mark(1, 1);
+    let want0 = bw.run_ptr(0);
+    let want1 = bw.run_ptr(1);
+    let first = bw.base as *const u8;
+    let last0 = unsafe { bw.base.add(FIB_UNIT - 1) } as *const u8;
+    let first1 = unsafe { bw.base.add(FIB_UNIT) } as *const u8;
+    let a = ArenaState::run_at(&mut bw.w, first).expect("page 0");
+    let b = ArenaState::run_at(&mut bw.w, last0).expect("last byte of page 0");
+    let c = ArenaState::run_at(&mut bw.w, first1).expect("first byte of page 1");
+    assert_eq!(a.as_ptr(), b.as_ptr(), "the whole page belongs to one run");
+    assert_eq!(a.as_ptr(), want0);
+    assert_eq!(c.as_ptr(), want1, "one byte further crosses to the next page");
+}
+
+/// The highest indexable page must work. This is where `page < FIB_UNITS` vs `<=`, or `start` and the
+/// divisor ever disagreeing on size, would show up first.
+#[test]
+fn run_at_last_page_of_the_window_is_reachable() {
+    let mut bw = BackedWindow::new();
+    let last = FIB_UNITS - 1;
+    bw.mark(last, 1);
+    let p = bw.addr(last);
+    let want = bw.run_ptr(last);
+    let r = ArenaState::run_at(&mut bw.w, p).expect("last page is in range");
+    assert_eq!(r.as_ptr(), want);
+}
+
+/// Deviation 2 claims an out-of-window `p` is a caller bug that surfaces loudly. Below `base` the offset
+/// wraps, so the page index is huge: a debug assertion in a debug build, an index panic in a release build.
+/// Neither outcome is a silent read of an unrelated run, which is what the unchecked C++ would do.
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "not inside the window"))]
+#[cfg_attr(not(debug_assertions), should_panic(expected = "index out of bounds"))]
+fn run_at_address_below_base_is_a_contract_violation() {
+    let mut bw = BackedWindow::new();
+    bw.mark(0, 1);
+    let below = unsafe { bw.base.sub(FIB_UNIT) } as *const u8;
+    let _ = ArenaState::run_at(&mut bw.w, below);
+}
+
+/// End to end against the real publisher. Everything above writes markers the test invented, so this is the
+/// one case showing `run_at`'s acquire side matches what `publish_run` actually releases for a granted run.
+#[test]
+fn run_at_finds_a_real_published_run() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(41).expect("a class-41 grant");
+        let (w, at, units) = grant_of(r);
+        // The premise the rest of the test leans on: a granted run *is* its window's `runs[at]`. Without
+        // this, `found == r` would not be evidence that the marker decoded to `at` rather than to wherever
+        // the grant happened to live.
+        assert_eq!(
+            r.as_ptr(),
+            std::ptr::addr_of_mut!((*w).runs[at]),
+            "setup: the granted run is runs[{at}]"
+        );
+        for off in 0..units {
+            let p = (*w).region.base.add((at + off) * FIB_UNIT) as *const u8;
+            let found = ArenaState::run_at(&mut *w, p).expect("published span is findable");
+            assert_eq!(found.as_ptr(), r.as_ptr(), "page {} of the granted run", at + off);
+        }
+        drain_windows(&mut st);
+    }
+}
