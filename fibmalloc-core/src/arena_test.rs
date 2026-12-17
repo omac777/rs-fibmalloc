@@ -6475,7 +6475,7 @@ fn bin_is_const_callable() {
 }
 
 // ---------------------------------------------------------------------------
-// U6 `temporal_key` (`:686`-`:693`), the C++ `unsigned temporal_key(usize) const`.
+// U6 `temporal_key` (`:687`-`:694`), the C++ `unsigned temporal_key(usize) const`.
 //
 // Unlike `bin` this is not a single-expression floor; it is a three-band dispatch over two different
 // tables, and the properties worth pinning are the band *boundaries* and the *disjointness* of the
