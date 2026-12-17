@@ -31,3 +31,10 @@ run-batch = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fibmalloc_inspect)'] }
+
+# The citation audit reached from a shell, sharing its engine with the gate test by path. It is a separate
+# crate root so it can use std while the library stays no_std: an allocator cannot depend on an allocator, and
+# a tool that reads the repository must not change that boundary.
+[[bin]]
+name = "fib-citation-sam"
+path = "src/tools/citation_cli.rs"

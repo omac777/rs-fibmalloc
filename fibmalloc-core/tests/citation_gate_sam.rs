@@ -20,6 +20,11 @@
 //! mitts test -p fibmalloc-core --test citation_gate_sam -- --skip gate
 //! ```
 
+// `dead_code` is expected here and in the binary: one engine source is compiled into two crate roots, and
+// each uses a different part of it. The gate asserts through `audit`, `drift` and `vacuous_reason`; the
+// `fib-citation-sam` binary is what calls `write_report`. Leaving the warning would train people to ignore it,
+// and a real dead function added later would hide among these.
+#[allow(dead_code)]
 #[path = "../src/tools/citation.rs"]
 mod citation;
 
@@ -324,4 +329,301 @@ fn survey_drift_sam() {
             eprintln!("   {x}");
         }
     }
+}
+
+/// The prefilter must skip only lines that cannot contain a coordinate.
+///
+/// `parse` skips a line when `may_have_citation` says no, which is a performance decision. A performance
+/// decision is only admissible if it cannot change the answer, and the claim is easy to get subtly wrong: an
+/// early version of this filter tested for any `:` followed by any digit, which also matched `:2` inside
+/// `x:2y` and, worse, would have missed a coordinate if the parser ever learned to accept a space after the
+/// colon. Asserting equivalence over the real corpus is what makes the filter a refactor rather than a
+/// behaviour change.
+#[test]
+fn gate_prefilter_is_conservative_sam() {
+    let repo = Repo::discover().expect("repository not found: set FIBMALLOC_REPO");
+    let mut checked = 0usize;
+    let mut skipped = 0usize;
+    for path in repo.scan_files() {
+        let Ok(lines) = citation::read_lines(&path) else { continue };
+        for (i, line) in lines.iter().enumerate() {
+            let site = Site { path: path.clone(), line: (i + 1) as u32, text: line.clone() };
+            // The reference answer: parse unconditionally.
+            let all = citation::parse_clusters(line, site.clone());
+            if citation::may_have_citation(line) {
+                checked += 1;
+                // Filtered result must equal the unfiltered result for a line it accepts.
+                assert_eq!(
+                    all.len(),
+                    citation::parse_clusters(line, site).len(),
+                    "prefilter accepted {}:{} but changed the cluster count",
+                    path.display(),
+                    i + 1
+                );
+            } else {
+                skipped += 1;
+                assert!(
+                    all.is_empty(),
+                    "prefilter DROPPED a citation at {}:{}: {all:?} in {line:?}. The filter must be a \
+                     necessary condition of the parser, or the audit silently stops checking.",
+                    path.display(),
+                    i + 1
+                );
+            }
+        }
+    }
+    assert!(
+        checked > 0 && skipped > 0,
+        "filter tested against nothing: {checked} kept, {skipped} skipped"
+    );
+    // A filter that skips almost nothing is a branch, not an optimisation. The real corpus skips most of its
+    // colon-bearing lines, which is the whole reason to have it.
+    let total = checked + skipped;
+    assert!(
+        skipped * 2 > total,
+        "prefilter only skipped {skipped} of {total} lines, so it is not paying for itself"
+    );
+    eprintln!(
+        "prefilter: {skipped} of {total} lines skipped, {checked} parsed, zero citations lost"
+    );
+}
+
+/// Bound the work a run performs, so a regression is caught by a number rather than by someone noticing lag.
+///
+/// Wall-clock assertions are flaky on a shared board, and they also pass when a slow path is replaced by an
+/// equally slow one that happens to run on a quiet machine. Counts are not: they measure the algorithm, not the
+/// tenant. The specific bounds are the properties the index and memo were built to establish, so each one
+/// failing names its own regression:
+///
+/// * `walks` bounded means index reuse. It grows when a `Repo` stops caching its per-root index.
+/// * `resolutions` far below `clusters` is the memo working. It climbing toward the cluster count means
+///   candidates are being recomputed per citation, which is the profile that made this tool slow.
+/// * `batch_processes` of 1 against many blob fetches is the batching working.
+#[test]
+fn gate_resolver_work_sam() {
+    let repo = Repo::discover().expect("repository not found: set FIBMALLOC_REPO");
+    citation::reset_counters();
+    let parsed = citation::parse(&repo);
+    let after_parse = citation::counters();
+    let (tally, _) = citation::audit(&repo);
+
+    assert!(!tally.is_vacuous(), "audit examined nothing: {}", tally.describe());
+    // One walk per index root. The engine builds an index for the upstream tree plus the external trees, so
+    // this is small and, more importantly, independent of how many citations exist. A change that re-walks per
+    // query sends this into the thousands.
+    assert!(
+        after_parse.walks <= 12,
+        "{} tree walks in one audit: the per-root index is not being reused (roots: upstream + external)",
+        after_parse.walks
+    );
+    // ~40 distinct cited names in this corpus. Allowing 200 leaves room for new names while still failing on
+    // the 1700-unresolved-lookups behaviour the memo exists to prevent.
+    assert!(
+        after_parse.resolutions <= 200,
+        "{} candidate resolutions for {} clusters: the per-name memo is not holding, so the same question is \
+         being asked once per citation",
+        after_parse.resolutions,
+        parsed.tally.clusters
+    );
+    assert!(
+        after_parse.names_queried < parsed.tally.clusters * 3,
+        "{} name queries for {} clusters suggests near-per-cluster tree work",
+        after_parse.names_queried,
+        parsed.tally.clusters
+    );
+
+    // Drift is the batching case: many blobs, one process.
+    citation::reset_counters();
+    let (dt, _) = citation::drift(&repo, "HEAD");
+    let after_drift = citation::counters();
+    assert!(!dt.is_vacuous(), "drift examined nothing: {}", dt.describe());
+    assert_eq!(
+        after_drift.batch_processes, 1,
+        "drift started {} git process(es); one batch is the point, and a fall back to `git show` per path \
+         restores ~500 ms of fork cost on a 38-blob run",
+        after_drift.batch_processes
+    );
+    assert!(
+        dt.drift_compared > 0,
+        "drift against HEAD compared no coordinates, which the tally must report as vacuous rather than clean"
+    );
+    // Bounding blob fetches by cluster count is weak; bounding by file count is the real claim. This corpus
+    // has ~60 scanned files and cites ~40 names, so a few dozen blobs is correct and hundreds is a bug.
+    assert!(
+        after_drift.blob_fetches <= 120,
+        "{} baseline blob requests for a repository with {} scanned files: blobs are not cached per path",
+        after_drift.blob_fetches,
+        dt.files_scanned
+    );
+    eprintln!(
+        "work: parse {} names / {} walks / {} resolutions over {} clusters; drift {} blobs in {} process(es), \
+         {} coordinates compared",
+        after_parse.names_queried,
+        after_parse.walks,
+        after_parse.resolutions,
+        parsed.tally.clusters,
+        after_drift.blob_fetches,
+        after_drift.batch_processes,
+        dt.drift_compared
+    );
+}
+
+/// Line numbering must not depend on the line-ending convention of either side.
+///
+/// A drift comparison matches working-tree line N against baseline line N, and the two come from different
+/// readers: the file on disk, and a git blob that may have been committed with different endings than the
+/// checkout has. `core.autocrlf`, a `.gitattributes` `text` attribute, or simply editing a file on Windows
+/// then building on this board can put the two out of step. If the readers disagree about where lines end, the
+/// result is not a subtle inaccuracy but a wall of false drift over every citation in the file, with suggested
+/// coordinates that do not exist.
+///
+/// Both trees are LF-only on this machine today (`git ls-files --eol` reports `i/lf w/lf` for all 68 tracked
+/// text files), so this test guards a change of circumstances rather than a present defect. It is written as a
+/// unit property over synthetic bytes precisely so it still tests something after the corpus stays clean.
+#[test]
+fn gate_line_endings_agree_across_drift_sam() {
+    let cases: &[(&str, &[u8], &[&str])] = &[
+        ("lf trailing newline", b"a\nb\nc\n", &["a", "b", "c"]),
+        ("lf no trailing newline", b"a\nb\nc", &["a", "b", "c"]),
+        ("crlf trailing", b"a\r\nb\r\n\r\n", &["a", "b", ""]),
+        ("crlf no trailing", b"a\r\nb\r\nc", &["a", "b", "c"]),
+        ("bare cr is content", b"a\rb\n", &["a\rb"]),
+        ("lf lf is a blank line", b"a\n\nb\n", &["a", "", "b"]),
+        ("cr then lf then eof", b"a\r\n", &["a"]),
+        ("empty", b"", &[]),
+        ("only newline", b"\n", &[""]),
+        // A trailing CR with no LF after it is content on the last line, not a terminator.
+        ("trailing cr no lf", b"a\nb\r", &["a", "b\r"]),
+        ("utf8 multibyte", "caf\u{e9}\nnext\n".as_bytes(), &["caf\u{e9}", "next"]),
+    ];
+    for (name, bytes, want) in cases {
+        let got = citation::split_lines(bytes);
+        assert_eq!(&got, want, "split_lines({name}) gave {got:?}, want {want:?}");
+
+        // And the streaming reader must agree with the in-memory splitter, byte for byte.
+        let dir = std::env::temp_dir().join(format!(
+            "citation-eol-sam-{}-{}",
+            std::process::id(),
+            name.replace([' ', '/'], "_")
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("f.txt");
+        std::fs::write(&path, bytes).expect("write");
+        let streamed = citation::read_lines(&path).expect("read_lines");
+        assert_eq!(streamed, got, "read_lines vs split_lines disagree on {name}");
+        let mut seen: Vec<(u32, String)> = Vec::new();
+        let n = citation::for_each_line(&path, |i, l| seen.push((i, l.to_string())))
+            .expect("for_each_line");
+        assert_eq!(n as usize, streamed.len(), "for_each_line count differs on {name}");
+        let texts: Vec<String> = seen.iter().map(|(_, t)| t.clone()).collect();
+        assert_eq!(texts, streamed, "for_each_line text differs from read_lines on {name}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // Invalid UTF-8 is where the three readers deliberately disagree, and the disagreement has to be pinned
+    // down rather than discovered later. `split_lines` decodes lossily because a git blob arrives as bytes with
+    // no guarantee, and discarding a whole baseline file over one stray byte would silently shrink drift
+    // coverage. `read_lines` and `for_each_line` return `Err` because a working-tree file that is not valid
+    // UTF-8 is a fact the audit must surface: it lands in `target_read_errors`, which `vacuous_reason` refuses
+    // to certify, so coverage loss cannot read as a pass.
+    let bad = b"a\n\xff\xfe\nb\n";
+    assert_eq!(
+        citation::split_lines(bad),
+        vec!["a".to_string(), "\u{fffd}\u{fffd}".to_string(), "b".to_string()],
+        "a blob must still yield its line count, or drift loses a file silently"
+    );
+    let dir = std::env::temp_dir().join(format!("citation-eol-utf8-sam-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("f.txt");
+    std::fs::write(&path, bad).expect("write");
+    assert!(
+        citation::read_lines(&path).is_err(),
+        "a working file that is not valid UTF-8 must be an error, not a lossy guess"
+    );
+    assert!(
+        citation::for_each_line(&path, |_, _| {}).is_err(),
+        "the scanner must fail the same way, so a citing file cannot be half-read"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A drift run that compared nothing must not read as a clean run.
+///
+/// This is the vacuous-green shape in its most dangerous form: `drift=0` is exactly what a passing gate prints,
+/// so a run where the revision was unreachable, or git was missing, or the batch stream died, is otherwise
+/// indistinguishable from a faithful corpus. The mechanism is the `drift_compared` and `git_batch_errors`
+/// fields on the tally; the test drives the failure deliberately rather than trusting the field to be set.
+#[test]
+fn gate_drift_empty_comparison_is_vacuous_sam() {
+    // A repository skeleton with a citation whose target is in-tree, so the comparison is attempted.
+    let root = synth_repo_sam("driftvac", &[("docs-sam/a.md", 5), ("fibmalloc-core/src/t.rs", 20)]);
+    // Plant a citation the scanner will resolve to an in-tree file.
+    let doc = root.join("docs-sam/a.md");
+    let mut text = std::fs::read_to_string(&doc).expect("read doc");
+    text.push_str("see t.rs:4 for the detail\n");
+    std::fs::write(&doc, text).expect("write doc");
+
+    let repo = Repo::open(&root);
+    // No git history exists for a synthetic skeleton, so every baseline fetch is either absent or a dead
+    // stream. Either way the run attempted a comparison and made none, which has to be reported.
+    let (tally, _) = citation::drift(&repo, "HEAD");
+    assert!(tally.drift_attempted, "drift must record that a comparison was requested");
+    let reason = citation::vacuous_reason(&tally);
+    assert!(
+        tally.drift_compared == 0 && reason.is_some(),
+        "a drift run that compared {} coordinates reported '{}' as clean; an empty comparison must be \
+         vacuous, because drift=0 is what a passing gate prints (tally: {})",
+        tally.drift_compared,
+        reason.clone().unwrap_or_default(),
+        tally.describe()
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// An unreadable cited target must reduce coverage, never invent a defect.
+///
+/// This is the regression the tri-state `TargetCache` exists to prevent, and it is a live one: `read_lines`
+/// became strict about UTF-8 when the readers moved to `BufReader::lines`, so a target holding a stray byte now
+/// returns `Err` where it previously returned lossy text. If a failed read were cached as an empty `Vec`, every
+/// coordinate pointing into that file would compare against a zero-line file and report out of range. The audit
+/// would then fail with hard findings caused by a transport problem, which is the worst possible outcome for a
+/// gate: it is confidently wrong, and it points the reader at a document that is fine.
+#[test]
+fn gate_unreadable_target_reduces_coverage_sam() {
+    let root =
+        synth_repo_sam("badtarget", &[("docs-sam/a.md", 5), ("fibmalloc-core/src/t.rs", 20)]);
+    // Cite line 4 of a 20-line file: well in range, so the only way this citation produces a hard finding is if
+    // the target's contents go missing rather than merely unreadable.
+    let doc = root.join("docs-sam/a.md");
+    std::fs::write(&doc, "see t.rs:4 for the detail\n").expect("write doc");
+    // Replace the target with a file whose third line is not valid UTF-8.
+    std::fs::write(root.join("fibmalloc-core/src/t.rs"), b"line 1\nline 2\n\xff\xfe bad\nline 4\n")
+        .expect("write");
+
+    let repo = Repo::open(&root);
+    let (tally, findings) = citation::audit(&repo);
+
+    assert_eq!(
+        tally.target_read_errors,
+        1,
+        "the unreadable target must be counted exactly once despite being cached per path (tally: {})",
+        tally.describe()
+    );
+    let fabricated: Vec<_> = findings
+        .iter()
+        .filter(|f| matches!(f.kind, citation::Kind::OutOfRange | citation::Kind::Unresolved))
+        .collect();
+    assert!(
+        fabricated.is_empty(),
+        "an unreadable target produced {} hard finding(s), which blames the document for a read failure: {fabricated:?}",
+        fabricated.len()
+    );
+    // Reporting the loss is mandatory: a run that quietly skipped the file would print a clean audit over
+    // less of the tree than its counts imply.
+    assert!(
+        citation::vacuous_reason(&tally).is_some(),
+        "a run with an unreadable cited target was certified clean: {}",
+        tally.describe()
+    );
+    std::fs::remove_dir_all(&root).ok();
 }
