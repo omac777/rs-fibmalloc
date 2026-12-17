@@ -695,7 +695,7 @@ which returns exactly five sites. Three change a struct's size; two are function
 |---|---|---|---|
 | `fib_runs.hpp:63` `__fib_claims<Scrub>` | `zero_on_free \|\| poison_on_free \|\| full_on_free` at `:97` | yes: `usize sizes[128]` at `:77`, in the `<true>` specialisation opening at `:76` | zero-sized `runs::Claims` (`runs.rs:255`); the flags are `pub const` in `config.rs`, all false |
 | `fib_runs.hpp:102` `__fib_lengths<Enabled>` | `__default_redzone` at `:143` | yes: `u16 requested[128]` at `:116` | zero-sized `runs::Lengths` (`runs.rs:217`); `REDZONE` is a `pub const` |
-| `fib_runs.hpp:185` `__fib_magazine<Batch>` | `__fib_run_batch` at `arena.hpp:78` | yes: ~1160 B stack form vs 24 B batch form | **cargo feature `run-batch`** (`fibmalloc-core/Cargo.toml:17-23`), surfaced as the `runs::Magazine` alias (`runs.rs:648-652`); `config::RUN_BATCH` (`config.rs:141`) just reports which one resolved |
+| `fib_runs.hpp:185` `__fib_magazine<Batch>` | `__fib_run_batch` at `arena.hpp:78` | yes: ~1160 B stack form vs 24 B batch form | **cargo feature `run-batch`** (`fibmalloc-core/Cargo.toml:24-30`), surfaced as the `runs::Magazine` alias (`runs.rs:648-652`); `config::RUN_BATCH` (`config.rs:141`) just reports which one resolved |
 | `arena.hpp:1219` `template<bool Whole = true>` (`evict`) | call site, not config | no | ordinary generic fn parameter |
 | `malloc.hpp:401` `template<bool Temporal>` (`__aligned_grant`) | call site, not config | no | not a switch; no arena state depends on it |
 
@@ -703,7 +703,7 @@ Two different precedents, and the distinction is which question the switch answe
 switch becomes a `pub const` plus a zero-sized stand-in member, because the enabled branch cannot execute and
 modelling it would cost 256/1024 bytes per run to represent dead code (`runs.rs:36-41`). A switch that selects
 between two forms **both of which a build might legitimately want** becomes a cargo feature, because the choice
-changes a type's size and so has to happen before compilation (`fibmalloc-core/Cargo.toml:21-22` says exactly this). The enum
+changes a type's size and so has to happen before compilation (`fibmalloc-core/Cargo.toml:28-29` says exactly this). The enum
 that would let a const pick at runtime was tried and rejected for the magazine: it forces both arms to the
 larger size, a 48x difference in a cache structure, and clippy's `large_enum_variant` is what caught it
 (`runs.rs:642-647`).

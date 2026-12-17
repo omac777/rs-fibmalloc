@@ -150,7 +150,7 @@ fi
 # does not cry wolf about things that genuinely exist.
 resolve_candidates_uncached() {
   local file=$1 base found
-  # A citation that already carries a path (`fibmalloc-core/Cargo.toml:17`) must resolve against the
+  # A citation that already carries a path (`fibmalloc-core/Cargo.toml`) must resolve against the
   # repo root or the upstream root only. Falling through to the basename search would happily match a
   # same-named file elsewhere and range-check the wrong file, which is precisely how this script once
   # reported a false OUT_OF_RANGE for `Cargo.toml` (workspace root, 22 lines) against a citation that

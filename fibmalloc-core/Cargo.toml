@@ -14,6 +14,13 @@ authors.workspace = true
 # topology and tree needed nothing impure.
 libc = { version = "0.2", default-features = false }
 
+[dev-dependencies]
+# Tooling gates (src/tools/*.rs) parse the repository as data. `regex` for citation and marker scanning,
+# `nom` for the combinator grammar. Dev-only: the shipped library stays dependency-free apart from libc, so an
+# allocator never pulls a regex engine into a production build.
+regex = "1"
+nom = "8"
+
 [features]
 # `FIBMALLOC_RUN_BATCH` (`config_fib.hpp:56-58`), which upstream resolves at preprocessing time and then uses
 # as a template argument selecting `__fib_magazine`'s specialisation (`arena.hpp:78`). Off is the default and
