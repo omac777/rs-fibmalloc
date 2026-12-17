@@ -204,12 +204,12 @@ fn main() {
     check("  alignof", align_of::<Deferred>(), 8);
     check("Run (runs.rs:292)", size_of::<Run>(), 280);
     check("  alignof", align_of::<Run>(), 8);
-    check("Direct (runs.rs:533)", size_of::<Direct>(), 136);
+    check("Direct (runs.rs:555)", size_of::<Direct>(), 136);
     // Window's size is PRINTED, not pinned. runs_test.rs deliberately only bounds it
-    // (`window_footprint_is_in_the_expected_order_of_magnitude`, runs_test.rs:654-665) and says so:
+    // (`window_footprint_is_in_the_expected_order_of_magnitude`, runs_test.rs:683-694) and says so:
     // exact byte parity with C++ would need a compiler probe. This probe is that probe, so the figure
     // belongs here as an observation and a regression tripwire, not as an assertion of truth.
-    println!("  Window (runs.rs:460) = {} (printed, not asserted)", size_of::<Window>());
+    println!("  Window (runs.rs:482) = {} (printed, not asserted)", size_of::<Window>());
     println!("  C++ probe figures for the same shapes: Deferred 56, Run 280, Direct 128, Window 149560");
     println!("  Direct is Rust 8 larger, Window is Rust 8 smaller: they do NOT share one cause, so the");
     println!("  doc records them as two observations rather than one explanation.");
