@@ -1,0 +1,240 @@
+# Tooling workspace: splitting the gates out of the allocator
+
+Purpose: record why `fibmalloc-sam-tools` exists as a sibling crate of `rs-fibmalloc`, how the tools find the
+tree they audit now that the repository is no longer an ancestor of their own source, and what the split cost in
+audit runtime. It also records two defects found on the way, one of which is still open.
+
+This document does not restate `fibmalloc-arena-plan-sam.md` or `fibmalloc-gate-strength-sam.md`. Those cover the
+allocator lane and what each gate asserts. This one covers the plumbing that lets the gates run at all.
+
+## 1. The property worth protecting
+
+`fibmalloc-core` is the allocator. Its entire external dependency surface is `libc`, and nothing else:
+
+```
+fibmalloc-core v0.1.0
+└── libc v0.2.191
+```
+
+That output is the point of the whole restructure, and it is reproducible with `mitts tree -p fibmalloc-core`
+from the workspace root. Before the split it read `libc`, `regex`, `nom`, because the gating tools lived inside
+the library at `fibmalloc-core/src/tools/` and were compiled into that crate's test targets. An allocator that
+drags a regex engine into a production build is an allocator nobody can ship, and the dependency was not even
+being used by the shipped code - only by the tool that checks line numbers in prose.
+
+The direction of the dependency matters as much as the split. `fibmalloc-sam-tools` depends on `fibmalloc-core`,
+never the reverse. Two gates genuinely need the library's types: `topology_gate_sam.rs` asserts against
+`FibShape` and `FibLayout` so the ELF tables it reads from the artefact are checked against the layout that
+produced them, and the mutation engine's catalogue is keyed on the same rank constants. A tool that reimplements
+the shapes it is auditing can be wrong in the same way the code is wrong, so sharing the types is not merely
+convenient.
+
+## 2. What moved, and what did not
+
+From `rs-fibmalloc/fibmalloc-core/src/tools/` to `fibmalloc-sam-tools/src/`: the citation engine, the bare-name
+sweep, the disassembly reader, the mutation harness, its round catalogue, and the topology reader. The CLI became
+`src/bin/fib-citation-sam.rs`. The five gate tests moved to the tools crate's `tests/`.
+
+Nothing was renamed except one file: `bare_citation_gate_sam.rs` became `bare_gate_sam.rs`, because it tests
+bareness and citation drift, not citations.
+
+`#[path]` includes were replaced by ordinary crate imports. The old pattern pulled one engine source into two
+separate crate roots (the gate test and the CLI binary), which meant neither root could see what the other used,
+`dead_code` had to be silenced wholesale or genuine dead code hid among the allows, and a signature change could
+compile in one includer and not the other. Two examples of that second cost turned up immediately after the
+split, when the lint reported `looks_like_repo` in `bare.rs` and `Repo::exists` in `citation.rs` as unused. Both
+were superseded by the shared resolver and were deleted. Under `#[path]` they would have been invisible.
+
+## 3. The layout problem the split created
+
+Every engine used to find the repository by walking upward from the working directory looking for a directory
+containing `fibmalloc-core`. That worked while the tools lived inside the tree, and stops working the moment they
+do not: a gate built from the tools crate runs with `fibmalloc-sam-tools` as its working directory, and no amount
+of walking upward from there reaches the repository, because the repository is a *sibling*, not an ancestor.
+
+Four engines had each written their own version of that walk, and all four broke at once. Rather than patch four
+copies, the rule lives in one place, `repo.rs`, and each engine calls it.
+
+Resolution order, and why each step is there:
+
+1. `FIBMALLOC_REPO`, when it names a real repository. A gate that quietly read a different tree than the one
+   someone pointed at would issue a verdict about files nobody intended to check, so the override is honoured
+   first and only when it is valid.
+2. The sibling of `CARGO_MANIFEST_DIR`, namely `../rs-fibmalloc`. This is what makes a gate run from the tools
+   crate work. The variable is baked in at compile time, so it names the crate that was actually built rather
+   than whatever directory the caller happens to be standing in.
+3. Walking upward from the working directory. This keeps the repository usable on its own: a checkout of
+   `rs-fibmalloc` without the outer workspace still resolves, because `fibmalloc-core/src` and `docs-sam` are
+   found above it.
+
+Step 3 is also what lets the same binary audit a worktree, which the mutation harness needs.
+
+The repository test is deliberately two markers, `fibmalloc-core/src` and a `docs-sam` directory, rather than a
+`Cargo.toml` presence check. The outer workspace root has a `Cargo.toml` and does not have either marker, so a
+weaker test would resolve the workspace root and then fail to find the sources inside it.
+
+## 4. Where build artefacts are found
+
+`target_dir` is a separate problem from the repository root, and the naive answer is now wrong in a way that
+produces a confusing error rather than an obvious one. Cargo writes artefacts to the *workspace* root's `target`,
+which since the split is the outer directory, not the repository. A gate that derived the artefact path from the
+repository root would look inside `rs-fibmalloc/target` and report "no rlib found" even though a build had just
+succeeded.
+
+The order is:
+
+1. `CARGO_TARGET_DIR`, because a build placed elsewhere is common and the retired shell gate honoured the same
+   variable.
+2. The directory above the running executable's own location. A test binary lives at
+   `<target>/<profile>/deps/<harness>`, so two parents up is the target directory. This is correct without
+   knowing anything about the layout, which is exactly what is wanted, since the layout is the thing that changed.
+3. The repository root's `target`, as a last resort for a tree built outside any workspace.
+
+Step 2 is why this survives the split without hardcoding the outer directory's name. It is also why the
+`disasm` and `topology` gates now find the rlib the workspace build produced instead of the stale one left in the
+library's own directory from before the move.
+
+## 5. What the audit scans now
+
+The corpus is `docs-sam`, `fibmalloc-core/src`, `probes-sam`, `scripts`, plus `fibmalloc-sam-tools/src`.
+
+The tools crate is scanned because their prose is the densest set of coordinates in the workspace: the mutation
+catalogue names the exact lines of `arena.rs` each mutant edits, and a stale one is as misleading as a stale
+comment in `docs-sam`. Excluding the crate would have converted a real check into a silent one, which is the worst
+possible outcome of a refactor - the gate still prints a pass.
+
+The tools crate's `tests` directory is deliberately **not** scanned. A gate proves it can detect a broken
+citation by containing one: the synthetic-repo fixture plants coordinates that must be wrong, and the bare sweep
+names files that cannot exist anywhere, at line numbers past the end of any candidate. Auditing that text would
+report a working test as a defect. The exclusion is a property of what the directory holds, so it will not be
+obvious to a reader adding a sixth gate, and the reasoning is written down rather than left to be rediscovered.
+
+Candidate resolution is asymmetric on purpose. A citation may *name* a path in the tests directory, and that
+resolves and gets range-checked, because the file genuinely exists and a claim about its line numbers can be
+true or false. What does not happen is the audit *scanning* those files for citing prose. Being a valid target is
+not the same as being an author of claims.
+
+## 6. walkdir
+
+`walkdir` is used in the two places that walk a tree: the basename index that resolves an unqualified citation,
+and the corpus collector. It was adopted only after the hand-written recursion and the crate were shown to agree
+exactly, on the repository tree and on the external standard-library and libc trees, at 4439 entries each way
+with zero errors. Timing on the same probe favoured it heavily, roughly 68 ms against 15 ms.
+
+The two behaviours that had to survive are depth and links, since a traversal library that quietly changes
+either would change audit results without changing any assertion:
+
+* Depth is recorded relative to the walk's root, which is the same zero point the recursion used, so `max_depth`
+  bounds it identically and callers that filter on depth get the same answers.
+* Links are followed. The standard library is reached through a toolchain path that may itself be a link, so not
+  following would miss the tree. With following enabled, `walkdir` resolves the entry type through the link,
+  which matches what `Path::is_dir` answered before. The recursion guarded against symlink cycles with a canonical
+  path set; `walkdir` detects them and yields an error, which is why no set is threaded through the new code.
+  The trees involved contain zero symlinks today, so this is about not regressing on a tree that does.
+
+`.git` directories are still skipped and `vendored` directories are still not entered, both via `filter_entry`.
+Only a `.git` *directory* is skipped: the `.git` file a submodule or linked worktree leaves behind is still
+indexed, because it has a basename a citation could legitimately use.
+
+Measured on this board, release profile, three runs each, comparing the binary built before the change against
+the one built after:
+
+| mode | before | after |
+|---|---|---|
+| plain audit | 0.24 / 0.26 / 0.27 s | 0.11 / 0.11 / 0.12 s |
+| `--drift HEAD` | 0.29 / 0.30 / 0.31 s | 0.15 / 0.15 / 0.16 s |
+
+Correctness was checked, not assumed. The findings report is identical except for four entries that cite
+coordinates inside `citation.rs` itself, which moved because the walkdir rewrite changed that file's line
+count, and one tally difference of one line out of 13360 from the removal of a dead method. Every classification
+count is unchanged: 64 files, 1795 clusters, 2533 coordinates, 630 findings, zero unresolved, zero out of range,
+zero hard.
+
+## 7. Defect: a release assertion in the arena test suite that has never run
+
+`whole_refuses_a_rank_past_the_tables` fails in release and passes in debug. It reproduces at the commit before
+any of this workspace work, so it is not a consequence of the split.
+
+The test carries both a `should_panic` attribute guarded on debug assertions and a set of plain assertions for
+the release half. In debug, the panic fires on the out-of-range rank and `should_panic` ends the test there, so
+the release assertions are never reached. Release is the only configuration in which they run, and in release
+`assert_eq!(st.hot.run, None)` fails, because `hot.run` holds the address of a run that is still set.
+
+The cause is the preceding grant, not the refused one. The test first asks for rank `RANK_COUNT - 1`, which is
+legal, and a legal whole grant arms the hot slot. `drain_windows` then tears the window down without clearing
+`hot.run`. The out-of-range call behaves correctly: it grants nothing and changes nothing. Probing the state
+either side of that call gives the same non-null pointer, which is the proof that the guard is fine and the
+expectation is wrong: `drain_windows` resets the window lists and the standby slot but not the hot slot, so
+nothing in the test ever made `hot.run` become `None`.
+
+This is left unfixed deliberately. It is an arena-lane question, not a tooling one: either the assertion should
+name the run the drain orphaned rather than expect `None`, or `drain_windows` should clear the hot slot the way
+`release_run` does, which would make 92 other call sites of that helper tear down more completely. Picking
+between those without owning the lane's invariants is how a plausible-looking change turns a documented deviation
+into a silent one, and a test that asserts the wrong thing is worse than a test known to be red.
+
+Why it matters for the gates rather than being a curiosity: the mutation harness runs the suite on the unmutated
+tree first precisely so a pre-existing failure is not credited to a mutant. Without that baseline pass, a mutant
+in `whole` fails the same test every time, and the round reports kills it did not earn. The masking logic and its
+rationale are in the harness's own comments, which cite the failing assertion's location.
+
+## 8. Flake: a shared scratch directory in the bare gate
+
+One run of `bare_gate_sam` aborted with a failed allocation of 1125899906842633 bytes, which is 2^50 + 9. That
+size is not produced by anything in the gate: no `with_capacity`, `resize`, or `repeat` in the crate takes a
+value derived from parsed text, all four sites take a length already in memory, and the number is far beyond any
+file the audit reads. A direct probe of the read path that looks closest, a bounded stream copy into a reused
+buffer, confirmed it does not reserve its bound, so no code path in the tools can request 2^50 bytes on its own.
+
+Ten consecutive parallel runs of the same harness afterwards passed, as did two single-threaded runs and every
+gate run in this session, so it is rare rather than reproducible.
+
+The one defect found nearby was fixed: the line-counting test created its scratch files in a directory whose name
+was identical across every concurrent copy of the harness, and removed that directory when it finished. Two
+processes running the gate at once would have one deleting files the other was still reading. The citation gate's
+scratch directories were already scoped to the process id; the bare gate now matches, which removes a
+self-inflicted source of nondeterminism regardless of whether it caused this particular abort.
+
+## 9. Commands
+
+From the workspace root, both members are addressable because `rs-fibmalloc/fibmalloc-core` is listed even
+though it is also the root package of its own nested workspace:
+
+```sh
+mitts check -p fibmalloc-core --all-targets --release
+mitts test -p fibmalloc-core --release
+mitts test -p fibmalloc-sam-tools --test citation_gate_sam --release
+mitts test -p fibmalloc-sam-tools --test bare_gate_sam --release
+mitts test -p fibmalloc-sam-tools --test disasm_gate_sam --release
+mitts test -p fibmalloc-sam-tools --test topology_gate_sam --release
+mitts test -p fibmalloc-sam-tools --test mutate_gate_sam --release
+mitts clippy -p fibmalloc-sam-tools --all-targets --release
+```
+
+The artefact gates need a build first, since they read the rlib rather than compile it:
+
+```sh
+mitts build --release
+```
+
+`fib-citation-sam` runs against the current tree from either the workspace root or the repository; both resolve
+through the same rules in section 3.
+
+## 10. Where the workspace manifest repeats settings, and why
+
+Two blocks in the outer `Cargo.toml` look like duplication of the submodule's and must not be removed as such:
+
+* `[workspace.package]` mirrors the library's own table. A member's `version.workspace = true` resolves against
+  whichever workspace root is driving the build, so building from the outer directory makes the outer table the
+  one that answers for `fibmalloc-core`. Omitting it is a configuration failure, not a saving.
+* `[profile.release] debug = "line-tables-only"` is likewise repeated, not inherited. Cargo reads profiles from
+  the workspace root only, so the copy inside the submodule is inert when the build is driven from here. Line
+  tables are what let the disassembly and mutation gates tie an address back to a source line, so dropping this
+  silently degrades two gates rather than failing them loudly.
+
+`.cargo/config.toml` is copied for the same class of reason: it carries the toolchain policy, and a build driven
+from the workspace root would not see the submodule's. It sets clang as the linker driver with `wild` selected
+through it, and forces `CC` and `CXX` to clang, because there is no gcc on this board and a ccache-backed `cc`
+would otherwise route C build scripts to GCC quietly. Linker selection stays in the `linker` key rather than in
+`RUSTFLAGS`, since `RUSTFLAGS` replaces the `rustflags` array instead of merging with it, and a link-time change
+carried there invalidates the fingerprint of every dependency unit.
