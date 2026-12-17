@@ -435,7 +435,7 @@ impl Chunk {
 
 /// The count of `last_temporal[]` entries (`:37`): `__fib_classes + __fib_rank_count + 1`.
 ///
-/// The `+ 1` is not slack. `temporal_key` (`:687`-`:695`) returns `__fib_classes + __fib_rank_count` for its
+/// The `+ 1` is not slack. `temporal_key` (`:687`-`:694`) returns `__fib_classes + __fib_rank_count` for its
 /// top arm (the request exceeds `__fib_direct_limit - __fib_diagnostic`, so the rank does not apply), and
 /// `:757` indexes exactly that slot: `last_temporal[__fib_classes + __fib_rank_count]`. 143 entries, indexable
 /// 0..=142, with 142 reachable only through that one site. The `__fib_classes + rank` arm tops out lower, at
@@ -801,7 +801,7 @@ pub struct ArenaState {
 
     /// `:37` `chunk last_temporal[__fib_classes + __fib_rank_count + 1]{}`: 143 recent-free slots.
     ///
-    /// Indexed by `temporal_key` (`:687`-`:695`, U6); see [`LAST_TEMPORAL_LEN`] for what the `+ 1` is. Element
+    /// Indexed by `temporal_key` (`:687`-`:694`, U6); see [`LAST_TEMPORAL_LEN`] for what the `+ 1` is. Element
     /// order and size both verified against micron, see [`Chunk`]. The clear loop is `:905`-`:906`
     /// (`for ( auto &last : last_temporal ) if ( last.ptr ) forget_temporal(last);`), inside `__adopt_worker`
     /// (`:899`-`:909`) and gated on [`ArenaState::temporal_used`] (`:903`); that body is U7, but the emptiness
@@ -3791,7 +3791,7 @@ impl ArenaState {
         ((usize::BITS - size.leading_zeros()) as i32 - 1) as u32
     }
 
-    /// The `last_temporal` bucket for a request of `n` bytes, `temporal_key` (`:686`-`:693`).
+    /// The `last_temporal` bucket for a request of `n` bytes, `temporal_key` (`:687`-`:694`).
     ///
     /// ```cpp
     /// unsigned
@@ -3828,8 +3828,8 @@ impl ArenaState {
     ///    nothing to reproduce: a debug assertion records the violated contract, and a release build
     ///    (assertion compiled out, overflow checks off) wraps the subtraction and then panics on the
     ///    out-of-bounds table index rather than reading past the array. Unreachable from the only caller,
-    ///    which tests `if ( !n ) return {};` (`:828`) before reaching `launder`.
-    /// 2. The mid-arm table read needs no bound clamp. `topology.rs:264` lists `:692` among four sites
+    ///    which tests `if ( !n ) return {};` at `:1071`, three lines before calling this at `:1074`.
+    /// 2. The mid-arm table read needs no bound clamp. `topology.rs:268` lists `:692` among four sites
     ///    where upstream clamps `__fib_ranks` against its length, and the clamp *is* the ternary: the
     ///    `n <= __fib_direct_limit - __fib_diagnostic` test keeps the index at or below `(262144 + 4095)
     ///    / 4096` = 64, inside the 512-entry table, and routes anything larger to the constant top arm.
@@ -3841,7 +3841,7 @@ impl ArenaState {
             // Deviation 1: `n >= 1` is the caller's contract, asserted so a bad request names itself
             // rather than surfacing as an arithmetic-overflow panic.
             debug_assert!(n != 0, "temporal_key(0): the caller must reject an empty request first");
-            // `:689`. `cls` is a `u8` here but a 32-bit `unsigned` in the header; widening is lossless.
+            // `:690`. `cls` is a `u8` here but a 32-bit `unsigned` in the header; widening is lossless.
             u32::from(crate::runs::CLASSES_BY_SIZE[(n - 1) / 32].cls)
         } else if n <= crate::config::FIB_DIRECT_LIMIT - crate::config::FIB_DIAGNOSTIC {
             // `:692`. Deviation 2: the ternary's guard is what bounds this index, so no extra clamp.
@@ -3851,7 +3851,7 @@ impl ArenaState {
                 crate::topology::RANKS[(n + crate::config::FIB_DIAGNOSTIC).div_ceil(FIB_UNIT)];
             (FIB_CLASSES + usize::from(rank)) as u32
         } else {
-            // `:692` false arm. `RANK_COUNT` is `__fib_rank_count`, the spare slot for oversize requests.
+            // `:693` false arm. `RANK_COUNT` is `__fib_rank_count`, the spare slot for oversize requests.
             (FIB_CLASSES + RANK_COUNT) as u32
         }
     }
