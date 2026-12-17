@@ -3906,6 +3906,163 @@ impl ArenaState {
         if first == 0 { None } else { Some(NonNull::from(&mut w.runs[usize::from(first) - 1])) }
     }
 
+    /// Read-only form of [`Self::run_at`] (`arena.hpp:665`-`:672`): the same page lookup, yielding
+    /// `Option<&Run>` instead of a mutable handle.
+    ///
+    /// Upstream has one function here, whose `__fib_run *` is usable both ways because a C++ pointer does not
+    /// record whether the caller is allowed to write through it. The port cannot copy that: [`Self::run_at`]
+    /// takes `&mut Window` precisely so handing out a writable run is licensed by the signature. That makes it
+    /// unusable from `extent`, which is where the distinction earns its keep.
+    ///
+    /// `__size_of_alloc` (`:1131`-`:1135`) is `const noexcept` and takes no gate; `malloc.hpp:501` and
+    /// `doctor.hpp:762` call it on an address the calling thread was never granted exclusive access to. So a
+    /// query for "how big is this allocation" is a *shared* read in the design, and a Rust signature that
+    /// demanded `&mut Window` would either be false advertising or would force the gate onto a path upstream
+    /// deliberately leaves unlocked.
+    ///
+    /// # Deviations
+    ///
+    /// 1. **Two entry points instead of one.** The body below is the same four lines as [`Self::run_at`],
+    ///    differing only in the borrow it hands back. Merging them behind a common helper would move
+    ///    `run_at`'s marker arithmetic out of the span `scripts/mutate-run-at-sam.py` measures, which would
+    ///    invalidate landed U7 evidence rather than merely relocating it. So the duplication is deliberate and
+    ///    pinned behaviourally instead: `run_at_shared_and_run_at_agree_on_every_page` runs both over the whole
+    ///    page span for several marker layouts and requires identical answers. Drift is caught, not assumed
+    ///    away. If a later unit needs a third shape, that is the moment to refactor and re-sweep U7.
+    /// 2. **The bounds contract is the same as `run_at`'s deviation 2**: `page < FIB_UNITS` holds for any `p`
+    ///    genuinely inside the window, and a `p` outside it is a caller bug that surfaces as a panic here.
+    #[must_use]
+    pub fn run_at_shared(w: &Window, p: *const u8) -> Option<&Run> {
+        // `:669`. Same wrapping offset as [`Self::run_at`]: a `p` below base must yield a page that fails the
+        // bound loudly rather than an overflow panic in the subtraction.
+        let page = (p as usize).wrapping_sub(w.region.base as usize) / FIB_UNIT;
+        debug_assert!(
+            page < FIB_UNITS,
+            "run_at_shared: p is not inside the window's FIB_UNITS-page span; the caller resolved the wrong region"
+        );
+        // `:670`. Acquire, pairing with publish_run's release: seeing the marker means seeing the run fields
+        // written before the publish. Reads only, so the shared borrow is enough.
+        let first = w.start[page].load(Ordering::Acquire);
+        // `:671`. The `- 1` inverts publish_run's `+ 1`.
+        if first == 0 { None } else { Some(&w.runs[usize::from(first) - 1]) }
+    }
+
+    /// The usable size of the allocation at `p` within `region`, `extent` (`arena.hpp:674`-`:685`).
+    ///
+    /// ```cpp
+    /// static usize
+    /// extent(__fib_region *range, const void *p) noexcept
+    /// {
+    ///   if ( range->direct ) {
+    ///     auto *d = static_cast<__fib_direct *>(range);
+    ///     return p == d->base && micron::atom::load(&d->live, micron::atomic_acquire) ? d->capacity : 0;
+    ///   }
+    ///   auto *r = run_at(range, p);
+    ///   if ( !r ) return 0;
+    ///   const int slot = r->index(p);
+    ///   return slot >= 0 && r->has(slot) ? (r->cls ? r->lengths.get(slot, r->capacity) : usize(r->capacity)) : 0;
+    /// }
+    /// ```
+    ///
+    /// Zero is the answer for "not ours", and it is the only value that can be, because `__size_of_alloc`
+    /// (`:1134`) turns the result into a boolean with `!= 0` for `present` (`:1143`-`:1147`, not yet ported).
+    /// Every arm therefore returns 0 rather than reporting a length it cannot vouch for: a freed direct, an
+    /// unpublished page, a pointer that is not a slot start, a slot no longer live.
+    ///
+    /// Three separate questions are collapsed into that one number, and the order is load-bearing:
+    ///
+    /// - the direct arm tests *identity* (`p == d->base`), not containment. A direct allocation has exactly one
+    ///   live address, its base; interior pointers are not grants and must not report a size.
+    /// - the window arm locates a run, then asks whether `p` is one of its slot starts (`index`), then asks
+    ///   whether that slot is still handed out (`has`). Each step needs the previous one; skipping the
+    ///   liveness test would report the size of a freed slot, which is the answer `present` (`:1143`) is
+    ///   supposed to give.
+    /// - the length is `lengths.get(slot, capacity)` only for a classed run. A whole-grant run has `cls == 0`
+    ///   (nothing in `whole` at `:576`-`:595` assigns it) and its `capacity` is the extent less the diagnostic
+    ///   header, `bytes - __fib_diagnostic` (`:581`) - the usable payload, which is what the caller of
+    ///   `__size_of_alloc` wants back. With redzones off, as this profile has them,
+    ///   [`crate::runs::Lengths`] is the erased form whose `get` returns its capacity argument
+    ///   (`fib_runs.hpp:108-112`, the `Enabled = false` primary template), so both arms evaluate to
+    ///   `r.capacity as usize` today. The branch is kept anyway, for two reasons: it mirrors upstream
+    ///   line for line, and if redzones are ever enabled `__fib_lengths<true>::get` (`:124-128`) reads the
+    ///   per-slot table instead, which changes the classed arm only - a whole-grant run has one slot whose
+    ///   length is the whole extent.
+    ///
+    /// # Deviations
+    ///
+    /// 1. **`static_cast` becomes [`window_of`] / [`direct_of`].** Upstream narrows the region pointer with a
+    ///    cast that is only correct because the base subobject sits at offset 0; this port composes the region
+    ///    into the object at a compiler-chosen offset, so the narrowing has to be container-of. That is the U8
+    ///    work this unit is the first real consumer of.
+    /// 2. **The window arm goes through [`Self::run_at_shared`], not a mutable `run_at`.** Upstream's `run_at`
+    ///    returns a writable pointer and `extent` only reads through it. Reproducing that with the port's
+    ///    `&mut Window` version would mean creating a mutable reference to a window the caller may not
+    ///    exclusively own, which is UB the moment another thread is in the arena, and `__size_of_alloc` runs
+    ///    without the gate.
+    /// 3. **`has(slot)` is not reached with a negative index.** Upstream relies on C++'s `live[negative]`
+    ///    never being evaluated because of the `&&`, and the port's `has` takes a `usize`, so the `i32` is
+    ///    bound-checked into the type first. Same behaviour, but the rejection is explicit rather than
+    ///    inherited from short-circuit evaluation, and it does not depend on `live` happening to be indexed
+    ///    through a method that clamps.
+    /// 4. **No clamp of the slot against [`crate::config::RUN_SLOTS`].** `index` already returns -1 for
+    ///    `slot >= slots`, and `slots` is capped at `RUN_SLOTS` where it is set, so a slot number reaching
+    ///    `has` is in range for as long as the metadata is sane. If it is not sane, `has` indexes
+    ///    `[AtomicU8; RUN_SLOTS]` and panics, which is the port's standing policy for a violated contract -
+    ///    the same choice `run_at` documents for its own page bound. Clamping instead would turn corrupt
+    ///    bookkeeping into a silent "not ours", which is the one answer `__size_of_alloc` cannot distinguish
+    ///    from a genuine foreign pointer.
+    ///
+    /// # Safety
+    ///
+    /// `region` must be null, or address a `Region` embedded in a live [`Window`] (with `region.direct` clear)
+    /// or [`Direct`] (with it set), and no `&mut` to that object may exist for the duration of the call. That
+    /// is what makes the two `&*` dereferences below sound, and it is the same contract [`window_of`] and
+    /// [`direct_of`] state; it is restated here because satisfying it is the caller's job, not the narrowing
+    /// helpers'. Upstream enforces the equivalent condition with `r->owner == this` at `:1134` - an identity
+    /// test, not an aliasing test - so a caller that skips it inherits upstream's race rather than this port's.
+    #[must_use]
+    pub unsafe fn extent(region: *const Region, p: *const u8) -> usize {
+        if region.is_null() {
+            return 0;
+        }
+        // `:677`. The same tag `lookup` callers branch on; `region` is known live by the contract.
+        if unsafe { &*region }.direct {
+            // Deviation 1. `:678`, container-of instead of `static_cast`.
+            let d = unsafe { &*direct_of(region) };
+            // `:679`. Acquire pairs with `release`'s release-store (`:756`) and `dedicated`'s adoption store
+            // (`:627`); the ordering map lives on the `Direct::live` field docs. The address test comes
+            // first, matching upstream: `p != d.base` is the common case on a foreign pointer and needs no
+            // atomic at all.
+            if d.region.base.cast_const() == p && d.live.load(Ordering::Acquire) {
+                d.capacity
+            } else {
+                0
+            }
+        } else {
+            // Deviation 1 + 2. `:681`, narrowed then read-located.
+            let Some(r) = Self::run_at_shared(unsafe { &*window_of(region) }, p) else {
+                return 0;
+            };
+            // `:683`. `index` already answers -1 for "not a slot start", including for a pointer below the
+            // run's first slot address - see the deviation note on `Run::index` for when that is reachable.
+            let Ok(slot) = usize::try_from(r.index(p)) else {
+                return 0;
+            };
+            // Deviation 3 + 4 + `:684`. `has` is the liveness byte, and the slot is in range because
+            // `index` bounded it by `slots`; `lengths.get` ignores the slot in the erased form, so the
+            // classed and unclassed arms differ only in which capacity they report.
+            if r.has(slot) {
+                if r.cls != 0 {
+                    r.lengths.get(slot, r.capacity as usize)
+                } else {
+                    r.capacity as usize
+                }
+            } else {
+                0
+            }
+        }
+    }
+
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
     ///
     /// Upstream's guard is `if ( spare.base )` (`:100`) - a raw-pointer null test, not a length test - and the
