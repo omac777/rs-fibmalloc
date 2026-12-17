@@ -134,3 +134,21 @@ reproduced verbatim; the Rust code is a reimplementation from the analysis in
 `docs-sam/`. The upstream copyright is retained in `LICENSE.md` because the
 design, the derived topology tables, and the published struct offsets are based
 on it.
+
+## Where the gating tools live
+
+The Phase 4 *Rust* gates are not in this repository. The five `*_gate_sam` test targets, the engines behind them
+(`citation.rs`, `bare.rs`, `mutate.rs`, `disasm.rs`, `topology.rs`, `repo.rs`), and the `fib-citation-sam`
+binary all live in `fibmalloc-sam-tools` in
+[rs-fibmalloc-wrkspc](https://github.com/omac777/rs-fibmalloc-wrkspc), which holds this repository as a
+submodule.
+
+That is a dependency decision, not tidiness. Those tools need `regex`, `nom`, and `walkdir`, and the allocator
+must ship with `libc` and nothing else, so the two cannot be the same crate. `scripts/run-gates-sam.sh` here
+still runs the library's own stages: test, clippy, the cold clippy pass, `cargo doc`, the rustfmt drift check,
+the rlib footprint proof, the linker evidence and banner checks, the feature-profile builds, and the
+quote-screen stages driven by the shell checkers that stayed (`check-citations-sam.sh`,
+`check-bare-citations-sam.sh`).
+
+How the split was done, and the two defects it surfaced, are recorded in
+`docs-sam/fibmalloc-tools-workspace-sam.md`.

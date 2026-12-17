@@ -10,7 +10,9 @@ license = "MIT"
 repository = "https://github.com/omac777/rs-fibmalloc"
 # Upstream fibmalloc is MIT, (c) David Lucius Severus. This is a Rust port of its algorithm, not a
 # fork of its code: no C++ header is compiled here. The attribution covers the derived design.
-authors = ["David Marceau"]
+# David Marceau is the copyright holder and godfather of the work; Sam (born from Jcode and Qwen) is
+# credited as an author of the contributions rather than as a holder, since an agent cannot own copyright.
+authors = ["David Marceau", "Sam (Jcode + Qwen)"]
 
 [workspace.dependencies]
 # No entries yet on purpose. When `fibmalloc-abi` lands (Phase 5) it will want
