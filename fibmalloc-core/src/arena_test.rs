@@ -6839,6 +6839,25 @@ fn run_at_address_below_base_is_a_contract_violation() {
     let _ = ArenaState::run_at(&mut bw.w, below);
 }
 
+/// The exact page-count boundary, distinct from the below-base case. `p = base + FIB_UNITS * FIB_UNIT` is
+/// the first address *past* the window, giving `page == FIB_UNITS`. The bound is `page < FIB_UNITS`, so this
+/// must be rejected; an off-by-one to `<=` would let it through and then read `start[FIB_UNITS]`, which is
+/// one past the array. The two failures are told apart by message: correct code panics in the debug assert
+/// ("not inside the window"), the `<=` mutant reaches the array first and panics "index out of bounds". The
+/// below-base test cannot catch that mutant because there the offset wraps to a page far larger than
+/// FIB_UNITS, so both `<` and `<=` reject it. This is the one input that separates them.
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "not inside the window"))]
+#[cfg_attr(not(debug_assertions), should_panic(expected = "index out of bounds"))]
+fn run_at_exactly_one_page_past_the_window_is_rejected() {
+    let mut bw = BackedWindow::new();
+    // Mark every real page so that if the bound wrongly admitted page FIB_UNITS, the read of a
+    // one-past-the-array marker would be the only thing standing between it and returning a bogus run.
+    bw.mark(0, FIB_UNITS);
+    let past = unsafe { bw.base.add(FIB_UNITS * FIB_UNIT) } as *const u8;
+    let _ = ArenaState::run_at(&mut bw.w, past);
+}
+
 /// End to end against the real publisher. Everything above writes markers the test invented, so this is the
 /// one case showing `run_at`'s acquire side matches what `publish_run` actually releases for a granted run.
 #[test]
