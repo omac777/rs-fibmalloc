@@ -7512,3 +7512,233 @@ fn extent_matches_a_published_small_grant() {
         drain_windows(&mut st);
     }
 }
+
+// ========================================================================= U3/U4 pull-forward: purge
+//
+// `purge` (`:1325`-`:1332`) belongs to U11, which U12's remote free path depends on, and none of its six callsites
+// has landed yet - `whole` is not one of them, because it allocates and never frees. It is ported here anyway because
+// it is the head of the blocked chain, and because `drain_windows` already relies on its shape (`evict` then
+// `discard_window`).
+//
+// The tests below drive real grants rather than hand-built windows. `release_setup` cannot be used: it constructs a
+// `Window` with `Box::new` and never links it into `st.windows`, and `discard_window` debug-asserts list membership
+// (`arena.rs:1693`) because it unlinks and unmaps. So every purge test goes through `whole`, which calls
+// `reserve_run`, which calls `prepare_window`, and lands on a genuinely linked window.
+//
+// Measured facts these tests rely on, from `whole` on a fresh arena (not assumed, probed):
+//   - `whole(0, 8)` and `whole(1, 8)` both land in the *first* window, at pages 14 and 11, both `tier` 0, charging
+//     `tier_bytes[0]` = 4096 + 8192 = 12288.
+//   - `whole(6, 700_000)` needs a *second* window and lands at page 34 with `tier` 3, charging 86016.
+//   - for every one of those grants `node.rank == run.rank`, which is exactly why the debit-source test has to break
+//     the equality by hand rather than trust the grant.
+
+/// Every live run of `w`, as (page, node).
+unsafe fn live_runs(w: *mut Window) -> Vec<(usize, u16)> {
+    let mut out = Vec::new();
+    // SAFETY: the caller passes a live window object.
+    let win = unsafe { &*w };
+    for (i, r) in win.runs.iter().enumerate() {
+        if r.node != 0 {
+            out.push((i, r.node));
+        }
+    }
+    out
+}
+
+#[test]
+fn purge_forgets_refs_debits_tier_bytes_and_discards_the_window() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        // Two grants in one window. `whole` leaves the second run hot, so this also gives the test a reference that
+        // only `evict` can clear - which is the proof that purge runs evict before discarding.
+        let c0 = st.whole(0, 8);
+        let c1 = st.whole(1, 8);
+        assert!(!c0.ptr.is_null() && !c1.ptr.is_null(), "both grants must succeed");
+        let w = st.windows.expect("the grants must have provisioned a window").as_ptr();
+        assert_eq!(live_runs(w).len(), 2, "both runs land in this one window");
+        assert_eq!(
+            st.tier_bytes[0].load(Ordering::Relaxed),
+            (1 + 2) * FIB_UNIT,
+            "the two grants charge sizes[0]+sizes[1] units, and nothing else charges tier 0"
+        );
+        assert!(st.hot.run.is_some(), "a whole grant leaves its run hot");
+        let free_before = st.free_pages.load(Ordering::Relaxed);
+        let mapped_before = st.mapped_bytes.load(Ordering::Relaxed);
+        let count_before = st.window_count;
+        // Read the window's own shape *before* purging it. `discard_window` unbacks the region and `untrack_window`
+        // resets the tree, so both numbers below are dead after the call - reading them afterwards would lean on
+        // memory upstream declares unsafe to touch past `:379`.
+        let region_bytes = (*w).region.bytes;
+        let held_pages = usize::from((*w).pages_in_use);
+
+        // SAFETY: `w` is the live head of `st.windows` on the owner thread, which is purge's stated precondition.
+        st.purge(&mut *w, false);
+
+        // `:1330` debited both runs, so tier 0 is back to empty rather than merely smaller.
+        assert_eq!(st.tier_bytes[0].load(Ordering::Relaxed), 0, "both tier-0 charges are gone");
+        // `:1327` ran ahead of the discard, so the arena no longer names a run inside it.
+        assert!(st.hot.run.is_none(), "evict must run before the discard, or `hot` dangles");
+        // `:1331` forwarded: the window left `windows` and landed on `idle_window`.
+        assert_eq!(st.window_count, count_before - 1, "`:392` ran");
+        assert_eq!(
+            st.mapped_bytes.load(Ordering::Relaxed),
+            mapped_before - region_bytes,
+            "`:395` debited exactly the window's own bytes"
+        );
+        assert!(st.idle_window.is_some(), "the object went to the idle list, not straight to unmap");
+        // `free_pages` goes *down*, which is the opposite of what "we just gave the window back" suggests.
+        // `prepare_window` credited the whole span at `:199`, and `untrack_window` takes back only the part the
+        // runs did not hold (`:373`, `w.bytes / __fib_unit - w.pages_in_use`); `purge` never calls `release_run`,
+        // so the runs' own pages are never credited. The net is therefore a debit, and it has to be exact - a
+        // purge that also released each run would double-count and come out ahead.
+        assert_eq!(
+            st.free_pages.load(Ordering::Relaxed),
+            free_before - (region_bytes / FIB_UNIT - held_pages),
+            "only `:373`'s unused-span debit moves this counter"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn purge_sizes_the_debit_from_the_topology_node_and_not_from_the_run() {
+    let _s = serialise();
+    // Same trap `release_run` had (`arena_test.rs:2196`): `Run` carries a `rank` that `reserve_run` fills in, so
+    // `sizes[run.rank]` looks right and agrees with `sizes[nodes[run.node].rank]` for every real grant. `:1330`
+    // reads the node. A test that leaves the two equal cannot tell the two expressions apart, so break it here.
+    // `account` saturates, so a debit that overshoots is indistinguishable from an exact one if the assertion is
+    // simply "the counter reached zero". Parking an unrelated charge of the same size as the run's own means the
+    // correct debit lands on a nonzero residual, while both an under-debit and a debit taken from a wider rank
+    // miss it: `sizes[8]` is 55 units, so `run.rank` overshoots by two orders of magnitude and clamps to zero.
+    const OTHER_TIER0_BYTES: usize = FIB_UNIT;
+    let mut st = ArenaState::new();
+    unsafe {
+        let c1 = st.whole(1, 8);
+        assert!(!c1.ptr.is_null(), "the rank-1 grant must succeed");
+        let w = st.windows.expect("the grant must have provisioned a window").as_ptr();
+        let runs = live_runs(w);
+        assert_eq!(runs.len(), 1, "one grant, one run");
+        let (page, node) = runs[0];
+        let node_rank = usize::from(crate::topology::TOPOLOGY.nodes[usize::from(node)].rank);
+        let owed = usize::from(crate::topology::TOPOLOGY.sizes[node_rank]) * FIB_UNIT;
+        assert_eq!(owed, 2 * FIB_UNIT, "sizes[1] is 2 units");
+        // Lie about the cached rank, and by an amount no clamping can hide: sizes[8] is 55 units, so a debit taken
+        // from `run.rank` misses by two orders of magnitude instead of by a page.
+        // SAFETY: `page` names a live run of this window; `rank` is not read by `evict`.
+        (*w).runs[page].rank = 8;
+        ArenaState::account(&st.tier_bytes[0], owed + OTHER_TIER0_BYTES);
+        assert_eq!(
+            st.tier_bytes[0].load(Ordering::Relaxed),
+            owed + OTHER_TIER0_BYTES,
+            "the charge is the node's span, plus a byte block that is not this window's"
+        );
+
+        // SAFETY: live window at the head of `st.windows`.
+        st.purge(&mut *w, false);
+
+        assert_eq!(
+            st.tier_bytes[0].load(Ordering::Relaxed),
+            OTHER_TIER0_BYTES,
+            "the debit equals the charge exactly: no more (which would come from `run.rank`) and no less \
+             (which would come from no debit at all), and the unrelated charge survives untouched"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn purge_debits_only_runs_that_still_have_a_node() {
+    let _s = serialise();
+    // `if ( run.node )` (`:1329`) is what stops the loop charging back bytes a `release_run` already returned
+    // (`:428`, which zeroes `node` at `:429` for exactly this reason). With `account` saturating, a stray extra
+    // debit into an empty counter is invisible, so the test parks a charge of its own in tier 0 that belongs to no
+    // run of this window: the correct result is that amount untouched, and *any* extra debit shows up as a shortfall.
+    const OTHER_WINDOWS: usize = 20_000;
+    let mut st = ArenaState::new();
+    unsafe {
+        let c0 = st.whole(0, 8);
+        let c1 = st.whole(1, 8);
+        assert!(!c0.ptr.is_null() && !c1.ptr.is_null(), "both grants must succeed");
+        let w = st.windows.expect("grants provisioned a window").as_ptr();
+        let runs = live_runs(w);
+        assert_eq!(runs.len(), 2);
+
+        // Release the *bigger* run first: `:428` debits 8192, leaving 4096 for the run purge must still debit.
+        let released = runs
+            .iter()
+            .find(|(_, n)| usize::from(crate::topology::TOPOLOGY.nodes[usize::from(*n)].rank) == 1)
+            .expect("the rank-1 run is one of the two")
+            .0;
+        // SAFETY: live window, page names a live run of it.
+        st.release_run(&mut *w, released, false);
+        assert_eq!(
+            st.tier_bytes[0].load(Ordering::Relaxed),
+            FIB_UNIT,
+            "release_run took back the 2-unit charge and left the 1-unit one"
+        );
+        let free_after_release = st.free_pages.load(Ordering::Relaxed);
+        // Captured before the discard for the reason given on the first purge test.
+        let region_bytes = (*w).region.bytes;
+        let held_pages = usize::from((*w).pages_in_use);
+        // Stand in for a run this window does not own.
+        let charged = st.tier_bytes[0].load(Ordering::Relaxed);
+        ArenaState::account(&st.tier_bytes[0], charged + OTHER_WINDOWS);
+
+        // SAFETY: live window at the head of `st.windows`.
+        st.purge(&mut *w, false);
+
+        assert_eq!(
+            st.tier_bytes[0].load(Ordering::Relaxed),
+            OTHER_WINDOWS,
+            "purge debited the surviving run and skipped the released one"
+        );
+        // The skipped run's pages must not move this counter a second time either; that credit belongs to
+        // `release_run` (`:423`), which already ran, and purge itself only ever debits `free_pages` once, inside
+        // `untrack_window` (`:373`).
+        assert_eq!(
+            st.free_pages.load(Ordering::Relaxed),
+            free_after_release - (region_bytes / FIB_UNIT - held_pages),
+            "only the window's own unused span comes off, not the released run's span again"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn purge_forwards_recycle_to_the_discard() {
+    let _s = serialise();
+    // `purge(w, recycle)` (`:1325`) is the only way its callers reach `discard_window`'s spare arm (`:388`), and two
+    // of the six callsites pass `false` (`:921`, `:1321`). A purge that hardcoded either default would be
+    // indistinguishable from correct without this. `trim` is set by hand because the *rule* that sets it is already
+    // pinned by `prepare_window_sets_trim_only_after_eight_windows_over_the_initial_count`; re-driving nine windows
+    // here would test that rule again rather than the forwarding.
+    let mut st = ArenaState::new();
+    unsafe {
+        // A full window, because `:390` demands `bytes == __fib_units * __fib_unit`. A grant cannot produce one:
+        // `whole(0, 8)` goes through `reserve_run`, which picks layout 0 and provisions a 61440-byte window
+        // (measured), so the arm would be unreachable for reasons unrelated to `recycle`.
+        assert!(st.prepare_window(FIB_UNITS, MAX_RANK), "a full window must provision");
+        let mut w = st.windows.expect("the window must be linked");
+        // SAFETY: the head window, live, owner thread.
+        let win = w.as_mut();
+        assert_eq!(win.region.bytes, FIB_UNITS * FIB_UNIT, "the shape `:390` tests for");
+        assert!(!win.trim, "`:149` must not have trimmed this one, so the write below is the only cause");
+        assert!(st.spare.base.is_null(), "the spare must start empty for the arm to be reachable");
+        win.trim = true;
+
+        // SAFETY: live window in `st.windows`.
+        st.purge(win, true);
+
+        // `:388`-`:391`: the backing moved to `spare` instead of being unbacked, so the region is still mapped.
+        assert!(
+            !st.spare.base.is_null() && st.spare.base == (*w.as_ptr()).region.base,
+            "recycle: true must hand the region to the spare"
+        );
+        assert!(st.idle_window.is_some(), "and the object still went to the idle list");
+        // `drop_spare` unbacks the aliased region and resets the field, so the spare mapping does not outlive
+        // this test and bias a later `mapped_bytes` baseline.
+        st.drop_spare();
+        drain_windows(&mut st);
+    }
+}
