@@ -176,7 +176,7 @@ upstream rather than against the assertion: `discard_window` is *not* supposed t
 - Every production teardown evicts first, because the cached references (`hot`, `recent`, the class lists, the
   hint table) live on the arena, not on the window. Upstream `purge` is literally `evict(w)` then
   `discard_window(w)` (`arena.hpp:1325`-`:1332`); our `reclaim_for` evicts whole before releasing runs
-  (`arena.rs:2730`), and `release_run` clears `hot` on the identity test (`arena.rs:2194`) before its discard arm.
+  (`arena.rs:2832`), and `release_run` clears `hot` on the identity test (`arena.rs:2194`) before its discard arm.
 - The test helper called `discard_window` *without* the evict, which no production path does. So the helper
   diverged from the very teardown it exists to mirror, and left `hot.run` (and the magazines, lists and hints)
   naming pages it had just unmapped.

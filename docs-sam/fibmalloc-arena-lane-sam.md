@@ -532,7 +532,7 @@ overlap and the obligation is real. Left for U3b because `arena.rs` is not the f
 ## 12. U3b landed, and the two claims in section 11 that measurement reversed
 
 U3b is closed by `8ac250f` (`take_parked` with its chain), tested by `b44fc31` and `8d9fe68`, and
-documented by `249d239`. Five functions now sit at `arena.rs:3061`-`:3315`: `release_run_for`,
+documented by `249d239`. Five functions now sit at `arena.rs:3163`-`:3417`: `release_run_for`,
 `store_slot`, `vacate_slot`, `spill_hot`, `take_parked`. The battery is 20 tests over four prefixes;
 `cargo test -p fibmalloc-core --lib` reports 227 passed in the default profile and 226 under
 `--all-features`, which is the expected one-test difference from the magazine shape.
@@ -599,12 +599,12 @@ guards in `vacate_slot` and `list_run` are load-bearing together.
 `reclaim_subtree` remains unported, and not as a deferral: `SUBTREE_RECLAIM` is `false` on the shipped
 riscv64 profile (`config.rs:316`, hard-asserted off at `config.rs:448`), so upstream's
 `if constexpr (__fib_subtree_reclaim)` at `:283`-`:284` is a compile-time no-op. It is represented by
-the comment at the `reclaim_for` call site (`arena.rs:2642`) rather than a dead call, so a future flip
+the comment at the `reclaim_for` call site (`arena.rs:2744`) rather than a dead call, so a future flip
 of the constant shows up as a missing symbol. U3b is complete with it absent.
 
 ## 13. U4 opened with the dependency-clean pair, and two claims that needed measuring
 
-`publish_run` and `new_small` land at `arena.rs:3343` and `:3434`, implemented in `1feff79`, pinned by
+`publish_run` and `new_small` land at `arena.rs:3445` and `:3536`, implemented in `1feff79`, pinned by
 27 tests in `ebde679`, and swept by `scripts/mutate-new-small-sam.py` (`14990cc`, final:
 `killed=41 survived=5 invalid=0 restored=yes`). That leaves 254 tests in the default profile, 253 under
 `--all-features`. The rest of U4 is deliberately not here: `cache_slot` calls `purge`, which is planned
@@ -691,7 +691,7 @@ warning under `cargo build`, `cargo build --release`, or clippy on `--lib --all-
 `-D warnings`: the allow suppresses a lint that cannot fire on this function. The reason
 is visibility, and it is exactly why section 10's `advance_window` case went the other way. This crate
 exposes the module (`lib.rs:28` `pub mod arena`) and the type (`arena.rs:704` `pub struct ArenaState`),
-so a `pub fn` on it (`arena.rs:3434`) is externally reachable and therefore never dead. `advance_window`
+so a `pub fn` on it (`arena.rs:3536`) is externally reachable and therefore never dead. `advance_window`
 is a plain private `fn` (`arena.rs:1563`), which is why its allow was load-bearing and had to go
 unconditional once the test target lost interest. `store_slot` (`:3109`), `vacate_slot` (`:3160`) and
 `spill_hot` (`:3216`) are private too, so if any of them ever loses its callers the lint will genuinely
@@ -719,7 +719,7 @@ so `take_slot` and `small` wait behind it. The rest of U4 is therefore blocked, 
 unlike `cache_whole` it never calls `purge`. One correction to the paragraph above, which I wrote before
 measuring: `whole` gives `publish_run` a second non-test caller but cannot clear `new_small`'s allow, and
 not for the reason I first assumed. The allow is inert either way, because `new_small` is `pub` on a
-`pub` type in a `pub` module and so is externally reachable. `publish_run` (`arena.rs:3343`) carries no
+`pub` type in a `pub` module and so is externally reachable. `publish_run` (`arena.rs:3445`) carries no
 attribute at all. Worth deleting `new_small`'s inert `cfg_attr` while `whole` is in the tree anyway, so
 the file does not keep carrying a suppression that no longer suppresses anything. The two other U5
 candidates were recorded here as worse first choices, and both of those sentences were wrong when
@@ -766,15 +766,15 @@ belongs to `cache_whole` (`:565`) and `release` (`:808`) - and `whole` never cal
 entire reason it is unblocked while `cache_whole` is not.
 
 The one borrow question is `r->set(0, true)`. [`crate::runs::Run::set`] takes the window as an argument
-(`runs.rs:415`), and `take_parked` already solved the identical problem at `arena.rs:3282`-`:3292`: read
+(`runs.rs:415`), and `take_parked` already solved the identical problem at `arena.rs:3384`-`:3394`: read
 `r.window` into a local `NonNull` copy, `unsafe { wp.as_ref() }`, call `set`, and skip the call under a
 debug assertion when the field is absent, because only the `live_objects` count is lost, not the liveness
-byte. `reserve_run` sets `r.window` on the grant path (`arena.rs:2997`), so a run `whole` obtained always
+byte. `reserve_run` sets `r.window` on the grant path (`arena.rs:3099`), so a run `whole` obtained always
 has one.
 
 `Chunk::EMPTY` (`arena.rs:433`), `HotSlot`'s four fields (`arena.rs:478`-`:488`), and the nearest style
-models are `take_parked` (`arena.rs:3263`), which carries the same `if HOT_ENABLED` hot block at
-`:3298`-`:3308`, and `spill_hot` (`arena.rs:3216`), which is what that block calls rather than a holder of
+models are `take_parked` (`arena.rs:3365`), which carries the same `if HOT_ENABLED` hot block at
+`:3298`-`:3308`, and `spill_hot` (`arena.rs:3318`), which is what that block calls rather than a holder of
 one itself. `FIB_DIAGNOSTIC` lives in `config.rs:120`; `whole` reached for it as `crate::config::FIB_DIAGNOSTIC`
 rather than adding an import. The follow-up this section anticipated is now done in `d43d7b0`: `whole`
 landed, and it gave `take_parked` its first production caller, so `take_parked`'s and `new_small`'s inert
@@ -805,7 +805,7 @@ against a mutant sweep rather than declaring coverage after the tests go green:
    Passing `0xFF` proves nothing there: it is refused by a guard bounded either way. The argument has to be
    exactly `RANK_COUNT`, because a guard widened by one indexes `parked[13]` and aborts with a different
    message. My first draft of that test said only "refuses a rank past the tables" and passed `0xFF`, which
-   is the version that cannot distinguish the two bounds; `arena.rs:3590`-`:3593` names both arrays in one
+   is the version that cannot distinguish the two bounds; `arena.rs:3692`-`:3695` names both arrays in one
    clause, which is where the habit of treating them as one bound came from.
 3. **A hint *count* is blind to hint *position*.** `whole_arms_hot_with_the_grant_and_one_hint` asserts
    exactly one table slot names the run, which kills "write one hint per page" but not "write the one hint
@@ -858,7 +858,7 @@ section 16. The phase-5 gate sentence above still holds.
 ## 16. U5 `bin` landed, and the MSRV trap that a bare `rustc` probe cannot see
 
 Three commits: `1539b15` (the port), `a21762f` (eleven tests), and `0f166f8` (the harness). `bin` now sits at
-`arena.rs:3786`-`:3792` after the doc corrections in this commit; the first version of this section said
+`arena.rs:3888`-`:3894` after the doc corrections in this commit; the first version of this section said
 `:3779`-`:3787` and was stale before it landed, which is the same self-inflicted drift the citation checkers
 exist to catch. Gates at `0f166f8`: `cargo test -p fibmalloc-core --lib` 279 passed, `--all-features` 278
 (the one-test gap is the pre-existing feature-gated batching test, not this battery), `cargo fmt --check`
@@ -1461,7 +1461,7 @@ two disagree the function names are the claim, not the numbers.
 ### 20.1 What the port wrote, and where it differs
 
 Upstream's `extent` is `arena.hpp:674`-`:685`, one branch on `range->direct` and a three-step fall-through. The
-port (`arena.rs:4024`-`:4064`) keeps that shape and takes four deliberate departures, which its own doc comment
+port (`arena.rs:4126`-`:4166`) keeps that shape and takes four deliberate departures, which its own doc comment
 lists:
 
 1. `static_cast` becomes `window_of` / `direct_of`. This unit is U8's first real consumer; grepping `arena.rs` for
@@ -1488,13 +1488,13 @@ arena.
 
 Section 19 left this open with three options. The port took the first: a second function.
 
-`ArenaState::run_at` (`arena.rs:3894`) takes `&mut Window`, because U7 needed the signature to license handing out
+`ArenaState::run_at` (`arena.rs:3996`) takes `&mut Window`, because U7 needed the signature to license handing out
 a writable run. `extent` cannot use it. `__size_of_alloc` (`arena.hpp:1131`-`:1135`) is `const noexcept` and takes
 no gate, and `malloc.hpp:501` and `doctor.hpp:762` call it on an address the calling thread was never granted
 exclusive access to. Fabricating `&mut Window` there would be a mutable reference to an object another thread may
 be in, which is UB regardless of whether anything writes through it.
 
-So `run_at_shared` (`arena.rs:3935`-`:3948`) is `arena.hpp:665`-`:672` read-only: identical body, `&Window` in,
+So `run_at_shared` (`arena.rs:4037`-`:4050`) is `arena.hpp:665`-`:672` read-only: identical body, `&Window` in,
 `Option<&Run>` out. Upstream can express that with one function because a C++ pointer does not record write
 permission; the port has to say it twice.
 
@@ -1583,7 +1583,7 @@ wrote this arithmetic for.
 ### 20.5 The sweep: 52 entries, 43 killed, 9 labelled, measured again in this session
 
 `scripts/mutate-extent-sam.py` sweeps two spans, found by exact signature text rather than by hardcoded line ranges:
-`extent` at `arena.rs:4024`-`:4064` and `run_at_shared` at `arena.rs:3935`-`:3948`. Parsing the `MUTANTS` list gives
+`extent` at `arena.rs:4126`-`:4166` and `run_at_shared` at `arena.rs:4037`-`:4050`. Parsing the `MUTANTS` list gives
 **52** entries, tagged 41 plain, 9 `[equiv]`, 2 `[compile]`. The harness does not print a total anywhere - its
 summary lines are `killed=/survived=/bad=` and "equivalences asserted" - so the 52 has to be derived from the file.
 
@@ -1600,18 +1600,18 @@ splits. The two compile-kills are the narrowing swap in each arm: `window_of` re
 
 The nine survivors, each labelled `[equiv]` in the harness list, with the line the log reports for the edit:
 
-- `arena.rs:4036`, two - `ex: direct live read relaxed`, `ex: direct live read seqcst`. No single-threaded test can
+- `arena.rs:4138`, two - `ex: direct live read relaxed`, `ex: direct live read seqcst`. No single-threaded test can
   see a memory ordering; the harness docstring says so outright, and names `publish_run`'s release store and
   `release`'s store to `Direct::live` as the counterparts that would need a concurrency harness.
-- `arena.rs:3945`, two - `rs: marker read relaxed` (same reason) and `rs: clamp shadowed by assert`. The second
+- `arena.rs:4047`, two - `rs: marker read relaxed` (same reason) and `rs: clamp shadowed by assert`. The second
   replaces `page` with `page.min(FIB_UNITS - 1)`; it survives because any input that reaches the index has already
   tripped the `debug_assert` above it, and the sweep runs a debug binary. The harness comment calls this "a property
   of the test profile, not of the code".
-- `arena.rs:4055`, three, and `arena.rs:4056`, one - `ex: cls test inverted`, `ex: cls test always true`,
+- `arena.rs:4157`, three, and `arena.rs:4158`, one - `ex: cls test inverted`, `ex: cls test always true`,
   `ex: cls test always false`, `ex: lengths slot wrong`. They survive for one measured reason: `Lengths` is the
   redzones-erased zero-sized form (`runs.rs:217`) whose `get` returns its capacity argument (`runs.rs:221`, upstream
   `fib_runs.hpp:108`-`:112`), so both arms of the length expression evaluate to the same number today.
-- `arena.rs:3947`, one - `rs: zero test as le`, because `first` is a `u16` and `<= 0` is `== 0`.
+- `arena.rs:4049`, one - `rs: zero test as le`, because `first` is a `u16` and `<= 0` is `== 0`.
 
 The survivors are a statement about what a debug-profile single-threaded sweep can see, not about the code being
 untested. The `cls` branch survives on value but its *shape* is pinned by

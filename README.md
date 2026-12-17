@@ -54,7 +54,7 @@ tested, and mutation-swept before the next.
 * `mpsc.rs` (596 lines) - `mpsc_free.hpp` in full: the bounded multi-producer / single-consumer free ring,
   `push`/`pop`/`ready_at`/`maybe_nonempty`/`drain`/`drain_snapshot`. Wired into the arena as
   `ArenaState::inbox` (`arena.rs:916`, a `MpscFreeQueue<64>`, size proven to be 4,224 bytes by an
-  assertion at `arena.rs:4411`).
+  assertion at `arena.rs:4513`).
 * The arena state and its window machinery: `ArenaState` with the full declared field set, `prepare_window`,
   `advance_window`, `sync_ranks`, `untrack_window`, `discard_window`, `evict`.
 * Run list and reclaim machinery: `unlink_run`, `list_run`, `can_reclaim`, `reclaim_for`, `reserve_run`,

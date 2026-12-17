@@ -762,7 +762,7 @@ fn account_stores_the_value_it_is_given() {
 /// `discard_window` is *not* self-sufficient, though, and neither is it supposed to be: upstream's `purge`
 /// (`:1325`-`:1332`) is `evict(w)` followed by `discard_window(w)`, and `discard_window` itself never touches `hot`.
 /// The cached references live on the arena, not the window, so forgetting them is a separate step that every
-/// production path performs: `reclaim_for` evicts whole before releasing runs (`arena.rs:2730`), and `release_run`
+/// production path performs: `reclaim_for` evicts whole before releasing runs (`arena.rs:2832`), and `release_run`
 /// clears `hot` on the identity test (`arena.rs:2194`) before its discard arm. A helper that discarded without
 /// evicting therefore unmapped pages that `hot.run`, the `recent` magazines, the class lists and the hint table
 /// could still name, and the dangling `hot` then escaped into whatever test ran next. That is the whole of the
@@ -772,7 +772,7 @@ fn account_stores_the_value_it_is_given() {
 ///
 /// So each window gets the production `evict(w, true, 0, 0)` first. `whole` is `true` because the window is going
 /// away entirely, which is also what makes the `first`/`end` pair irrelevant (`arena.rs:2390` overrides `end` from
-/// the layout), and it is the same argument `reclaim_for` uses at `arena.rs:2730`. Evicting also clears the hint
+/// the layout), and it is the same argument `reclaim_for` uses at `arena.rs:2832`. Evicting also clears the hint
 /// table, which the helper could not do safely by hand: the table stores a run pointer with nothing naming its
 /// window.
 ///
@@ -4248,7 +4248,7 @@ fn reserve_run_rejects_a_rank_no_window_can_satisfy_in_debug() {
     // both profiles must reject, with different messages, and neither passes vacuously.
     // Without `should_panic` an earlier draft of this test ran the debug assert *and*
     // survived because the caller ignored the panic. Here the panic is the point: it is the
-    // proof that `debug_assert` at arena.rs:2809 actually fires for the grant entry too.
+    // proof that `debug_assert` at arena.rs:2911 actually fires for the grant entry too.
     let _ = st.reserve_run(MAX_RANK + 1);
     // Unreachable in both profiles; the drain keeps a hypothetical non-panicking profile
     // from leaking the mapped window into the next test's `mapped_bytes` baseline.
@@ -5527,7 +5527,7 @@ fn new_small_credits_tier_bytes_by_the_whole_extent() {
         assert_eq!(bytes, 12288, "setup: 3 units");
         assert_eq!(st.tier_bytes[1].load(Ordering::Relaxed), bytes, "charged to the run's tier");
         assert_eq!(st.tier_bytes[0].load(Ordering::Relaxed), 0, "no other tier moved");
-        // `reserve_run` debits `free_pages` by the same extent (`arena.rs:3004`-`:3010`).
+        // `reserve_run` debits `free_pages` by the same extent (`arena.rs:3106`-`:3112`).
         let free = st.free_pages.load(Ordering::Relaxed);
         let win_pages = (*w).region.bytes / FIB_UNIT;
         assert_eq!(free, win_pages - units, "free_pages = window pages minus this grant's units");
@@ -5622,7 +5622,7 @@ fn new_small_records_one_hint_per_page_of_the_grant() {
 #[test]
 fn new_small_leaves_the_run_unmarked_for_any_other_state() {
     // What `new_small` must *not* do. Upstream initialises exactly the twelve fields at `:442`-`:451`
-    // and nothing else; the run arrives from `reserve_run`, which value-initialises it (`arena.rs:2996`).
+    // and nothing else; the run arrives from `reserve_run`, which value-initialises it (`arena.rs:3098`).
     // So `used`, `retired`, `dead`, `live`, `parked`, `trim` and the list back-links other than
     // `list_run`'s own must all still be at their grant-time values. A stray write here would make a
     // fresh run look partly consumed to the reclaim paths.
@@ -6726,7 +6726,7 @@ impl BackedWindow {
     }
 
     /// Write the publish marker for a run starting at page `at` and spanning `units` pages, exactly as
-    /// `publish_run` (`arena.rs:3343`) does: the value `at + 1` across `[at, at + units)`.
+    /// `publish_run` (`arena.rs:3445`) does: the value `at + 1` across `[at, at + units)`.
     fn mark(&mut self, at: usize, units: usize) {
         for slot in &mut self.w.start[at..at + units] {
             slot.store((at + 1) as u16, Ordering::Relaxed);

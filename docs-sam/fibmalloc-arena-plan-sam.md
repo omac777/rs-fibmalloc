@@ -169,7 +169,7 @@ Re-run it rather than trusting this table; the command is in §11.
 | 1170–1176 | `total_usage_of_class<Sz>` | U9 | atomics, §3 |
 | 1179–1182 | `__available_buffer` | U9 | atomics, §3 |
 | 1185–1217 | `resize` | U10 | port; owns a gate for the whole body |
-| 1221–1256 | `evict` | U3 | port (pulled forward; `reclaim_for` calls it at `arena.rs:2732`) |
+| 1221–1256 | `evict` | U3 | port (pulled forward; `reclaim_for` calls it at `arena.rs:2834`) |
 | 1259–1282 | `freeze(byte*)` | U11 | port; takes `Exclusive` |
 | 1285–1288 | `freeze(chunk)` | U11 | port |
 | 1291–1294 | `freeze(byte*, usize)` | U11 | port |
@@ -212,7 +212,7 @@ doctor-only bodies that get skipped. Net port targets: **80**.
 | 37 | `last_temporal[]` | `[chunk; FIB_CLASSES + RANK_COUNT + 1]` | keyed by `temporal_key` (`:688`) |
 | 38 | `window_count`, `free_pages`, `mapped_bytes`, `tier_bytes[5]` | **`AtomicUsize`**, `tier_bytes: [AtomicUsize; 5]` | foreign acquire reads at `:1165`/`:1174`/`:1181`; §3 |
 | 39 | `initial_windows` | `const` computed from `config::BYTES_PER_WORKER` equivalent | needs the config value, §2.3 |
-| 40–41 | `retain_budget`, `retained_bytes` | `usize` | `retained_bytes` is owner-only: sites `:152`, `:198`, `:394` are all under an owner gate. **There is a fourth `retain_budget` read at `:918`** (arena lane, `75c2d02`; verified), inside `__release_worker_cache` (`:913`, which §8 places in U7, not U2): `if constexpr (hot_enabled)` at `:917` nested with `if constexpr (retain_budget)` at `:918`, so the same guard as the other three but spelled as nesting. That block calls `purge` (U10) and re-points `standby`/`idle_window` via `__fib_unback`, so at `RETAIN_BYTES = 0` the whole `:918`–`:929` body compiles out and `__release_worker_cache` reduces to `sync_remote()` + `drop_spare()`. The `retained_bytes` field itself is still only read/written at `:152`/`:198`/`:394`. |
+| 40–41 | `retain_budget`, `retained_bytes` | `usize` | `retained_bytes` is owner-only: sites `:152`, `:198`, `:394` are all under an owner gate. **There is a fourth `retain_budget` read at `:918`** (arena lane, `75c2d02`; verified), inside `__release_worker_cache` (`:913`, which §8 places in U7, not U2): `if constexpr (hot_enabled)` at `:917` nested with `if constexpr (retain_budget)` at `:918`, so the same guard as the other three but spelled as nesting. That block calls `purge` (U11) and re-points `standby`/`idle_window` via `__fib_unback`, so at `RETAIN_BYTES = 0` the whole `:918`–`:929` body compiles out and `__release_worker_cache` reduces to `sync_remote()` + `drop_spare()`. The `retained_bytes` field itself is still only read/written at `:152`/`:198`/`:394`. |
 | 42 | `provisioned`, `populate_write{true}`, `temporal_used` | `bool` | plain: owner-only |
 | 43–44 | `hint_class{1}`, `hint_filled{}` | `u32`/`usize` | boot only (`:942`–`:948`) |
 | 45 | `idle_poll_interval = 8` | `const IDLE_POLL_INTERVAL: usize = 8` | passed to `MpscFreeQueue::ready_at` (`:1470`) |
