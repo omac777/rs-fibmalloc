@@ -413,8 +413,15 @@ below all mutate arena state and none of them acquires `__gate`:
 | 296–339 | `reserve_run` | same chain |
 | 1381–1393 | `consume` | `sync_remote` (`:1427`), `drain_inbox` (`:1465`, `:1474`) |
 | 1448–1478 | `drain_inbox` | `drain_remote` (`:1443`), `__remote_drain` (`:1398`) |
-| 1325–1332 | `purge` | `vacate_slot` (`:487`), `cache_whole` (`:567`), `release` (`:784`), `__hot_pop` (`:1000`), `__release_worker_cache` (`:921`) |
+| 1325–1332 | `purge` | `cache_slot` (`:487`), `cache_whole` (`:567`), `release` (`:784`), `__release_worker_cache` (`:921`), `__hot_pop` (`:1000`), `reset_page` (`:1321`) |
 | 1221–1256 | `evict` | `reclaim_for` (`:287`), `freeze` (`:1272`), `purge` (`:1327`) |
+
+Measured against the source, because this table had two of the six wrong. `vacate_slot` is `469–481` and
+does not call `purge` at all; `:487` falls inside `cache_slot` (`483–491`). `reset_page` (`1298–1322`,
+calling at `:1321`) was missing from this row while §8 and the function table both already put `purge` in
+U11 beside it. The row is also the one place the caller list is written out, and a caller list decides
+whether a pulled-forward unit is load-bearing: five of these six are gated and `__release_worker_cache`
+is not, which is why `purge` itself is a U11 unit rather than something that can be skipped.
 
 `sync_remote` (`:1424`) is also gate-free and is reached from three gated callers: `__release_worker_cache`
 (`:915`→`:916`), `launder` (`:1070`→`:1075`), and `reset_page` (`:1299`→`:1308`). And `__poll_remote`
