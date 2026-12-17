@@ -6591,7 +6591,10 @@ fn temporal_key_class_band_follows_cls_not_a_linear_size() {
 
 /// Every reachable, non-zero request keys inside the array. The band test proves the three bands are
 /// disjoint; this one proves none of them can run past `LAST_TEMPORAL_LEN`, which is the safety property
-/// the disjointness comment at `arena.rs:438` claims. Sweeps unit boundaries and class boundaries.
+/// its doc comment claims (`arena.rs`, the paragraph naming the 143 entries and the reachable ranges).
+/// Refers to that by symbol rather than line number because the paragraph's content is what matters and a
+/// bare coordinate would drift the moment the range citation inside it is corrected. Sweeps unit
+/// boundaries and class boundaries.
 #[test]
 fn temporal_key_every_size_indexes_last_temporal() {
     let st = ArenaState::new();
