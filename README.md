@@ -378,3 +378,101 @@ the library changes a gate's expectation instead of leaving a stale literal behi
 
 How the split was done, and the defects it surfaced, are recorded in
 `docs-sam/fibmalloc-tools-workspace-sam.md`.
+
+## What rewriting the gate scripts in Rust bought
+
+§Harness language states the rule. This section prices it, with the numbers measured on this tree rather than
+remembered from the migration, because "rewrite it in Rust" is the kind of advice that reads as taste until it
+is costed. It also states what did not get better.
+
+* **Wall clock, from changing the shape of the work.** One pass of `check-citations-sam.sh` takes 200.6 / 202.2 /
+  200.9 s (median 200.9, three runs, load settled below 1.5 first, on a board whose governor is not exposed via
+  sysfs). `fib-citation-sam` takes 0.11 s, three runs, no spread, in the same session on the same working tree.
+  The scopes differ and the comparison is stated with that in mind: the shell's default set is 32 citing files
+  (`check-citations-sam.sh:209`, `docs-sam/*.md` plus `fibmalloc-core/src/*.rs`), while the engine audits 66
+  files including `README.md`, the tools crate and the scripts, and it still finishes roughly three orders of
+  magnitude faster. The cause is structural, not a language effect. The
+  shell's unit of comparison is a subprocess: `wc -l` at `:290` sits inside a candidate loop at `:288` inside a
+  citation loop at `:255`, and while that script does memoise candidate paths (`RESOLVE_CACHE` at `:182`) it
+  never memoises line lengths, so thousands of citations become thousands of forks over an unchanged tree. The
+  engine walks the tree twice and indexes line counts in memory. Its own header
+  records how easily the shell version lost that fight: `:267-268` notes the candidate resolver must not be a
+  pipeline, because a pipeline runs it in a subshell and its cache writes vanish when the subshell exits, which
+  would silently re-walk the tree on every line. That is a correct and fragile property; in Rust it is not
+  expressible wrongly enough to matter.
+* **Qualified paths resolve, so a valid citation cannot be failed by a name collision.** The bare checker exits
+  1 on the committed tree over `docs-sam/fibmalloc-arena-plan-sam.md:713`, which cites
+  `fibmalloc-core/Cargo.toml:27-28`. That citation is true: the file has 37 lines and line 27 says the thing the
+  prose claims. The token pattern at `check-bare-citations-sam.sh:160` has no `/` in it, so it extracts
+  `Cargo.toml` from `fibmalloc-core/Cargo.toml` and the qualified name is destroyed before resolution.
+  `resolve_name` does have a branch for it (`:127-131`, which tries `$root/$rel` and would find the 37-line
+  file), but its only caller is `:172`, which feeds it the names pass 1 just collapsed, so that branch is
+  unreachable and the basename list at
+  `:134-135` decides the verdict. It contains `$root/fibmalloc-core/src` but never `$root/fibmalloc-core`, so the
+  only manifest reachable is the 24-line workspace one, giving `RANGE_FAIL ... (max candidate length 24)`: a
+  violation measured against a file the citation never named. The engine resolves the path as written and reports
+  nothing at that coordinate. This is what the duplication in §Harness language costs in practice: two resolvers,
+  one of which turns a true citation into a red build, and the correct logic already written inside it.
+* **One repository resolver instead of four.** `repo.rs` is 125 lines, and five modules share it (`bare.rs`,
+  `citation.rs`, `disasm.rs`, `mutate.rs`, `topology.rs`). Before it, each script derived its own root:
+  `check-citations-sam.sh:78` binds `root` by `cd`-ing from `$0`.
+  `check-bare-citations-sam.sh:47` repeats that line verbatim.
+  `check-topology-footprint-sam.sh:21` switches to `REPO` and `${BASH_SOURCE[0]}`.
+  `run-gates-sam.sh:27` binds `PROJECT_DIR` and honours `FIB_ROOT` first.
+  `find_upstream` is written out twice as well, at `check-citations-sam.sh:85` and `check-bare-citations-sam.sh:50`.
+  Four spellings of the same three lines, and duplicated path logic fails by disagreeing, which these had begun to.
+* **Exit status as a type, not a string to interpret.** `fib-citation-sam.rs:16-21` documents `0` clean, `1`
+  hard findings, `2` the audit did not run, and keeps the third case separate because "checked and clean" and
+  "did not check" read identically at a terminal. A shell stage can only hand back an integer, so the runner
+  re-derives the rest from log text: `CITE_CHECKED` at `run-gates-sam.sh:291` is one of nine such scraping
+  passes. One inference was wrong, and the comment that fixes it says so: `run-gates-sam.sh:307-312` records that
+  a stage killed by a signal is not a stage that found violations, because the old `else` arm mapped every
+  nonzero rc except 2 onto `OUT_OF_RANGE`, so a 137 from `SIGKILL` read as a citation failure and sent a lane
+  hunting for violations the log did not contain. A signal death and a violation are different variants here, so
+  a fallthrough cannot confuse them.
+* **The checker's own logic is testable, and is.** 167 tests pass across the five gate suites (27 citation, 33
+  bare, 13 disasm, 12 topology, 82 mutate). Thirteen of them are controls on the gate rather than assertions
+  about the allocator, each proving a vacuous run is reported as invalid instead of as a pass:
+  `bare_gate_fails_loudly_when_it_scans_nothing_sam`, `bare_gate_unresolved_name_is_not_a_pass_sam`,
+  `rejects_vacuous_run_sam`, `gate_drift_empty_comparison_is_vacuous_sam`,
+  `disasm_fails_loudly_on_unusable_input_sam`, `classifies_vacuous_run_as_invalid_sam`,
+  `sweep_of_a_vacuous_run_is_invalid_not_survived_sam`, `classifies_unparseable_output_as_invalid_sam`,
+  `dry_run_reports_a_stale_or_noop_mutant_as_invalid_sam`, `unlabelled_compile_failure_is_invalid_not_a_kill_sam`,
+  `topology_rejects_non_archive_instead_of_reading_it_as_empty_sam`,
+  `topology_rejects_non_elf64_object_sam`, `topology_gate_fails_loudly_when_the_artefact_is_absent_sam`. Three
+  suites also build a synthetic repository, so an engine's failure modes can be exercised without editing the
+  library to provoke them. The shell equivalent is one fixture asserting `quote_spans=6 quote_mismatch=3`
+  (`check-citations-sam.sh:125`): it checks the screen, not the engine's judgement.
+* **A stale citation became an operation instead of a chore.** `--shift PATH` renumbers the coordinates that
+  cite a file which grew, `--apply` writes the repair, and `FIBMALLOC_SHIFT_VERBOSE` explains each move. It
+  rewrites exact byte spans rather than line offsets (`citation.rs:2412`), derives the cut from the target's own
+  two contents, and refuses the job when the change is not a pure insertion (`:2404-2407`) instead of
+  approximating, because wrong numbers would move every coordinate in the corpus and still look like a
+  successful repair. Before it, the honest workflow after inserting prose was to re-derive each coordinate by
+  hand, which is why cited files were effectively frozen: a real constraint on how much code a document can
+  carry, lifted by a flag.
+* **Ambiguity is tracked rather than resolved by search order.** `README.md` and `Cargo.toml` exist in both
+  corpora, so a bare name can mean either. The engine counts the cases it declines to compare, and honours
+  `(upstream)` and `(local)` provenance markers written beside a cluster, so the author states which file was
+  meant instead of the script guessing from a list order that had already produced false violations.
+* **The library paid nothing for it.** `regex`, `nom` and `walkdir` are dependencies of `fibmalloc-sam-tools`;
+  `fibmalloc-core` still depends on `libc` alone. The tools crate exists so an allocator never has to carry a
+  directory walk to audit itself.
+
+What did not get better, stated because the list would be marketing without it.
+
+* The failure mode that made these gates hard to trust was epistemic, not linguistic, and it recurred after the
+  rewrite. `docs-sam/fibmalloc-tools-workspace-sam.md` §11 records a clippy run that reported zero warnings
+  having linted nothing, because unchanged units are cached; §13 records artefact gates reporting "build one
+  first" against a tree that was already built. Both are the same green-that-examined-nothing the shell gates
+  produced. What changed is that it is now *testable*, which is what the thirteen controls above are for, and
+  testable is not the same as absent.
+* The migration is unfinished, and a half-migrated harness has a cost of its own. Three superseded shell
+  checkers are still invoked by `run-gates-sam.sh` (`:223`, `:289`, `:334`), so this tree audits its citations
+  twice and either implementation can turn a green build red: right now the shell bare gate exits 1 on the
+  committed tree for the reason above, while the engine calls the same tree clean. Fixing or removing those
+  three calls is the part of §Harness language that is still open.
+* Nothing about the rewrite makes the underlying claim stronger. A citation is a statement that prose and code
+  agree; an engine can only check that the line exists and that its text contains the identifiers the prose
+  anchored on. Whether the line still supports the claim stays a reading task, which is why `--show` prints
+  citing text beside target text instead of scoring it.
