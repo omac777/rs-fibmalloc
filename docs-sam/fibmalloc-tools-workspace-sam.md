@@ -311,3 +311,132 @@ That bypasses the shared action cache rather than the incremental one, so all 19
 `clippy-driver`. Touching the sources does not achieve this: cache keys are content hashes, so a `touch` that
 leaves bytes unchanged is a 100 percent cache hit and lints nothing. The tools crate is clean under the uncached
 run as of the commit this section was written in.
+
+## 12. Repairing citations after an insertion, instead of dodging one
+
+Section 17 of the lane doc records a workaround this crate should never have needed: an `arena.rs` comment edit
+was deliberately kept a 2-for-2 line swap so that `drifted=0` could survive, and the file was described as cited
+"as far down as `arena.rs:3786`". That constraint is a symptom, not a property of the code. Any net insertion
+into a cited file invalidates every later coordinate in the corpus, and the corpus cites `arena.rs` well past
+3786 today, so the real options were either to keep making edits line-neutral forever or to give the tool a way
+to renumber itself. It has the second one now.
+
+`fib-citation-sam --shift PATH` plans the repair and `--apply` writes it. The design constraint is that the tool
+must not need to know anything the parser does not already know:
+
+- The cut point and delta come from the target file's own diff, by longest common prefix and longest common
+  suffix against the baseline revision. `--shift` therefore refuses a target that was not purely inserted into,
+  because no uniform shift exists for a file that also had lines rewritten. `purge` produced cut-after-2637 and
+  delta +102 from that measurement alone.
+- Only coordinates at or above `cut + 1` are candidates, and only those whose **citing line is unchanged**
+  relative to the baseline get moved. A citation written after the insertion was authored against the new
+  numbering, and shifting it would introduce the error the repair exists to remove.
+- Rewrites use the byte span the parser recorded for the digits, so a number is replaced in place. Searching the
+  line for the number instead is unsound: a cluster naming two coordinates in one run (an en-dash range onto
+  `:929`, say) contains both, a commit hash can share digits with either, and an edit applied to the wrong
+  occurrence is a half-applied repair. A coordinate with no span was constructed rather than parsed (a `--show`
+  probe, a synthetic test fixture) and is skipped.
+- Coordinates past the baseline file's length are skipped, and a citing file that does not exist at the baseline
+  is refused outright rather than treated as unchanged.
+
+Three bugs surfaced while building it, and all three were making the *existing* drift gate lie in ways that
+looked like correct behaviour:
+
+- Hunk headers were skipped with `strip_prefix("@@ ")` applied inside the loop, so a later `diff --git` line
+  aborted the scan. A modified file then reported "no baseline info" and drift had nothing to compare, which
+  reads as a clean tree rather than as a parser that stopped early.
+- An untracked citing file yields an empty `git diff`, which looks like "nothing changed". An absent baseline is
+  not an unmodified baseline, and telling them apart needs `git cat-file -e HEAD:<path>`; a citing file that
+  does not exist at the baseline is refused rather than assumed stable.
+- Citing files spread over two repositories. Library sources resolved against the workspace repo, so the
+  changed-line rule silently never fired for `arena.rs`, the file being inserted into.
+
+Unicode dashes matter independently of all of this. `arena.rs:918–:929` with an en dash was previously truncated
+at the first number, so the second coordinate in that range was invisible to the audit: it could not be reported
+drifted, and it could not be repaired. The Linux corpus this tool reads is UTF-8 throughout, so recognising `–`
+and `—` is parsing the input, not tolerating a stylistic preference.
+
+Run it from inside the library repository, so the corpus walk and the target path agree:
+
+```sh
+cd rs-fibmalloc
+fib-citation-sam --shift fibmalloc-core/src/arena.rs            # plan; exits non-zero if nothing to do
+fib-citation-sam --shift fibmalloc-core/src/arena.rs --apply    # write
+FIBMALLOC_SHIFT_VERBOSE=1 fib-citation-sam --shift fibmalloc-core/src/arena.rs   # list skips, with reasons
+```
+
+Two ordering facts are worth knowing before trusting the output:
+
+- Commit the target before reading the drift report. `--drift HEAD` compares working-tree lines against baseline
+  lines at the *same* number, so an uncommitted insertion makes every repaired coordinate report a delta while
+  the citations are in fact correct. The measured sequence is 62 drift findings before the repair, 66 immediately
+  after applying it with `arena.rs` still uncommitted, and 0 once the insertion was committed. The middle number is
+  the one to understand: repairing a citation to its new line is what *makes* it disagree with a HEAD that does not
+  have the insertion yet, so a shift that appears to increase drift has not failed.
+- `--shift` and `--drift` are separate flags now. A drift report emitted in the same invocation that then rewrites
+  the files describes the state the rewrite destroyed, which is how a gate ends up arguing with itself.
+
+A shift is arithmetic and cannot see whether a citation still means what the prose claims. The note on
+`parse_fn_sig` said the range 3846-3852 of `arena.rs` contains the doc comment quoting `temporal_key`'s
+signature; the repair dutifully produced 3948-3954, which is equally wrong, because the range was executable code
+at every baseline this file has had. The anchor check had been reporting that as an `AnchorMiss` all along and the
+number was never the problem: the sentence needed the fence at `arena.rs:3898-3907`, which is the only place
+`arena.rs` quotes the signature. Repoint such a citation by reading the prose against the target; the numeric
+repair is the easy half and it is not evidence that the claim is true.
+
+The audit figures are stated at the end of this section, from the committed tree. Before the repair the corpus was
+66 files, 1815 clusters, 2556 coordinates, 455 anchor misses, 62 drift findings, 611 findings; section 11 recorded
+1795 clusters, 2533 coordinates and 630 findings. Clusters and coordinates rose because `purge` and its tests added
+commented code that cites upstream, and because these two sections name coordinates while explaining the repair.
+Findings fell by 82, which decomposes exactly as the 62 drift findings going to zero plus 20 anchor misses resolved
+by coordinates that moved onto lines actually holding their anchors or were repointed by hand. Every one of the 62
+drift findings is this insertion: they cover 41 unique coordinates, and for each of them the line at HEAD and the
+line 102 further down now are byte-identical. The 66 drift findings left immediately after the repair were not a
+second class of error. Drift compares the worktree against a revision, so until the `arena.rs` insertion is itself
+committed every repaired citation points at a line whose HEAD neighbour is still the pre-shift content; committing
+the target dropped them to zero. The final figures, from the tree this commit leaves: 66 files, 1821 clusters, 2568
+coordinates, 435 anchor misses, drift 0, findings 529. This document cites no coordinate the gate objects to now.
+It cited three findings before the repair: one `arena.hpp` range whose quoted call was abbreviated, not wrong, and
+one `arena.rs` coordinate that counted twice, an anchor miss for landing on the comment introducing the evict and a
+drift for the line it had moved off, which the hand pass then widened to the statement.
+
+The gate table in section 11 is the state before this work: the citation gate now reports 27 passed, 0 failed, 1
+ignored. Eight tests were added between the table and here, three in this change: the two shift-repair tests
+on a synthetic repository and the resolver test in section 13. The other five came from the drift and provenance
+gates in commits before it.
+
+## 13. Defect (fixed): the artefact gates reported "build one first" against a built tree
+
+`repo::target_dir` located the build output by climbing a fixed three parents from `current_exe`, on the
+assumption a test harness always sits at `<target>/<profile>/deps/<name>-<hash>`. That is true under `mitts`, which
+exports `CARGO_TARGET_DIR` and so takes the earlier branch and never runs the walk. It is not true under plain
+`cargo test`, where the harness lands one level deeper, under `<target>/<profile>/build/<pkg>/<hash>/out/`. The
+climb then stops inside the `build` tree, and the two artefact gates report:
+
+```text
+topology footprint gate: could not scan the rlib: no rlib found. Build one first, e.g. `mitts build -v --release`.
+Looked in: .../target/release/build/release/libfibmalloc_core.rlib,
+.../target/release/build/debug/libfibmalloc_core.rlib
+```
+
+against a tree that had just been built. The message is the problem more than the failure is: it is accurate about
+its own search and wrong about the premise, and the first thing it tells a reader to do is something they already
+did. Plain `cargo test` failed 7 of 13 disasm tests and 5 of 12 topology tests this way, while the same tests were
+green under `mitts`, which is how the difference in driver was found at all.
+
+The walk now climbs to the nearest ancestor holding `CACHEDIR.TAG`, the marker cargo writes at the root of every
+target directory it manages. That is both the correct question and the depth-independent one. On this tree the
+marked directories are `./target`, `rs-fibmalloc/target`, and `rs-fibmalloc/target/miri`; resolving to the miri
+overlay when running from inside it is the intended behaviour, since that overlay is a target directory holding its
+own rlibs.
+
+`repo::target_dir_for` is public and takes a path rather than reading `current_exe` so the walk can be tested
+against layouts the running harness is not in. `target_dir_walks_to_the_marker_at_either_depth_sam` builds both
+layouts under a temp root, asserts the resolved directory is the one holding the marker, and then asserts against
+the *rlib path* rather than a directory string, because a resolver that returns a plausible wrong directory is the
+exact failure being prevented. Its negative case is a fixture with no marked ancestor, which must yield `None` so
+callers fall back to their root-relative guess instead of trusting an unmarked tree.
+
+Verified in the direction that matters: reverting the body to the original three-parent chain fails the new test on
+the deep layout, with the reported directory being inside `release/build`. Both gates pass under plain
+`cargo test --release` and under `mitts test -p fibmalloc-sam-tools --release`, 13 and 12 tests respectively.
