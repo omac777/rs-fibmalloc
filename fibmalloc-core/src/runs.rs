@@ -440,11 +440,21 @@ impl Run {
     /// **Wrapping subtraction, matching the C++ rather than the Rust default.** Upstream computes
     /// `usize d = uintptr_t(p) - uintptr_t(address)` (`fib_runs.hpp:168`), which is *unsigned* pointer
     /// difference: a `p` below `address` wraps to a huge value and the `slot * stride == d` test then fails,
-    /// returning -1. A plain Rust `-` on `usize` panics on that same input in a debug build instead. The
-    /// difference is not academic: `ArenaState::extent` reaches `index` with a `p` that resolved through
-    /// `start[page]` but may sit in the header band below the run's first slot address, so a below-address
-    /// pointer is a value the public query path can produce. Wrapping keeps "not one of my slots" the answer
-    /// in every build profile, which is what upstream means by it.
+    /// returning -1. A plain Rust `-` on `usize` panics on that same input in a debug build instead.
+    ///
+    /// How reachable that input is depends on the profile, and the honest answer is: not yet, in the shipped
+    /// one. `run_at` resolves a page and `new_small` sets `address` to that page's start plus `FIB_HEAD`, so a
+    /// below-address pointer needs `FIB_HEAD > 0`. Measured in this profile `FIB_HEAD == 0`, because
+    /// [`crate::config::DOCTOR`] and [`crate::config::REDZONE`] are both false and `FIB_HEAD` is their sum
+    /// ([`crate::config::FIB_HEAD`]), which puts the run's first slot exactly at the page boundary and makes
+    /// `p < address` unreachable through `extent`. Turning either switch on moves the address forward and makes
+    /// the header band reachable, which is the shape upstream wrote this for.
+    ///
+    /// So the change is about matching the C++ semantics rather than fixing a live panic: an argument that
+    /// means "not one of my slots" keeps meaning that in every build profile. A plain `-` is a debug-only panic
+    /// on this input (release builds wrap, as upstream does), and a size query should not depend on the
+    /// assertion profile for its answer. A corrupt `start[]` marker or a caller that hands in an arbitrary
+    /// pointer is the other route to it, and neither should crash `__size_of_alloc`.
     pub fn index(&self, p: *const u8) -> i32 {
         // `:168`. Wrapping, per the deviation note: the C++ unsigned difference is the behaviour being kept.
         let d = (p as usize).wrapping_sub(self.address as usize);
