@@ -1344,6 +1344,11 @@ pub enum Status {
     Survived,
     /// Not applicable, or the run measured nothing.
     Invalid,
+    /// The only tests this mutant failed were already failing on the unmutated tree, so the run measured nothing
+    /// about the mutant. Distinct from `Survived`: a survivor is evidence the battery missed the edit, whereas a
+    /// masked row is evidence the baseline was broken, and grading the two alike would let a red test suite make
+    /// a mutant look innocent.
+    Masked,
 }
 
 impl Status {
@@ -1367,6 +1372,7 @@ impl Status {
             Status::KilledNotConst => "KILLED-NOTCONST",
             Status::Survived => "SURVIVED",
             Status::Invalid => "BAD-MUT",
+            Status::Masked => "MASKED",
         }
     }
 }
@@ -1552,12 +1558,19 @@ pub struct Report {
     pub round: String,
     /// Rows, in application order.
     pub rows: Vec<Row>,
+    /// Tests that were already failing on the unmutated tree, so their failure was not credited to any mutant.
+    pub pre_existing: Vec<String>,
+    /// What the baseline run said, verbatim enough to act on: `clean`, or the classification that made the tree's
+    /// own failure visible before any edit was attempted.
+    pub baseline_note: String,
     /// Killed, across every kill path.
     pub killed: usize,
     /// Survived.
     pub survived: usize,
     /// Invalid: unappliable edits, unclassified runs, vacuous runs.
     pub invalid: usize,
+    /// Mutants whose only failed tests were already failing before the edit, so the run proved nothing.
+    pub masked: usize,
     /// Mutants skipped because a file write failed.
     pub skipped: usize,
     /// Equivalences asserted by this run, i.e. `[equiv]` mutants that survived as labelled.
@@ -1608,6 +1621,26 @@ impl Report {
             && self.skipped == 0
             && self.gaps.is_empty()
             && self.unexpected_kills.is_empty()
+            // A masked mutant was not measured, so a round that masked anything cannot claim a clean result even
+            // though nothing survived: the honest reading is "we do not know about these".
+            && self.masked == 0
+    }
+
+    /// What the unmutated tree did, which is the number every other verdict in this report depends on. Empty when
+    /// no baseline pass ran, so a scripted or `--no-baseline` sweep prints the retired summary shape unchanged.
+    pub fn baseline_line(&self) -> String {
+        if self.baseline_note.is_empty() {
+            String::new()
+        } else {
+            let mut s = format!("baseline: {}", self.baseline_note);
+            if !self.pre_existing.is_empty() {
+                s.push_str(&format!(" (pre-existing failures: {})", self.pre_existing.join(", ")));
+            }
+            if self.masked > 0 {
+                s.push_str(&format!(" [{} mutant(s) masked, i.e. not measured]", self.masked));
+            }
+            s
+        }
     }
 
     /// Full listing: rows, the two summary lines, and anything that needs attention.
@@ -1624,13 +1657,25 @@ impl Report {
         s.push('\n');
         s.push_str(&self.kill_path_line());
         s.push('\n');
-        if !self.gaps.is_empty() || !self.unexpected_kills.is_empty() || self.invalid > 0 {
+        let bl = self.baseline_line();
+        if !bl.is_empty() {
+            s.push_str(&bl);
+            s.push('\n');
+        }
+        if !self.gaps.is_empty()
+            || !self.unexpected_kills.is_empty()
+            || self.invalid > 0
+            || self.masked > 0
+        {
             s.push_str("needs attention:\n");
             for g in &self.gaps {
                 s.push_str(&format!("  GAP {g}\n"));
             }
             for u in &self.unexpected_kills {
                 s.push_str(&format!("  UNEXPECTED KILL {u}\n"));
+            }
+            for r in self.rows.iter().filter(|r| r.status == Status::Masked) {
+                s.push_str(&format!("  MASKED {} : {}\n", r.name, r.detail));
             }
             for r in self.rows.iter().filter(|r| r.status == Status::Invalid) {
                 s.push_str(&format!("  INVALID {} : {}\n", r.name, r.detail));
@@ -1649,6 +1694,7 @@ impl Report {
             Status::KilledConst,
             Status::KilledNotConst,
             Status::Survived,
+            Status::Masked,
             Status::Invalid,
         ];
         order.retain(|s| rows.iter().any(|r| &r.status == s));
@@ -1665,6 +1711,106 @@ pub struct SweepOptions {
     pub names: Vec<String>,
     /// Stop after this many mutants per round, so a live probe can be bounded. 0 means no limit.
     pub limit: usize,
+    /// Run the battery once on the unmutated tree first, and attribute a failure only to tests that were passing
+    /// before the edit. Without this, one broken test in the filtered set makes every mutant of that round look
+    /// killed, which is the false-positive version of the defect the retired harnesses were written to prevent.
+    /// Off by default because the scripted fixtures want one call per mutant; `options_from_env` turns it on.
+    pub baseline: bool,
+}
+
+/// What the battery says about the tree before any mutant is applied.
+#[derive(Debug, Clone, Default)]
+pub struct Baseline {
+    /// Tests already failing, so their failure cannot be credited to a mutant.
+    pub failing: Vec<String>,
+    /// Whether the unmutated tree failed at all: a crash, a vacuous selection, or a failing test.
+    pub unclean: bool,
+    /// Whether the unmutated run already carried a crash marker. A mutant that introduces a crash must stay a
+    /// kill even when the only `... FAILED` line belongs to a pre-existing failure: masking is about named tests,
+    /// and silently grading a newly crashing mutant as a survivor is a worse error than over-crediting a kill.
+    pub crashed: bool,
+    /// Whether the baseline is unusable rather than merely red: the tree does not build, or the round's filters
+    /// select no test. No mutant can be measured against such a tree, so the sweep stops instead of printing a
+    /// compile kill for every row it runs.
+    pub unusable: bool,
+}
+
+impl Baseline {
+    /// Whether `name` was already failing before the mutation.
+    pub fn covers(&self, name: &str) -> bool {
+        self.failing.iter().any(|f| f == name)
+    }
+
+    /// Split a mutant run's failing tests into ones the mutant caused and ones the tree already had.
+    fn attribute(&self, names: &[String]) -> (Vec<String>, Vec<String>) {
+        let mut fresh = Vec::new();
+        let mut masked = Vec::new();
+        for n in names {
+            if self.covers(n) { masked.push(n.clone()) } else { fresh.push(n.clone()) }
+        }
+        (fresh, masked)
+    }
+}
+
+/// Run the battery on the unmutated tree and record what it already fails.
+///
+/// This exists because the retired harnesses had no such pass and so could not tell a mutant kill from a broken
+/// baseline: with one failing test inside a round's filter, every mutant of that round fails the same test, so the
+/// round prints `killed=N survived=0` and reads as if the battery were airtight. `arena_test.rs:6234` is exactly
+/// that case today (`whole_refuses_a_rank_past_the_tables` fails at HEAD), which would turn the `whole` round's 44
+/// mutants into 44 false kills if this pass were skipped.
+fn read_baseline<B: Backend>(
+    backend: &mut B,
+    root: &Path,
+    filters: &[String],
+    round: &Round,
+) -> Result<(Baseline, String), String> {
+    let out = backend.run(root, filters).map_err(|e| e.to_string())?;
+    let (status, detail) = classify_output(&out, round.classify, Labels::default());
+    let failing = failing_tests(&out);
+    let note = format!("{} ({detail})", status.label());
+    let unusable = matches!(
+        status,
+        Status::Invalid | Status::KilledCompile | Status::KilledConst | Status::KilledNotConst
+    );
+    Ok((
+        Baseline {
+            failing,
+            unclean: status != Status::Survived,
+            crashed: crash_re().is_match(&out),
+            unusable,
+        },
+        note,
+    ))
+}
+
+/// Take a pre-existing failure out of a runtime kill's evidence.
+///
+/// Only the runtime bucket is maskable. A compile or const failure is a property of the edited file rather than a
+/// test that happened to be broken, and the baseline compiled, so such a failure is genuinely the mutant's.
+///
+/// `pub` so the gate can assert the attribution rule directly instead of only through a whole sweep. Returns the
+/// verdict plus (newly failing tests, tests that were already failing).
+pub fn mask_against_baseline(
+    b: &Baseline,
+    status: Status,
+    out: &str,
+) -> (Status, Vec<String>, Vec<String>) {
+    if status != Status::KilledRuntime || b.failing.is_empty() {
+        return (status, Vec::new(), Vec::new());
+    }
+    // A crash the baseline did not have is new behaviour regardless of which test lines are present.
+    if !b.crashed && crash_re().is_match(out) {
+        return (status, Vec::new(), Vec::new());
+    }
+    let names = failing_tests(out);
+    if names.is_empty() {
+        // A crash or a summary without test lines cannot be attributed to a named test, so nothing is masked; the
+        // caller keeps the kill and the row says the attribution was impossible.
+        return (status, Vec::new(), Vec::new());
+    }
+    let (fresh, masked) = b.attribute(&names);
+    if fresh.is_empty() { (Status::Masked, fresh, masked) } else { (status, fresh, masked) }
 }
 
 /// Verify every scope and every anchor against the text on disk, without writing anything.
@@ -1822,6 +1968,7 @@ pub fn sweep<B: Backend>(
     };
     let mut session = session;
     let mut ran = 0usize;
+    let mut baseline = Baseline::default();
     // Spans are resolved once against the base text rather than per mutant, both for speed and so a mutant
     // cannot be measured against coordinates a previous mutant shifted.
     let spans: std::collections::HashMap<&'static str, Span> = match view
@@ -1856,6 +2003,58 @@ pub fn sweep<B: Backend>(
             return report;
         }
     };
+
+    // Measure the tree before touching it. Every status the round can print depends on this one number: a test
+    // that already fails would otherwise be credited to each mutant in turn, and a round whose baseline cannot
+    // even build or select nothing has no battery to measure against.
+    if opts.baseline {
+        match read_baseline(backend, root, &filters, round) {
+            Ok((b, note)) if b.unusable => {
+                // The tree cannot build, or the filters selected nothing. Running mutants would grade each one
+                // against a baseline that never worked, so the round reports one row and stops.
+                report.invalid = view.mutants.len();
+                report.baseline_note = note.clone();
+                report.pre_existing = b.failing.clone();
+                report.rows.push(Row {
+                    name: "baseline",
+                    target: round.name,
+                    status: Status::Invalid,
+                    line: None,
+                    detail: format!("unmutated tree is not measurable: {note}"),
+                    flag: "NOT RUN".to_string(),
+                    second: String::new(),
+                });
+                let clean = session.is_clean();
+                drop(session);
+                report.restored = clean;
+                report.kill_paths = Report::tally(&report.rows);
+                return report;
+            }
+            Ok((b, note)) => {
+                report.baseline_note = note;
+                report.pre_existing = b.failing.clone();
+                baseline = b;
+            }
+            Err(e) => {
+                report.invalid = view.mutants.len();
+                report.baseline_note = format!("baseline run failed: {e}");
+                report.rows.push(Row {
+                    name: "baseline",
+                    target: round.name,
+                    status: Status::Invalid,
+                    line: None,
+                    detail: e,
+                    flag: "NOT RUN".to_string(),
+                    second: String::new(),
+                });
+                let clean = session.is_clean();
+                drop(session);
+                report.restored = clean;
+                report.kill_paths = Report::tally(&report.rows);
+                return report;
+            }
+        }
+    }
 
     for m in &view.mutants {
         if opts.limit != 0 && ran >= opts.limit {
@@ -1909,7 +2108,19 @@ pub fn sweep<B: Backend>(
                 continue;
             }
         };
-        let (status, detail) = classify_output(&out, round.classify, m.labels);
+        let (mut status, mut detail) = classify_output(&out, round.classify, m.labels);
+        // Remove failures the tree already had, then rewrite the row so it states what was actually measured.
+        let (masked, fresh, _masked_names) = mask_against_baseline(&baseline, status, &out);
+        if masked != status {
+            status = masked;
+            detail = format!("only pre-existing failures; masked: {}", baseline.failing.join(", "));
+        } else if status == Status::KilledRuntime
+            && !fresh.is_empty()
+            && !baseline.failing.is_empty()
+        {
+            detail = format!("{} new test(s) failed: {}", fresh.len(), fresh.join(", "));
+            detail.push_str(&format!(" ({} pre-existing excluded)", baseline.failing.len()));
+        }
         let mut second = String::new();
         if let Some(n) = round.neuter
             && round.classify == Classify::ConstAware
@@ -1947,6 +2158,11 @@ pub fn sweep<B: Backend>(
                 flag = "GAP".to_string();
                 report.gaps.push(m.name.to_string());
             }
+        } else if status == Status::Masked {
+            // Not a survivor, and not an equivalence asserted by this run: the battery never got to answer the
+            // question. A labelled equivalence must not be banked as evidence from a run that measured nothing.
+            report.masked += 1;
+            flag = "BASELINE".to_string();
         } else {
             report.invalid += 1;
             flag = "INVALID EDIT".to_string();
@@ -2059,7 +2275,25 @@ pub fn repo_root() -> PathBuf {
 
 /// Build sweep options from the environment, for a gate that sweeps one round.
 pub fn options_from_env() -> SweepOptions {
-    SweepOptions { targets: targets_from_env(), names: Vec::new(), limit: limit_from_env() }
+    SweepOptions {
+        targets: targets_from_env(),
+        names: Vec::new(),
+        limit: limit_from_env(),
+        // On unless asked off. A live sweep is the only place the retired harnesses could mistake a broken test
+        // for a kill, and one extra build per round is cheap against a whole round of false kills: `whole` alone
+        // has 44 mutants that would all be credited to `whole_refuses_a_rank_past_the_tables`.
+        baseline: baseline_from_env(),
+    }
+}
+
+/// Read `FIBMALLOC_MUTATE_NO_BASELINE`. Set it to a non-zero value to skip the pre-mutation run, which is the
+/// escape hatch for a tree that is deliberately red: with no baseline the sweep reproduces the retired harnesses'
+/// arithmetic exactly, false kills included.
+pub fn baseline_from_env() -> bool {
+    match std::env::var("FIBMALLOC_MUTATE_NO_BASELINE") {
+        Ok(v) => v.is_empty() || v == "0",
+        Err(_) => true,
+    }
 }
 
 /// A backend that returns canned output in order, and records the filters it was called with. Used by the

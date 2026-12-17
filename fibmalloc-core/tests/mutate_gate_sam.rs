@@ -28,6 +28,15 @@
 //! The live sweep is opt-in with `FIBMALLOC_MUTATE_FULL=1`, because it rewrites `arena.rs` between builds. A
 //! normal test run in a shared tree must never do that to another lane.
 //!
+//! Last measured on this engine (run_at round, 18 mutants, isolated worktree, release):
+//! `killed=14 survived=4 bad=0 skipped=0 restored=yes`, `equivalences asserted: 4`, kill paths
+//! `KILLED-RUNTIME=14 SURVIVED=4`, and `arena.rs` byte-identical to its pre-sweep md5 afterwards with no
+//! `mutated:` marker left in the file. The four survivors are exactly the round's four labelled equivalences
+//! (`clamp shadowed by assert`, `marker read relaxed`, `marker read seq_cst`, `zero test as le`), so the round
+//! reports no unlabelled test-battery gap. Every printed line number was checkable against `arena.rs`: 3897 for
+//! the offset arithmetic, 3899 for the bounds arm, 3903 for the marker read, 3906 for the zero-test arm. That is
+//! the point of attributing an edit to a code line the engine discovered, rather than to a pinned range.
+//!
 //! # Selecting one set or the other
 //!
 //! Tests prefixed `gate_` assert on the state of the repository; the rest are unit tests of the engine.
@@ -50,11 +59,11 @@ mod mutate;
 mod mutate_rounds;
 
 use mutate::{
-    Classify, FileGuard, FileSpec, Labels, Mutant, Neuter, Report, Round, RoundView, Runner,
-    Scripted, Session, Span, Status, SweepOptions, Target, apply_in_span, apply_mutant, block_end,
-    check_block_anchor, classify_output, dry_run, failing_tests, fn_span, full_sweeps_enabled,
-    is_code_line, last_ident, options_from_env, parse_fn_sig, repo_root, round_selected,
-    rounds_from_env, span_between, sweep,
+    Baseline, Classify, FileGuard, FileSpec, Labels, Mutant, Neuter, Report, Round, RoundView,
+    Runner, Scripted, Session, Span, Status, SweepOptions, Target, apply_in_span, apply_mutant,
+    block_end, check_block_anchor, classify_output, dry_run, failing_tests, fn_span,
+    full_sweeps_enabled, is_code_line, last_ident, mask_against_baseline, options_from_env,
+    parse_fn_sig, repo_root, round_selected, rounds_from_env, span_between, sweep,
 };
 use mutate_rounds as catalogue;
 use std::io::Write;
@@ -846,6 +855,136 @@ fn sweep_classifies_writes_runs_and_restores_sam() {
 }
 
 #[test]
+fn baseline_mask_moves_only_pre_existing_failures_out_of_the_kill_sam() {
+    // The rule the retired harnesses never had: a mutant is killed by tests the unmutated tree passed. This pins
+    // all four quadrants so a future edit cannot quietly widen the mask into a survivor factory.
+    let b =
+        Baseline { failing: vec!["alpha".into()], unclean: true, crashed: false, unusable: false };
+    // Only the pre-existing test failed: not a kill, and not a survivor either.
+    let one_old = "test alpha ... FAILED\ntest result: FAILED. 9 passed; 1 failed\n";
+    let (s, fresh, masked) = mask_against_baseline(&b, Status::KilledRuntime, one_old);
+    assert_eq!(
+        s,
+        Status::Masked,
+        "a failure the baseline already had proves nothing about the mutant"
+    );
+    assert!(fresh.is_empty());
+    assert_eq!(masked, vec!["alpha".to_string()]);
+    // One pre-existing plus one new: still a genuine kill, attributed to the new test alone.
+    let mixed =
+        "test alpha ... FAILED\ntest beta ... FAILED\ntest result: FAILED. 8 passed; 2 failed\n";
+    let (s, fresh, masked) = mask_against_baseline(&b, Status::KilledRuntime, mixed);
+    assert_eq!(s, Status::KilledRuntime, "a new failure is still a kill");
+    assert_eq!(fresh, vec!["beta".to_string()]);
+    assert_eq!(masked, vec!["alpha".to_string()]);
+    // A crash the baseline did not have outranks the mask, because silently grading a newly crashing mutant as
+    // unmeasured is the worse direction of error.
+    let crashed_now = "test alpha ... FAILED\nthread 'beta' panicked at src/arena.rs:1:1\n";
+    let (s, _, _) = mask_against_baseline(&b, Status::KilledRuntime, crashed_now);
+    assert_eq!(s, Status::KilledRuntime, "a new crash is a kill even beside an old FAILED line");
+    // A compile kill is never maskable: the baseline compiled, so the edit is what broke the build.
+    let compile = "error[E0308]: mismatched types\n--> src/arena.rs:681:17\n";
+    let (s, _, _) = mask_against_baseline(&b, Status::KilledCompile, compile);
+    assert_eq!(s, Status::KilledCompile, "compile failures belong to the mutant");
+    // With no pre-existing failure the mask is inert and keeps the classifier's own text.
+    let clean = Baseline::default();
+    let (s, fresh, masked) = mask_against_baseline(&clean, Status::KilledRuntime, mixed);
+    assert_eq!(s, Status::KilledRuntime);
+    assert!(fresh.is_empty() && masked.is_empty(), "nothing to attribute");
+    let (s, _, _) = mask_against_baseline(&clean, Status::Survived, PASSED);
+    assert_eq!(s, Status::Survived);
+}
+
+#[test]
+fn sweep_with_baseline_reports_pre_existing_failures_instead_of_killing_on_them_sam() {
+    // End to end through the loop: call 1 is the baseline, so the canned sequence shifts by one. With every
+    // mutant run failing only `alpha`, a no-baseline sweep would report a fully killed round while the round
+    // actually measured nothing.
+    let dir = write_synth_tree("baseline");
+    let round = sweep_round();
+    let view: RoundView<'_> = round.select_targets(&[]);
+    let mut backend = Scripted::new(&[FAILED, FAILED, FAILED, FAILED]);
+    let opts = SweepOptions { baseline: true, ..Default::default() };
+    let report: Report = sweep(&view, &dir, &opts, &mut backend);
+
+    assert_eq!(backend.calls.len(), 4, "one baseline run plus one per mutant");
+    assert_eq!(report.killed, 0, "a pre-existing failure cannot be credited to any mutant");
+    assert_eq!(report.survived, 0, "masked is not survived");
+    assert_eq!(report.masked, 3, "{}", report.text());
+    assert_eq!(report.pre_existing, vec!["alpha".to_string()]);
+    assert_eq!(report.gaps, Vec::<String>::new(), "an unmeasured mutant is not a battery gap");
+    assert_eq!(report.equivalences.len(), 0, "a masked run asserts no equivalence");
+    assert!(!report.passes(), "a round that measured nothing must not read as clean");
+    assert!(report.restored, "the baseline run writes nothing");
+    let text = report.text();
+    assert!(text.contains("baseline: KILLED-RUNTIME"), "{text}");
+    assert!(text.contains("MASKED"), "{text}");
+    assert!(text.contains("needs attention"), "{text}");
+    assert!(text.contains("MASKED=3"), "kill paths must tally the bucket: {text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sweep_without_baseline_reproduces_the_retired_arithmetic_sam() {
+    // The escape hatch has to be real: with `baseline: false` the numbers match what the retired scripts printed
+    // for the same evidence, including the false kills. That is exactly why the flag defaults to on.
+    let dir = write_synth_tree("nobaseline");
+    let round = sweep_round();
+    let view: RoundView<'_> = round.select_targets(&[]);
+    let mut backend = Scripted::new(&[FAILED, FAILED, FAILED]);
+    let report = sweep(&view, &dir, &SweepOptions::default(), &mut backend);
+    assert_eq!(backend.calls.len(), 3, "no extra baseline call");
+    assert_eq!(report.killed, 3, "the retired harnesses would call all three killed");
+    assert_eq!(report.masked, 0);
+    assert!(report.baseline_line().is_empty(), "an omitted baseline prints no line");
+    assert!(
+        report.summary_line() == "killed=3 survived=0 bad=0 skipped=0 restored=yes",
+        "{}",
+        report.summary_line()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sweep_with_clean_baseline_still_kills_normally_sam() {
+    // The common case must be untouched: a green baseline means every runtime failure is the mutant's, and the
+    // baseline line still prints so a reader knows the check ran.
+    let dir = write_synth_tree("cleanbase");
+    let round = sweep_round();
+    let view: RoundView<'_> = round.select_targets(&[]);
+    // PASSED, then FAILED for mutant 1, PASSED for the other two.
+    let mut backend = Scripted::new(&[PASSED, FAILED, PASSED, PASSED]);
+    let opts = SweepOptions { baseline: true, ..Default::default() };
+    let report = sweep(&view, &dir, &opts, &mut backend);
+    assert_eq!(report.killed, 1, "{}", report.text());
+    assert_eq!(report.survived, 2);
+    assert_eq!(report.masked, 0);
+    assert!(report.pre_existing.is_empty());
+    assert!(report.baseline_line().contains("baseline: SURVIVED"), "{}", report.baseline_line());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sweep_with_an_unbuildable_baseline_runs_no_mutants_sam() {
+    // If the tree cannot build, a sweep would report a compile kill for every mutant and read as a perfect score.
+    // The baseline pass turns that into one invalid row and zero runs.
+    let dir = write_synth_tree("redbase");
+    let round = sweep_round();
+    let view: RoundView<'_> = round.select_targets(&[]);
+    let mut backend = Scripted::new(&[COMPILE]);
+    let opts = SweepOptions { baseline: true, ..Default::default() };
+    let report = sweep(&view, &dir, &opts, &mut backend);
+    assert_eq!(backend.calls.len(), 1, "no mutant may run against an unusable baseline");
+    assert_eq!(report.killed, 0);
+    assert_eq!(report.invalid, 3, "{}", report.text());
+    assert_eq!(report.rows.len(), 1, "one aggregated row");
+    assert_eq!(report.rows[0].name, "baseline");
+    assert!(report.restored, "nothing was written");
+    assert!(report.baseline_note.contains("BAD-MUT"), "{}", report.baseline_note);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn sweep_marks_unexpected_kill_of_an_equivalence_sam() {
     static MUTANTS: &[Mutant] =
         &[Mutant::new("claimed equal", "bin", "if size < 4 {", "if false {").equiv()];
@@ -968,7 +1107,7 @@ fn sweep_respects_target_name_and_limit_selection_sam() {
 
     let before = std::fs::read_to_string(dir.join("src").join("arena.rs")).unwrap();
     let mut backend = Scripted::new(&[PASSED]);
-    let opts = SweepOptions { targets: vec![], names: vec![], limit: 1 };
+    let opts = SweepOptions { targets: vec![], names: vec![], limit: 1, baseline: false };
     let report = sweep(&view, &dir, &opts, &mut backend);
     assert_eq!(backend.calls.len(), 1, "limit must bound the number of runs");
     assert_eq!(report.rows.len(), 1);
@@ -977,7 +1116,8 @@ fn sweep_respects_target_name_and_limit_selection_sam() {
 
     // Name filter selects by substring, which is how a single mutant is re-measured after a fix.
     let mut b2 = Scripted::new(&[FAILED]);
-    let opts2 = SweepOptions { targets: vec![], names: vec!["kill me".into()], limit: 0 };
+    let opts2 =
+        SweepOptions { targets: vec![], names: vec!["kill me".into()], limit: 0, baseline: false };
     let r2 = sweep(&view, &dir, &opts2, &mut b2);
     assert_eq!(b2.calls.len(), 1);
     assert_eq!(r2.rows.len(), 1);
