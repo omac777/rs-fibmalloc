@@ -238,3 +238,28 @@ through it, and forces `CC` and `CXX` to clang, because there is no gcc on this 
 would otherwise route C build scripts to GCC quietly. Linker selection stays in the `linker` key rather than in
 `RUSTFLAGS`, since `RUSTFLAGS` replaces the `rustflags` array instead of merging with it, and a link-time change
 carried there invalidates the fingerprint of every dependency unit.
+
+## 11. Gate state at the close of this phase, and one way to be lied to
+
+All five gates pass from the committed tree, in the release profile, after a build:
+
+| gate | result |
+|---|---|
+| `citation_gate_sam` | 19 passed, 0 failed, 1 ignored |
+| `bare_gate_sam` | 33 passed, 0 failed |
+| `disasm_gate_sam` | 13 passed, 0 failed |
+| `topology_gate_sam` | 12 passed, 0 failed |
+| `mutate_gate_sam` | 82 passed, 0 failed |
+
+`fibmalloc-core` checks clean and its dependency graph is still `libc` alone. Its test suite is 314 passed and 1
+failed, the failure being section 7, which is pre-existing and left red on purpose.
+
+A clippy run on this workspace can report zero warnings without having linted anything. Mitts caches lint units
+the same way cargo caches compile units, so when a source file has not changed since the last clippy invocation
+the driver is not re-run and the output contains no diagnostics for it. That is indistinguishable from a clean
+tree by looking for the absence of warnings.
+
+This caught the split: a run reported nothing, and forcing the affected units to re-lint showed four warnings in
+`repo.rs` and in the bare gate's harness. The check that distinguishes the two cases is whether the summary says
+units were linted or taken from cache, not whether a warning line appears. Read that line rather than the exit
+status, and after moving a file between crates expect a cache hit on both sides of the move.
