@@ -1279,3 +1279,166 @@ U5 stays blocked: `cache_whole` on `purge` (U11), `drop_direct` and `dedicated` 
 Direct`, whose root blocker remains the `runs.rs` `cache_bin: usize` versus C++ `unsigned` divergence.
 
 **Phase 5 must not start until the user has done the kernel upgrade.** Unchanged, still absolute.
+
+## 19. U8 region narrowing landed, and what Miri caught that review did not
+
+`window_of` / `direct_of` landed in `3246af1`, pinned by `2957579`, swept by `f176b68`. These replace the 13
+`static_cast<__fib_window *>` / `static_cast<__fib_direct *>` sites section 18 counted.
+
+### 19.1 The shape of the fix
+
+Upstream narrows for free. `__fib_window` inherits `__fib_region` (`fib_runs.hpp:284`), and the base subobject of
+a single-inheritance class is at offset 0, so an `__fib_region *` and the `__fib_window *` owning it are the same
+number. This port composes (`Window { region, .. }`, `runs.rs:460`), gives none of the three types a `#[repr(C)]`,
+and `region::publish` hands out the *inner* field address (`region.rs:331` stores `region as *const Region`), so
+`lookup` returns a pointer to something embedded, not to an object base.
+
+The helpers therefore subtract a compile-time `offset_of!` rather than casting. `offset_of!` is evaluated against
+the real layout at each use site, so the helpers cannot go stale when `runs.rs` changes width, which is the
+failure section 18 warned about and the reason `arena.rs` keeps the `size_of::<Arena>()` guard as a range.
+
+Three deliberate departures from the C++:
+
+1. Null maps to null. Upstream would dereference null at `arena.hpp:668` if `lookup` missed; a caller that forgot
+   to test gets a null narrowed pointer it must test again instead of a wild address.
+2. `unsafe fn`, not a safe function that trusts its input. The embedding precondition cannot be checked, and the
+   body has to read a field to assert on it. Same reasoning `remember_hint` records for its own marker.
+3. The returned pointer is `*const`, and deriving `*mut` from it is the caller's problem, guarded by holding the
+   arena gate. `gate::Owner` is the port's proof of exclusive access, where the C++ carries that requirement as
+   `__fib_gate::owner access{ __gate }` at each call site rather than in the type.
+
+### 19.2 The offsets, measured and kept out of prose
+
+`offset_of!(Window, region)` and `offset_of!(Direct, region)` are printed by the
+`narrowing_offset_is_not_zero_and_is_measured_not_assumed` test with a `SAM measured` prefix, alongside
+`offset_of!(Region, direct)` and `size_of::<Region>()`. They are deliberately *not* written into the doc comments.
+
+That is a change from the first draft of this unit, and from section 18's own table. A number in prose cannot
+detect the layout moving under it; a number in a test either passes or fails. So `window_of`'s comment says the
+field "is not at offset 0" and points at the test, instead of restating the figure. The in-body `SAFETY` comment
+lost its "offset 33" for the same reason.
+
+The test also asserts `offset_of!(Region, direct) < size_of::<Region>()`. Both helpers read that field, so if it
+ever escaped the object the asserts would be reading adjacent memory and still pass.
+
+### 19.3 Miri was the useful instrument here, and it found two real defects
+
+Miri is installed on the active nightly (`miri 0.1.0 (fb83c26bd 2026-12-12)`, with
+`miri-riscv64gc-unknown-linux-gnu`). Review and the native suite passed both of the following; only Miri rejected
+them.
+
+*Out-of-bounds pointer formation in a landed test.* `run_at_address_below_base_is_a_contract_violation` computed
+the sub-base address as `bw.base.sub(FIB_UNIT)`. `sub` requires the result to stay within the same allocation, so
+forming a pointer one page *below* the buffer is UB at the moment of arithmetic even though nothing dereferences
+it. Now `wrapping_sub`, which is also a safe method, so the surrounding `unsafe` block came off too.
+
+*Alignment violation in a test fixture.* The first `direct_of` test built its `Direct` by leaking a
+`vec![0u8; size_of::<Direct>()]` and casting the result. `Vec<u8>` carries alignment 1 through the allocator and
+the buffer Miri reported satisfied 4, while `Direct` needs 8: "accessing memory based on pointer with alignment
+4, but alignment 8 is required". Replaced with an initialised `Box<Direct>` literal. There is no `impl Direct`
+(`runs.rs:533`) and `ValueInitialised for Direct` is still open, so the literal spells all eight fields.
+
+Both fixes are in `2957579`. The general lesson is that a fixture assembled from raw bytes is exactly where
+alignment and provenance bugs hide, because the compiler never sees the intended type.
+
+### 19.4 Negative control: the bare cast really is UB, not just ugly
+
+Section 18 argued a bare `region_addr as *const Window` would be wrong. That was inference from layout. It is now
+measured. A temporary probe (not landed) did precisely what the C++ does, then read a field through the result:
+
+```rust
+let region_addr: *const Region = core::ptr::addr_of!(bw.w.region);
+let bare = region_addr as *const Window;
+let v = unsafe { core::ptr::addr_of!((*bare).runs_in_use).read() };
+```
+
+Miri: `Undefined Behavior: in-bounds pointer arithmetic failed: attempting to offset pointer by 144390 bytes, but
+got alloc135410+0x22fe0 which is only 6224 bytes from the end of the allocation`.
+
+So the C++ idiom translated literally is not a style problem and not merely a layout smell; it is an out-of-bounds
+access the tooling flags as UB. The probe was removed and the tree confirmed clean afterwards.
+
+### 19.5 The one claim I nearly wrote down wrong
+
+The first draft of this unit, and the `arena.rs` comment, both said the `usize` round-trip form
+`(region as usize - off) as *const Window` is "invalid to dereference" and that Miri rejects it. Tested, that is
+too strong:
+
+| form | native suite | `cargo miri` | `MIRIFLAGS=-Zmiri-strict-provenance cargo miri` |
+|---|---|---|---|
+| `region.cast::<u8>().wrapping_sub(off).cast()` | passes | passes | passes |
+| `(region as usize - off) as *const Window` | passes | **warning only**, then passes | **error** |
+
+Plain Miri emits `integer-to-pointer cast` and continues, because the `as usize` legitimately *exposes* the
+address, so the reverse cast is permitted under exposed-provenance rules. The strict-provenance flag is what turns
+it into `unsupported operation: integer-to-pointer casts and ptr::with_exposed_provenance are not supported`. The
+code comment now says exactly that, and the documented gate in the U8 section header uses the flag because it is
+the only configuration that distinguishes the two spellings.
+
+Nothing about the chosen form was wrong. The *justification* for it was overstated, and the overstated version was
+about to be recorded as a tool result. Worth keeping as an example of the same failure as a wrong citation:
+asserting what a tool would do, instead of asking it.
+
+### 19.6 The sweep: 26 mutants, 22 killed, 4 labelled
+
+`scripts/mutate-narrow-sam.py`, run against the committed code, identical counts under `--all-features`, and
+`arena.rs` verified byte-identical after the sweep.
+
+Killed, and these are the ones that matter: offset set to 0 (which is literally upstream's assumption), the two
+offsets swapped, an unrelated field's offset, off by one, `wrapping_add` instead of `wrapping_sub`, scaling by
+element size, the null guard dropped or inverted, null mapped to a plausible non-null address, the discriminant
+assert neutered or polarity-flipped, and both assert message texts.
+
+Survivors, all `[equiv]`, with the reason measured rather than asserted:
+
+- `[equiv] wo: byte cast signed` - the sign of the intermediate byte type does not affect the address.
+- `[equiv] wo: wrapping_sub to sub` - agree on every in-bounds input these tests build; they can only diverge on a
+  fabricated pointer, which is outside the contract because narrowing it is UB anyway.
+- `[equiv] wo/do: usize round trip` - survives because the address is right. 19.5 is the caveat: it is a measured
+  limit of a native-profile sweep, and the strict-provenance Miri gate is what catches it.
+
+Two harness defects surfaced while building it, both fixed in `f176b68`:
+
+1. A mutant that segfaults the test binary produces no `test result:` line, and the inherited classifier scored
+   that BAD-MUT. Dropping the null guard is the single most important mutant in this set, so scoring it as "not a
+   legal mutant" hides the strongest evidence. `classify` now separates "did not compile" from "ran and died", and
+   reports the mechanism.
+2. `wrapping_sub` to `sub` was not a legal mutant as first written, because `sub` is an unsafe method and the edit
+   failed with E0133. The rewrite adds the `unsafe` block. Worth noting the shape of the mistake: the harness
+   blamed the code for a defect in itself.
+
+### 19.7 What U8 unblocked
+
+`extent` (`arena.hpp:674`-`:685`), `forget_temporal` (`:696`-`:705`), and `release` all begin with a `lookup`
+result and narrow it, which is why they were blocked. They can now be written against `window_of` / `direct_of`.
+
+Two decisions still open, and neither is about narrowing:
+
+- `extent` calls `run_at(range, p)` where `range` is a region pointer. U7's `run_at` takes `&mut Window`, which is
+  how the port sidestepped the downcast. Porting `extent` means choosing between an immutable run locator, a
+  contract that obtains `&mut Window` under the gate, or splitting `run_at` into a mutable handle and a read-only
+  locator.
+- `forget_temporal` at `:703` does `run_at(...)->temporal = false` with no null check, so a temporal chunk that
+  resolves to no run dereferences a possible null. The Rust version has to decide what `None` means instead of
+  inheriting the `->`.
+
+### 19.8 Process notes from this unit
+
+A stale coordinate in section 18, caught by reasoning and not by any gate. Section 18 was written to warn that a
+hard-coded `arena.rs` line number goes stale, and it cited a line by exactly such a number. Adding 88 lines above
+it in the same file moved the target, so the paragraph about staleness became the one stale thing in the document.
+`31a7cb3` replaced the coordinate with a quote and the item's name; the old number is not repeated here, since
+grepping for it is exactly how a reader ends up trusting a dead coordinate. No gate could have caught this:
+`check-cited-drift-sam.sh` compares cited lines in *upstream*, and a self-referential coordinate inside one's own
+moving file drifts freely. The only reason it was noticed is that the next edit to `arena.rs` landed above it.
+
+`scripts/locks-sam.sh` did its job twice. Acquiring `arena_test.rs` was refused until `arena.rs` was landed, which
+forced the two commits the one-file rule asks for instead of one mixed commit. And it refused the untracked
+harness script until it was adopted with a stated reason, so provenance is recorded rather than assumed.
+
+Miri limits, so the next reader does not chase them: it refuses the real mapping path,
+`mmap/mprotect with protections other than PROT_READ and PROT_READ|PROT_WRITE`, so
+`run_at_finds_a_real_published_run` and `lookup_then_narrow_reaches_the_published_window` stay native-only. The U8
+header lists which tests are under the Miri filter and why the two are not.
+
+**Phase 5 must not start until the user has done the kernel upgrade.** Unchanged, still absolute.
