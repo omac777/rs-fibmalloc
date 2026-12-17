@@ -186,12 +186,20 @@ it is discarded (`arena_test.rs:762` explains the whole reasoning). Production i
 and the 92 other call sites of the helper now tear down exactly the way `reclaim_for` does, which is an
 improvement rather than the blast radius the original note feared.
 
-**This also closes the latent hazard behind defect B.** The same dangling `hot` (and stale `recent`/hint state)
-escaping a drain was the mechanism behind the intermittent mpsc owner-handoff hang noted in the handoff: a later
-test dereferenced a run pointer into released address space, which either faults, hangs, or silently passes
-depending on what the allocator reused those pages for. "Passing sometimes" was luck. With the drain evicting
-first, nothing survives the unmap that could name the freed run. Release suite is now `315 passed, 0 failed`
-(was `314, 1`), debug `317 passed, 0 failed`.
+**The same class of bug is what the helper was already known for.** Leaving the evicted state dangling is not a
+one-test curiosity: the paragraph above this one records an earlier version of `drain_windows` open-coding the
+teardown and skipping `untrack_window`, which left `st.ranks[i]` naming released address space and made an
+unrelated later test SIGSEGV "roughly one run in three". Skipping the evict reproduces exactly that shape, just
+through `hot`/`recent`/hints instead of through the rank heads. Test A is the observable instance of it: the
+assertion caught the stale pointer rather than the allocator faulting on it. Whether any later test dereferences
+it depends on what the allocator reuses those pages for, which is why the debug profile never showed it and
+release did. Fixing the drain removes the class, not just the one assertion.
+
+This is *not* the same thing as defect B in the workspace handoff, the one-off `bare_gate_sam` abort requesting
+2^50 + 9 bytes. That one lives in the tooling crate, has no arena state involved, and remains open and
+unexplained. Nothing here accounts for it.
+
+Measured after the fix: release `315 passed, 0 failed` (was `314, 1`), debug `317 passed, 0 failed`.
 
 Why it matters for the gates rather than being a curiosity: the mutation harness runs the suite on the unmutated
 tree first precisely so a pre-existing failure is not credited to a mutant. Without that baseline pass, a mutant
