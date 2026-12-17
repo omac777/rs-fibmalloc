@@ -6682,20 +6682,26 @@ fn temporal_key_zero_is_a_contract_violation() {
 /// A window with a fake but self-consistent backing. `region.base` points at a real allocation of
 /// `FIB_UNITS * FIB_UNIT` bytes, so page arithmetic inside the window resolves against an address range the
 /// test owns, and `addr(page)` is what a caller holding a `lookup` result would hand to `run_at`. The window
-/// is boxed so `region.base` can be set without moving the window, and the leak is deliberate: these are
-/// test-scoped fixtures and freeing a raw `Vec` buffer by hand is more unsafe surface than it is worth here.
+/// is boxed so `region.base` can be set without moving the window.
+///
+/// `_buf` owns the backing and `base` is only a cached pointer into it. That matters for Miri: a `Vec::leak`
+/// here would be simpler but makes the leak checker fire on every test that builds one, which forces
+/// `-Zmiri-ignore-leaks` and disables the check for the whole filter, including any real leak introduced later.
+/// The buffer is heap-allocated, so it stays put when `Self` is returned from `new` and `base` remains valid.
 struct BackedWindow {
     w: Box<Window>,
+    _buf: Vec<u8>,
     base: *mut u8,
 }
 
 impl BackedWindow {
     fn new() -> Self {
+        let mut buf = vec![0u8; FIB_UNITS * FIB_UNIT];
+        let base = buf.as_mut_ptr();
         let mut w = Box::new(Window::new());
-        let base = vec![0u8; FIB_UNITS * FIB_UNIT].leak().as_mut_ptr();
         w.region.base = base;
         w.region.bytes = FIB_UNITS * FIB_UNIT;
-        Self { w, base }
+        Self { w, _buf: buf, base }
     }
 
     /// Write the publish marker for a run starting at page `at` and spanning `units` pages, exactly as
@@ -6835,7 +6841,13 @@ fn run_at_last_page_of_the_window_is_reachable() {
 fn run_at_address_below_base_is_a_contract_violation() {
     let mut bw = BackedWindow::new();
     bw.mark(0, 1);
-    let below = unsafe { bw.base.sub(FIB_UNIT) } as *const u8;
+    // `wrapping_sub`, not `sub`. Miri caught the earlier draft: `base.sub(FIB_UNIT)` is UB the moment it is
+    // computed, because `offset`/`add`/`sub` require the *result* to stay inside the allocation and one page
+    // below the first byte does not. That holds even though nothing ever dereferences `below`, and it is a
+    // property of how the test fabricates the address, not of `run_at` - whose body turns `p` into a `usize`
+    // before subtracting, so it does no pointer arithmetic at all and is sound for any address. `wrapping_sub`
+    // on a raw pointer is a safe method, so no `unsafe` block is needed.
+    let below = bw.base.wrapping_sub(FIB_UNIT) as *const u8;
     let _ = ArenaState::run_at(&mut bw.w, below);
 }
 
@@ -6880,6 +6892,198 @@ fn run_at_finds_a_real_published_run() {
             let found = ArenaState::run_at(&mut *w, p).expect("published span is findable");
             assert_eq!(found.as_ptr(), r.as_ptr(), "page {} of the granted run", at + off);
         }
+        drain_windows(&mut st);
+    }
+}
+
+// --------------------------------------------------------------------------- U8: region narrowing (`*_of`)
+//
+// These test the container-of helpers that replace upstream's `static_cast<__fib_window *>` /
+// `static_cast<__fib_direct *>`. The premise under test is a *layout* fact, so each expected value is measured
+// from `offset_of!` at test time rather than written as a literal - the same rule the module header states for
+// every number in this file. A hardcoded figure would pass today and silently break the day `runs.rs` changes.
+//
+// Miri policy for this lane, because these helpers are the first ones whose whole failure mode is pointer
+// provenance rather than a wrong value:
+//
+//   MIRIFLAGS=-Zmiri-strict-provenance \
+//     cargo +nightly miri test -p fibmalloc-core --lib -- \
+//       arena::arena_test::narrowing arena::arena_test::window_of arena::arena_test::direct_of
+//
+// That filter is the set worth running. They use `Box`/`Vec` fixtures, so Miri owns every allocation and can see
+// an out-of-bounds narrowing as the error it is. Leak checking is left *on* deliberately; `BackedWindow` owns its
+// buffer for that reason, so no `-Zmiri-ignore-leaks` is needed and the check stays live for regressions.
+//
+// `-Zmiri-strict-provenance` is not decoration. Rewriting a narrowing body as `(region as usize - off) as
+// *const Window` passes plain `cargo miri` with only an "integer-to-pointer cast" warning, and passes the native
+// test suite outright, because the address is still right. Under strict provenance it is an error. Verified both
+// ways on this build: the real code above passes all six, the rewrite is rejected.
+//
+// Not under the filter, and why: `run_at_finds_a_real_published_run` and
+// `lookup_then_narrow_reaches_the_published_window` go through the real mapping path, and Miri refuses it -
+// "does not support calls to mmap/mprotect with protections other than PROT_READ and PROT_READ|PROT_WRITE".
+// That is a Miri limit, not a test defect, so those two stay on the native runner. Two `run_at` tests do pass
+// under Miri and are worth including when the goal is the narrowing-adjacent pointer arithmetic:
+// `run_at_address_below_base_is_a_contract_violation` and
+// `run_at_exactly_one_page_past_the_window_is_rejected`.
+
+/// `region` is not at offset 0 of `Window`, which is the whole reason these helpers exist. Asserting the
+/// mismatch (rather than just computing through it) means a future `#[repr(C)]` on `Window` or a field reorder
+/// that *did* move region to 0 shows up here as a changed expectation instead of quietly making the narrowing
+/// a no-op that no longer proves anything.
+#[test]
+fn narrowing_offset_is_not_zero_and_is_measured_not_assumed() {
+    let win_off = offset_of!(Window, region);
+    let dir_off = offset_of!(Direct, region);
+    assert_ne!(win_off, 0, "Window's region is not at offset 0, so a bare cast would be wrong");
+    assert_ne!(dir_off, 0, "Direct's region is not at offset 0 either");
+    // Both offsets must be inside their object, or the subtraction below goes before the allocation's start.
+    assert!(win_off < size_of::<Window>(), "window offset {win_off} exceeds Window");
+    assert!(dir_off < size_of::<Direct>(), "direct offset {dir_off} exceeds Direct");
+    // The region must be reachable from the derived base, i.e. the round trip is at least self-consistent.
+    let w = Window::new();
+    let r: *const Region = core::ptr::addr_of!(w.region);
+    let back = unsafe { window_of(r) };
+    assert_eq!(
+        unsafe { core::ptr::addr_of!((*back).region) },
+        r,
+        "window_of round-trips the field address"
+    );
+    // The discriminant the two helpers assert on must actually be inside the region they read, or the assert is
+    // reading someone else's bytes. Measured here rather than quoted in the doc comment, because a prose number
+    // has no way to notice the layout moving under it.
+    assert!(
+        offset_of!(Region, direct) < size_of::<Region>(),
+        "region.direct offset exceeds Region, so the helpers' assert reads outside the object"
+    );
+    println!(
+        "SAM measured window_region={win_off} direct_region={dir_off} region_direct_off={} region_size={}",
+        offset_of!(Region, direct),
+        size_of::<Region>()
+    );
+}
+
+/// The core property: narrowing a field address lands on the object's base, and the fields agree. Done on a
+/// real `Box<Window>` so Miri owns the allocation and can see a bad offset as an out-of-bounds dereference
+/// rather than a plausible-looking read of adjacent heap.
+#[test]
+fn window_of_walks_back_to_the_enclosing_window() {
+    let bw = BackedWindow::new();
+    let region_addr: *const Region = core::ptr::addr_of!(bw.w.region);
+    let derived = unsafe { window_of(region_addr) };
+    assert_eq!(derived, core::ptr::from_ref(&*bw.w), "window_of must reach the Window's own base");
+    // Dereference through the derived pointer. This is the operation a bare cast gets wrong: `region` is far
+    // from offset 0 of `Window` (pinned by the test above), so treating the field address as the base would send
+    // every read past the end of the object and Miri flags it here rather than returning garbage.
+    let d = unsafe { &*derived };
+    assert_eq!(
+        d.region.base, bw.base,
+        "region reached through the narrowed window is the same region"
+    );
+    assert_eq!(d.region.bytes, FIB_UNITS * FIB_UNIT, "and carries the fixture's own extent");
+    assert_eq!(
+        core::ptr::addr_of!(d.start),
+        core::ptr::addr_of!(bw.w.start),
+        "start resolves through the base"
+    );
+}
+
+/// `Direct` is the other half. The type has no constructor (`runs.rs:533` has no `impl Direct`, and the
+/// `ValueInitialised for Direct` blocker at `arena.rs:528` is open), so this test builds one from a field
+/// literal, which needs no change to `runs.rs` and is not a claim about what a production constructor should do.
+/// A literal is used instead of casting raw bytes because Miri rejected that: the earlier draft leaked a
+/// `vec![0u8; size_of::<Direct>()]` and cast it, and Miri reported "accessing memory based on pointer with
+/// alignment 4, but alignment 8 is required" - byte storage cannot carry `Direct`'s alignment, so the very first
+/// read through the cast pointer is UB regardless of the bytes' values.
+#[test]
+fn direct_of_walks_back_to_the_enclosing_direct() {
+    let mut d = Box::new(Direct {
+        region: Region::new(),
+        next: None,
+        prev: None,
+        capacity: 0,
+        cache_bin: 0,
+        live: core::sync::atomic::AtomicBool::new(false),
+        temporal: false,
+        deferred: Deferred::new(),
+    });
+    // The tag is the helper's precondition, not decoration: left clear, `direct_of`'s debug assert fires, which
+    // is the correct rejection of a region that does not claim to belong to a Direct.
+    d.region.direct = true;
+    let base: *const Direct = core::ptr::from_ref(&*d);
+    let region_addr: *const Region = core::ptr::addr_of!(d.region);
+    let derived = unsafe { direct_of(region_addr) };
+    assert_eq!(derived, base, "direct_of must reach the Direct's own base");
+    assert_eq!(
+        region_addr as usize - derived as usize,
+        offset_of!(Direct, region),
+        "and by the real offset"
+    );
+    // Readable through the narrowed pointer, which is the point: the object is genuinely initialised.
+    assert!(!unsafe { (*derived).temporal }, "narrowed Direct is dereferenceable");
+}
+
+/// Null maps to null. Upstream would dereference null at `arena.hpp:668`; the port is total so a caller that
+/// forwards an untested `lookup` result gets a null window it must reject, not an address it can read.
+#[test]
+fn narrowing_null_is_null() {
+    assert!(unsafe { window_of(core::ptr::null()) }.is_null(), "null region gives a null window");
+    assert!(unsafe { direct_of(core::ptr::null()) }.is_null(), "null region gives a null direct");
+}
+
+/// The debug guards catch the mistake that actually happens: a caller that forgot the `direct` branch and
+/// narrowed a window region with `direct_of`, or vice versa. Release builds compile the asserts away, so the
+/// tests exist only for debug. They cannot be exercised on a real mismatched object without first reading a
+/// field of the wrong type, which is the UB the helper's contract exists to avoid, so each feeds a region
+/// whose only purpose is to be readable and correctly tagged on one side.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "region.direct is set, so this is a Direct not a Window")]
+fn window_of_rejects_a_direct_region() {
+    let mut d = Box::new(Direct {
+        region: Region::new(),
+        next: None,
+        prev: None,
+        capacity: 0,
+        cache_bin: 0,
+        live: core::sync::atomic::AtomicBool::new(false),
+        temporal: false,
+        deferred: Deferred::new(),
+    });
+    d.region.direct = true;
+    let _ = unsafe { window_of(core::ptr::addr_of!(d.region)) };
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "region.direct is clear, so this is a Window not a Direct")]
+fn direct_of_rejects_a_window_region() {
+    let bw = BackedWindow::new();
+    let _ = unsafe { direct_of(core::ptr::addr_of!(bw.w.region)) };
+}
+
+/// End to end against a genuinely published window: `lookup` gives back the inner region address, and narrowing
+/// it must reach the window `new_small` actually allocated. This is the case the helpers exist for, and it uses
+/// the real publication path rather than a hand-made address, so it also proves `publish` stores the field
+/// address and not the outer object.
+#[test]
+fn lookup_then_narrow_reaches_the_published_window() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(41).expect("a class-41 grant");
+        let (w, _at, _units) = grant_of(r);
+        let found = crate::region::lookup((*w).region.base);
+        assert!(!found.is_null(), "the published window must resolve its own base");
+        let narrowed = window_of(found);
+        assert_eq!(narrowed.cast_mut(), w, "lookup + window_of must reach the granting window");
+        // The narrowed window is usable, not just address-equal: run_at through it finds the granted run, and
+        // the region reached through it is the very region lookup indexed on.
+        assert_eq!((*narrowed).region.base, (*w).region.base, "same region either way");
+        let p = (*w).region.base.cast_const();
+        let back =
+            ArenaState::run_at(&mut *w, p).expect("the granted run's first page is published");
+        assert_eq!(back.as_ptr(), r.as_ptr(), "narrowing lands on the window the grant came from");
         drain_windows(&mut st);
     }
 }
