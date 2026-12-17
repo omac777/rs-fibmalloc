@@ -126,7 +126,7 @@ Re-run it rather than trusting this table; the command is in §11.
 | 462–467 | `spill_hot` | U3b | port (pulled forward with `take_parked`, lane §2 item 4) |
 | 470–481 | `vacate_slot` | U3b | port (pulled forward; `release_run`+`list_run` are its floor) |
 | 484–491 | `cache_slot` | U4 | port |
-| 494–497 | `store_slot` | U3b | port (pulled forward; bottoms out in `Magazine::put`, `runs.rs:655`) |
+| 494–497 | `store_slot` | U3b | port (pulled forward; bottoms out in `Magazine::put`, `runs.rs:677`) |
 | 500–525 | `take_slot` | U4 | port |
 | 528–533 | `small` | U4 | port |
 | 536–549 | `take_parked` | U3b | port; with `spill_hot`->`store_slot`->`vacate_slot` as one chain |
@@ -220,7 +220,7 @@ doctor-only bodies that get skipped. Net port targets: **80**.
 | 48–53 | `struct last_slot { ptr, run, slot, available } hot` | `HotSlot` struct field | `hot{}` is value-initialised |
 | 55–58 | `struct run_hint { tag, run }` | `RunHint { tag: usize, run: Option<NonNull<Run>> }` | tag 0 = empty (`:56` comment) |
 | 61 | `alignas(64) hints[hint_count]` | aligned array field | sites `:75`, `:412`, `:1014` |
-| 78 | `recent[__fib_classes_by_size.count]` | `[Magazine; CLASS_MAGAZINES]` | `runs::CLASS_MAGAZINES` (`runs.rs:102`), `runs::Magazine` alias (`runs.rs:627`/`:630`) |
+| 78 | `recent[__fib_classes_by_size.count]` | `[Magazine; CLASS_MAGAZINES]` | `runs::CLASS_MAGAZINES` (`runs.rs:102`), `runs::Magazine` alias (`runs.rs:649`/`:652`) |
 | 79–83 | `hot_enabled`, `window_limit` | `const bool` / `const usize` | needs 10 new config switches, §2.3 |
 | 84 | `__mpsc_free_queue<64> inbox` | `MpscFreeQueue<64>` | `mpsc.rs:175`; the lane doc notes capacity 64 comes from here |
 | 85 | `atomic_token<usize> pending` | `AtomicUsize` | §5 thread-role table |
@@ -503,9 +503,9 @@ unable-to-borrow gate here a state failure, and that distinction is the caller's
 | line | access | field | function | Rust |
 |---|---|---|---|---|
 | 109 | store, `release` | `usize&` counter | `account` | `AtomicUsize::store(Release)`, §3 |
-| 347 | store, `release` | `w->start[i]` (`u16`) | `publish_run` | `AtomicU16::store(Release)`; `runs.rs:483` declares `start: [AtomicU16; FIB_UNITS]` already |
+| 347 | store, `release` | `w->start[i]` (`u16`) | `publish_run` | `AtomicU16::store(Release)`; `runs.rs:505` declares `start: [AtomicU16; FIB_UNITS]` already |
 | 419 | store, `release` | `w.start[i]` (`u16` = 0) | `release_run` | same |
-| 627 | store, `release` | `d->live` (`bool`) | `dedicated` | `Direct::live: AtomicBool` (`runs.rs:554`), `store(Release)` |
+| 627 | store, `release` | `d->live` (`bool`) | `dedicated` | `Direct::live: AtomicBool` (`runs.rs:576`), `store(Release)` |
 | 670 | load, `acquire` | `w->start[page]` | `run_at` | `AtomicU16::load(Acquire)` |
 | 679 | load, `acquire` | `d->live` | `extent` | `load(Acquire)` |
 | 756 | store, `release` | `d.live` = false | `release` | `store(Release)` |
@@ -695,7 +695,7 @@ which returns exactly five sites. Three change a struct's size; two are function
 |---|---|---|---|
 | `fib_runs.hpp:63` `__fib_claims<Scrub>` | `zero_on_free \|\| poison_on_free \|\| full_on_free` at `:97` | yes: `usize sizes[128]` at `:77`, in the `<true>` specialisation opening at `:76` | zero-sized `runs::Claims` (`runs.rs:255`); the flags are `pub const` in `config.rs`, all false |
 | `fib_runs.hpp:102` `__fib_lengths<Enabled>` | `__default_redzone` at `:143` | yes: `u16 requested[128]` at `:116` | zero-sized `runs::Lengths` (`runs.rs:217`); `REDZONE` is a `pub const` |
-| `fib_runs.hpp:185` `__fib_magazine<Batch>` | `__fib_run_batch` at `arena.hpp:78` | yes: ~1160 B stack form vs 24 B batch form | **cargo feature `run-batch`** (`fibmalloc-core/Cargo.toml:17-23`), surfaced as the `runs::Magazine` alias (`runs.rs:626-630`); `config::RUN_BATCH` (`config.rs:141`) just reports which one resolved |
+| `fib_runs.hpp:185` `__fib_magazine<Batch>` | `__fib_run_batch` at `arena.hpp:78` | yes: ~1160 B stack form vs 24 B batch form | **cargo feature `run-batch`** (`fibmalloc-core/Cargo.toml:17-23`), surfaced as the `runs::Magazine` alias (`runs.rs:648-652`); `config::RUN_BATCH` (`config.rs:141`) just reports which one resolved |
 | `arena.hpp:1219` `template<bool Whole = true>` (`evict`) | call site, not config | no | ordinary generic fn parameter |
 | `malloc.hpp:401` `template<bool Temporal>` (`__aligned_grant`) | call site, not config | no | not a switch; no arena state depends on it |
 
@@ -706,7 +706,7 @@ between two forms **both of which a build might legitimately want** becomes a ca
 changes a type's size and so has to happen before compilation (`fibmalloc-core/Cargo.toml:21-22` says exactly this). The enum
 that would let a const pick at runtime was tried and rejected for the magazine: it forces both arms to the
 larger size, a 48x difference in a cache structure, and clippy's `large_enum_variant` is what caught it
-(`runs.rs:620-625`).
+(`runs.rs:642-647`).
 
 For `arena.rs` this means: `lengths` and `claimed` are zero-sized members following `runs.rs`, and
 `recent[CLASS_MAGAZINES]` uses `runs::Magazine`, which is already the feature-resolved alias. There is nothing
