@@ -851,3 +851,134 @@ killable:
 is the units the plan sequences after this pair, and **phase 5 must not start until the user has done the
 kernel upgrade** (recorded as a standing preference, and restated here because a resume from section 14
 alone would not carry the gate forward).
+
+*Superseded the same day.* `bin` was the other dependency-clean U5 unit and it is now landed too; see
+section 16. The phase-5 gate sentence above still holds.
+
+## 16. U5 `bin` landed, and the MSRV trap that a bare `rustc` probe cannot see
+
+Three commits: `1539b15` (the port, `arena.rs:3782`-`:3788`), `a21762f` (eleven tests), and `0f166f8`
+(the harness). Gates at `0f166f8`: `cargo test -p fibmalloc-core --lib` 279 passed, `--all-features` 278
+(the one-test gap is the pre-existing feature-gated batching test, not this battery), `cargo fmt --check`
+clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, `check-cited-drift` 267 lines
+drifted=0, and the sweep at killed=24 / survived=3 / unclassified=0 over 27 mutants with both files restored.
+
+`bin` (`arena.hpp:597`-`:601`) is `static unsigned bin(usize size) { return micron::log2_floor(size); }`, so
+the whole unit is one expression. It was the last dependency-clean thing in U5 once section 14's blocker
+claims were corrected: `cache_whole` waits on `purge` (U11), and `dedicated` and `drop_direct` wait on
+`ValueInitialised for Direct`, which waits on the `cache_bin` `usize`-vs-`unsigned` divergence reported to
+`runs.rs`.
+
+### 16.1 The MSRV finding, which is the reason the body looks the way it does
+
+The body is `((usize::BITS - size.leading_zeros()) as i32 - 1) as u32`, not the shorter
+`(size.bit_width() as i32 - 1) as u32`. Both compute the same value; the second is what was written first,
+and clippy rejected it. The measured diagnostic is:
+
+> current MSRV (Minimum Supported Rust Version) is `1.95.0` but this item is stable in a `const` context since
+> `1.97.0`
+
+So the workspace's `rust-version = 1.95` (`Cargo.toml:8`, inherited at `fibmalloc-core/Cargo.toml:6`) is what
+makes the intrinsic unusable in a `const fn`, and `clippy::incompatible_msrv` fires under `-D warnings`. The
+substituted form is exactly what the micron table already prescribes for `bit_width`:
+`fibmalloc-micron-dependency-sam.md:147` lists `BITS - leading_zeros()` for `bit_width` and reserves `ilog2()`
+for `log2_floor`, so the body mirrors both the C++ (`sizeof(T) * 8 - countl_zero(x)`, `bits.hpp:509`) and this
+repo's own mapping table. Not a workaround layered on the port - the table was right and I ignored it.
+
+What is worth keeping from this is *why the probe missed it*. The pre-landing check was a standalone
+`rustc -O` compile of a scratch file, and it passed. A bare `rustc` invocation does not read
+`rust-version`, so it cannot reproduce this class of error at all - only `cargo clippy` inside the workspace
+can. Any future probe that wants to clear a `const`-stable API has to run through the workspace, not as an
+isolated file. Recorded here because the mistake is easy to repeat: the exact sequence was "measured
+const-callability, saw it work, wrote it down as verified, and the gate disagreed."
+
+The replacement form is closer to the C++ rather than merely legal: micron's `bit_width` is literally
+`sizeof(T) * 8 - countl_zero(x)` (`bits.hpp:509`), so the body mirrors the source line for line.
+
+### 16.2 Why not `ilog2`, measured
+
+The micron dependency table maps `log2_floor` to `usize::ilog2` (`fibmalloc-micron-dependency-sam.md:147`),
+and that mapping is not total:
+
+- `ilog2(0)` **panics** (`argument of integer logarithm must be positive`) where `log2_floor(0)` returns
+  `u32::MAX`, because `bit_width(0)` is 0 and the C++ subtracts 1 in `int` before converting to `unsigned`.
+- `checked_ilog2(..).unwrap_or(..)` is not const-callable: `E0658 cannot call conditionally-const method
+  Option::<u32>::unwrap_or`.
+- `checked_ilog2(..).map_or(..)` is **also** not const-callable, `E0658` on `Option::<u32>::map_or`, because the
+  default is a closure. This contradicts what the first version of the `bin` doc comment claimed; the mutant
+  sweep is what caught it, which is the argument for keeping the harness rather than trusting the prose.
+- `match size { 0 => u32::MAX, _ => size.ilog2() }` is const-callable and MSRV-clean and correct, and was
+  passed over only because it invents a special case for an input the C++ handles uniformly.
+
+Measured agreement between the chosen form and the `match`/`ilog2` form: zero differences over
+`0..200_000`, and zero at every power-of-two boundary `2^k - 1, 2^k, 2^k + 1` for all k, on both
+`rustc 1.102.0-nightly` and the pinned `stable-riscv64gc` 1.100.1.
+
+### 16.3 Deviation 1: zero returns `u32::MAX`, and that is deliberate
+
+`bin(0)` is `u32::MAX`. It is not a sentinel anyone may consume: the only real reader is
+`direct_cache[bin(size)]` in `dedicated` (`:622`-`:623`), and `direct_cache` has `DIRECT_CACHE_BINS` = 64
+entries, so `u32::MAX` is out of bounds. It is unreachable because `allocate` returns early on `!n` (`:827`)
+and `:848` calls `bin(c.len / __fib_unit + 1)`, whose `+ 1` keeps the argument positive. Clamping to 0 was
+rejected because it would turn a should-not-have-been-asked request into a real bin-0 allocation, while the
+faithful value fails loudly at the index. No `debug_assert`, because the value is defined behaviour, not a
+provable caller error.
+
+### 16.4 What the harness learned, beyond the kill count
+
+`scripts/mutate-bin-sam.py` needed a three-way classification that the other harnesses do not, and that was
+forced by a measurement. The first sweep reported 12 of 21 mutants as `BAD-MUT`, which the existing convention
+means "invalid, not a real mutant." They were not invalid: because `bin` is `const` and
+`bin_is_const_callable` feeds it into a `static` array length, a wrong value fails *at compile time*. The
+classifier could not tell "caught early by the battery" from "not expressible," so it hid twelve kills. The
+three buckets are now `KILLED-RUNTIME` (a test failed), `KILLED-CONST` (compile error in `arena_test.rs`, i.e.
+the battery caught it earlier), and `KILLED-NOTCONST` (compile error in `arena.rs`, i.e. `const`-ness itself
+rejected the spelling).
+
+Then every const-side kill is re-run with the oracles neutered - `bin_is_const_callable` rewritten to read its
+values at runtime - so the sweep also answers "would the runtime battery catch this without the const test?"
+It would, for all but one: **`bin: drop const` survives every runtime test**, which is the cleanest possible
+statement of what that test buys. It is an independent path, not a substitute for assertions, and this is the
+evidence for that claim rather than an assumption.
+
+The three survivors are all `[equiv]` with a measurement behind each:
+
+- `intrinsic bit_width instead of the identity`: same value on every input. This is the mutant that proves
+  deviation 3 (the spelling) costs behaviour nothing, and it is also exactly the spelling clippy rejects for
+  const-MSRV reasons, so the survivor and the MSRV finding are the same fact seen twice.
+- `u32 wrapping_sub, no signed intermediate`: `bit_width()` already returns `u32` and its range is 0..=64, so
+  the C++ `static_cast<int>` is a no-op over the whole domain and both routes land on `u32::MAX` at zero.
+- `saturating_sub on the signed intermediate`: differs from `- 1` only if the value could pass `i32::MIN`.
+
+Two harness bugs were found by running it, not by reading it, and both are the same bug class as the stale
+citations in section 14:
+
+- A pinned `[LO, HI]` range whose lower bound sat at the `pub fn` line *included the in-body comment*, which
+  mentions `BITS`. The `u32::BITS not usize::BITS` mutant matched that prose, changed nothing executable, and
+  was reported as a **survivor** - a fake gap. Fixed by discovering coordinates from exact line text and
+  aborting at startup unless `bin`'s signature and body each match exactly once.
+- A hardcoded body line went stale the moment the doc comment grew by three lines, so the first re-run
+  mutated the wrong function entirely until the assert caught it.
+
+`bin: u32::BITS` also exposed a subtler version of the same trap: written as `u32::BITS as usize`, the mutant
+fails a *type* check rather than a value check, so it would have been counted as a kill for the wrong reason.
+`usize::BITS` has type `u32`, so the type-correct comparison is `u32::BITS - size.leading_zeros()`, which now
+dies on the value.
+
+The final sweep is 27 mutants: killed=24, survived=3, unclassified=0, both files restored. Of the kills,
+KILLED-RUNTIME=3, KILLED-CONST=10, KILLED-NOTCONST=11.
+
+### 16.5 Phase-4 state after `bin`
+
+U5 is down to `cache_whole`, `drop_direct`, and `dedicated`. All three are blocked, and for two different
+reasons: `cache_whole` on `purge` (U11), `drop_direct` and `dedicated` on `ValueInitialised for Direct`, which
+is blocked on the `runs.rs` `cache_bin` width. Nothing dependency-clean is left in U5.
+
+Of the U6 set (`run_at`, `extent`, `temporal_key`, `forget_temporal`, `quarantine_run`, `release`),
+`temporal_key` is the cheapest next unit: it is pure and its tables (`FIB_UNIT`, `FIB_DIRECT_LIMIT`, `RANKS`,
+the class tables) are already ported. `run_at` and `extent` look dependency-clean too but need careful
+region/window/direct discrimination and pointer casting. `release` is 107 lines and the core free path; it
+should not be started while it is the only thing in sight.
+
+**Phase 5 must not start until the user has done the kernel upgrade.** That gate is unchanged and it is
+absolute: finishing phase 4 means stopping and reporting, not continuing into phase 5.
