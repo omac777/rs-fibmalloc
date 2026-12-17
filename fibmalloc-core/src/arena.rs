@@ -3728,14 +3728,18 @@ impl ArenaState {
     /// converted to `unsigned`.
     ///
     /// The first version of this line used [`usize::bit_width`] instead, which is the same value spelled
-    /// shorter. It was replaced because clippy's `incompatible_msrv` rejected it: `usize::bit_width` has
-    /// been stable since 1.87 but only *const*-stable since 1.97, and the workspace pins
-    /// `rust-version = 1.95` (`Cargo.toml:8`), which `fibmalloc-core` inherits
-    /// (`fibmalloc-core/Cargo.toml:6`). The probe that seemed to clear it ran on the host's
-    /// `rustc 1.100.1`, which is why it passed there and failed the gate here - a standalone `rustc`
-    /// compile does not read `rust-version`, so it cannot see this class of error at all. Measured
-    /// after the change: `cargo clippy -p fibmalloc-core` reports zero `incompatible_msrv` for this
-    /// line, and the battery is unchanged at 11 passed.
+    /// shorter. It was replaced because clippy's `incompatible_msrv` rejected it, with the measured
+    /// diagnostic "current MSRV (Minimum Supported Rust Version) is `1.95.0` but this item is stable in a
+    /// `const` context since `1.97.0`". The workspace pins `rust-version = 1.95` (`Cargo.toml:8`), which
+    /// `fibmalloc-core` inherits (`fibmalloc-core/Cargo.toml:6`). The probe that seemed to clear it ran on
+    /// the host's `rustc 1.100.1`, which is why it passed there and failed the gate here - a bare `rustc`
+    /// invocation does not read `rust-version`, so it cannot see this class of error at all. Measured after
+    /// the change: `cargo clippy -p fibmalloc-core` reports zero `incompatible_msrv`, and the battery is
+    /// unchanged at 11 passed.
+    ///
+    /// `BITS - leading_zeros` is also what this repo's own micron table already prescribes for `bit_width`
+    /// (`fibmalloc-micron-dependency-sam.md:147`), which reserves `ilog2()` for `log2_floor`. The table said
+    /// so first; I read `ilog2` as the mapping for the whole pair and did not check the second column.
     ///
     /// This spelling also needs no zero guard. `leading_zeros(0)` is the full width (64), so
     /// `bit_width(0)` comes out as `64 - 64 = 0` directly from the arithmetic; micron's
