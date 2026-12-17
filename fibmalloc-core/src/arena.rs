@@ -497,7 +497,7 @@ pub struct HotSlot {
 /// page must not advertise a function no outside caller can use.
 ///
 /// Not a `Default` bound, and the reason is narrower than it looks. `T{}` for these two types means *every
-/// member takes its brace-or-equal initialiser*, and for the ported types `Window::new()` (`runs.rs:504`) and
+/// member takes its brace-or-equal initialiser*, and for the ported types `Window::new()` (`runs.rs:526`) and
 /// its components that state happens to be **all bits zero** - `FIB_NIL` is 0 (`config.rs:57`), so
 /// `FibTree::new()`'s `heads: [FIB_NIL; 16]` (`tree.rs:99`) is zero, `state::INACTIVE` is 0 (`tree.rs:57`), and
 /// every `Run::new()` member (`runs.rs:346`) is zero or null. So this is not a "value-init differs from
@@ -517,7 +517,7 @@ pub trait ValueInitialised: Sized {
 }
 
 impl ValueInitialised for Window {
-    /// `Window::new()` (`runs.rs:504`) is already the field-for-field `__fib_window{}`
+    /// `Window::new()` (`runs.rs:526`) is already the field-for-field `__fib_window{}`
     /// (`fib_runs.hpp:284`-`:294`), including `region: Region::new()` for the base class and
     /// `tree: FibTree::new()`. Nothing to add.
     fn value_initialised() -> Self {
@@ -527,17 +527,17 @@ impl ValueInitialised for Window {
 
 // `Direct` is the second instantiation (`:642`) and deliberately has NO `ValueInitialised` impl yet, because
 // `runs.rs` gives `Direct` no constructor and no `Default` (`grep -n "impl Direct" runs.rs` is empty) and one
-// member's `{}` state is not yet agreed. The field set itself is fine - `runs.rs:533`-`:560` matches
+// member's `{}` state is not yet agreed. The field set itself is fine - `runs.rs:555`-`:582` matches
 // `fib_runs.hpp:308`-`:315` member for member (`region`, `next`, `prev`, `capacity`, `cache_bin`, `live`,
 // `temporal`, `deferred`), so nothing is omitted. What is open:
 //
 //   1. `live`. `__fib_direct` declares `bool live{}, temporal{}` (`fib_runs.hpp:312`), so value-initialisation
 //      is false, and the arena then sets it explicitly at `:647` (`d->live = true;`) *after* `capacity` and
-//      `cache_bin` are filled in. `runs.rs:549`-`:554` chose `AtomicBool` for `live` so the cross-thread acquire
+//      `cache_bin` are filled in. `runs.rs:571`-`:576` chose `AtomicBool` for `live` so the cross-thread acquire
 //      loads compile, which is right, but it means a `{}` direct must start `false` and be published by the
 //      caller. `Direct::new()` therefore cannot be written as a guess about which side of `:647` the constructor
 //      is on.
-//   2. `cache_bin`. The C++ is `unsigned` (`fib_runs.hpp:311`, 4 bytes) where `runs.rs:543` has
+//   2. `cache_bin`. The C++ is `unsigned` (`fib_runs.hpp:311`, 4 bytes) where `runs.rs:565` has
 //      `pub cache_bin: usize` (8 bytes). That is a 4-byte divergence inside a struct the arena obtains from
 //      `metadata<__fib_direct>()` at `:642` and unmaps by `sizeof(*d)` at `:885`, so the size feeds straight
 //      into a `munmap` length. Not this lane's file, and not something to assert a number for; reported to the
@@ -902,9 +902,9 @@ pub struct ArenaState {
     /// 129 would add roughly 120 KB per arena, since each [`crate::runs::StackMagazine`] is `MAGAZINE_DEPTH`
     /// triples of a pointer, a `NonNull<Run>` and a `u32`.
     ///
-    /// Element type is `runs::Magazine`, the cargo-feature-resolved alias (`runs.rs:626`-`:630`), because the
+    /// Element type is `runs::Magazine`, the cargo-feature-resolved alias (`runs.rs:648`-`:652`), because the
     /// stack form is ~1160 bytes and the batch form 24, and an enum holding both would force every entry to
-    /// 1160. That reasoning is recorded at `runs.rs:617`-`:625` and is the reason this is not an enum here.
+    /// 1160. That reasoning is recorded at `runs.rs:639`-`:647` and is the reason this is not an enum here.
     pub recent: [Magazine; crate::runs::CLASS_MAGAZINES],
 
     /// `:84` `__mpsc_free_queue<64> inbox{}`: the cross-thread free inbox.
@@ -992,7 +992,7 @@ impl ArenaState {
             hot: HotSlot::default(),
             hints: HintTable::new(),
             // `const { ... }` rather than a plain repeat expression: `StackMagazine` is not `Copy`
-            // (`runs.rs:591`), and an array repeat needs either `Copy` or a const block.
+            // (`runs.rs:613`), and an array repeat needs either `Copy` or a const block.
             recent: [const { Magazine::new() }; crate::runs::CLASS_MAGAZINES],
             inbox: MpscFreeQueue::new(),
             pending: AtomicUsize::new(0),
@@ -2047,7 +2047,7 @@ impl ArenaState {
     ///    described under the signature: compared only, never dereferenced.
     /// 2. `micron::atom::store(&w.start[i], u16{0}, release)` becomes
     ///    `w.start[i].store(0, Ordering::Release)`; `start` is already `[AtomicU16; FIB_UNITS]`
-    ///    (`runs.rs:483`).
+    ///    (`runs.rs:505`).
     /// 3. `r.node = 0` (`:429`) happens *before* the discard call rather than after it, so no borrow of
     ///    `r` is live across a step that can unmap its backing. Upstream can interleave freely; we
     ///    cannot, and the observable order is unchanged because nothing reads `r` after `:429`.
@@ -2250,7 +2250,7 @@ impl ArenaState {
             Self::account(&self.free_pages, free + units);
         }
 
-        // `:426`-`:427`. Both counters are `u16` (`runs.rs:485`, `:487`) and both go down by amounts
+        // `:426`-`:427`. Both counters are `u16` (`runs.rs:507`, `:509`) and both go down by amounts
         // the grant itself added, so a borrow past zero means the bookkeeping was already wrong; the
         // saturating form is chosen for the same reason `park`'s count is (`arena.rs:1973`-`:1975`) - a
         // clamped counter stalls reclaim, a wrapped one can discard a window that still has runs on it.
@@ -2316,7 +2316,7 @@ impl ArenaState {
     ///   release. A field that looks authoritative but is only correct on one path is worse than no field,
     ///   because the `==` test reads as a complete check.
     /// - Slot containment is a layout fact rather than a convention: a window owns exactly one run per unit,
-    ///   `runs: [Run; FIB_UNITS]` (`runs.rs:475`), so `p` is in `w` iff `p == &raw w.runs[i]` for some `i`.
+    ///   `runs: [Run; FIB_UNITS]` (`runs.rs:497`), so `p` is in `w` iff `p == &raw w.runs[i]` for some `i`.
     ///   It cannot go stale, because nothing has to remember to maintain it.
     /// - Containment is also the only question that *can* be answered for a magazine slot, where `node` may
     ///   already be zeroed while the pointer survives.
@@ -2458,12 +2458,12 @@ impl ArenaState {
             self.hints.clear_all();
         }
 
-        // `:1237`. `Magazine::evict` takes `impl Fn` by value (`runs.rs:693`), so `classify` is moved into
+        // `:1237`. `Magazine::evict` takes `impl Fn` by value (`runs.rs:715`), so `classify` is moved into
         // each magazine rather than borrowed; it is `Copy` - it captures only integers and one pointer - which
         // is what lets the same closure serve every magazine and still be live for the passes below.
         //
         // This pass has to come before the page walk, for a reason unrelated to borrows: `Magazine::evict`
-        // writes `used` and `vacant_bits` through the run pointers it holds (`runs.rs:703`-`:705`), so it
+        // writes `used` and `vacant_bits` through the run pointers it holds (`runs.rs:725`-`:727`), so it
         // needs those runs still intact, and the page walk is what starts clearing run state.
         for m in self.recent.iter_mut() {
             m.evict(classify);
@@ -3036,7 +3036,7 @@ impl ArenaState {
     // `docs-sam/fibmalloc-arena-lane-sam.md` section 2 item 4: `take_parked` is the only consumer of
     // a parked run and it reaches `spill_hot` -> `store_slot` -> `vacate_slot`, so those three come
     // with it to close the dependency chain inside one build step rather than leaving a `TODO(U4)`
-    // hole in the middle of U3. `store_slot` bottoms out in `Magazine::put` (`runs.rs:655`, already
+    // hole in the middle of U3. `store_slot` bottoms out in `Magazine::put` (`runs.rs:677`, already
     // shipped) and `vacate_slot` in `release_run`/`list_run` (both already landed above), so nothing
     // new state is introduced; the only new field reads are `r.magazine`, `r.used`, `r.retired`,
     // `r.vacant_bits` and `r.window`, all U1 storage.
@@ -4108,7 +4108,7 @@ impl ArenaState {
 ///
 /// Upstream needs no arithmetic here: `__fib_window` *inherits* `__fib_region` (`fib_runs.hpp:284`), and the
 /// base subobject of a single-inheritance class sits at offset 0, so a `__fib_window *` and its `__fib_region`
-/// address are the same number. This port composes instead (`Window { region, .. }`, `runs.rs:460`) and gives
+/// address are the same number. This port composes instead (`Window { region, .. }`, `runs.rs:482`) and gives
 /// `Window` no `#[repr(C)]`, so the field lands wherever the compiler chooses - and it chose *not* 0. The
 /// 40-byte `region` sits after the 143 KB `runs` array even though it is the first declared field. That is why
 /// [`ArenaState::run_at`] takes a `&mut Window` rather than a region pointer, and why every unit that starts
