@@ -202,10 +202,10 @@ fn index_finds_every_slot_and_rejects_the_gaps() {
 /// A pointer *below* a run's first slot address must be rejected, not panic. Upstream computes
 /// `usize d = uintptr_t(p) - uintptr_t(address)` (`fib_runs.hpp:168`), so a below-address `p` wraps to a huge
 /// offset and the exact-offset test fails; the answer is -1. The port originally wrote that as a plain `-`,
-/// which panics on the same input in a debug build. `ArenaState::extent` reaches `index` through `run_at`,
-/// and a pointer in a run's header band resolves to the run while still sitting below `address`, so -1 is a
-/// value the public query path can ask for. Measured before the fix: `index(base-1)`, `(base-32)` and
-/// `(base-4096)` each panicked with "attempt to subtract with overflow" at `runs.rs:438`.
+/// which panics on the same input in a debug build. Reachability through `extent` depends on `FIB_HEAD` being
+/// nonzero (see the deviation note on [`Run::index`]); these fixtures set `address` directly, so they pin the
+/// semantics regardless of profile. Measured before the fix: `index(base-1)`, `(base-32)` and `(base-4096)`
+/// each panicked with "attempt to subtract with overflow" on the offset computation.
 #[test]
 fn index_below_the_run_address_is_minus_one_not_a_panic() {
     const SLOTS: u16 = 40;
@@ -214,10 +214,11 @@ fn index_below_the_run_address_is_minus_one_not_a_panic() {
         let mut backing = vec![0u8; usize::from(SLOTS) * stride];
         let base = backing.as_mut_ptr();
         let r = run_at(SLOTS, stride, base);
-        // `wrapping_sub` on the address, because a pointer one below the allocation is not in bounds of any
-        // real object; the arithmetic under test is the offset inside `index`, which never dereferences.
         for delta in [1usize, 2, 32, stride, 4096] {
-            let p = unsafe { base.wrapping_sub(delta) };
+            // `wrapping_sub` is a safe method on pointers; the deliberate choice, not an in-bounds
+            // requirement. A pointer one below the allocation is not in bounds of any real object, and
+            // `index` never dereferences, it only takes the difference.
+            let p = base.wrapping_sub(delta);
             assert_eq!(
                 r.index(p),
                 -1,
