@@ -7087,3 +7087,407 @@ fn lookup_then_narrow_reaches_the_published_window() {
         drain_windows(&mut st);
     }
 }
+
+// --------------------------------------------------------------------------- U9: extent (`arena.hpp:674`-`:685`)
+//
+// `extent` answers "how many bytes is the allocation at p", with 0 standing for "not ours". It is the first
+// real consumer of U8's narrowing helpers, and it is reached from `__size_of_alloc` (`:1131`), which takes no
+// gate. So the fixtures here deliberately avoid `&mut` access to the window where the port's own contract does
+// not need it: `run_at_shared` is exercised through `&Window`, and the tests below compare it against the
+// mutable `run_at` to keep the two from drifting apart.
+//
+// Miri policy is the same as for U8 above, extended with this section's prefix:
+//
+//   MIRIFLAGS=-Zmiri-strict-provenance \
+//     cargo +nightly miri test -p fibmalloc-core --lib -- \
+//       arena::arena_test::narrowing arena::arena_test::window_of arena::arena_test::direct_of \
+//       arena::arena_test::extent arena::arena_test::run_at_shared
+//
+// The one real-mapping test (`extent_matches_a_published_small_grant`) is excluded for the same reason
+// `lookup_then_narrow_reaches_the_published_window` is: Miri refuses the `PROT_NONE` arena mapping.
+
+/// A `Direct` with its region tagged and based, for the extent tests that need a live large grant without
+/// going through `dedicated` (still blocked on `ValueInitialised for Direct`). A literal rather than a cast of
+/// byte storage, for the alignment reason recorded in `direct_of_walks_back_to_the_enclosing_direct`.
+fn direct_fixture(base: *mut u8, capacity: usize, live: bool) -> Box<Direct> {
+    let mut d = Box::new(Direct {
+        region: Region::new(),
+        next: None,
+        prev: None,
+        capacity,
+        cache_bin: 0,
+        live: core::sync::atomic::AtomicBool::new(live),
+        temporal: false,
+        deferred: Deferred::new(),
+    });
+    d.region.direct = true;
+    d.region.base = base;
+    d
+}
+
+/// The read-only locator and the mutable one must agree. Upstream has a single function here; the port has two
+/// because `extent` cannot fabricate `&mut Window`, and that split is only safe if the copies cannot drift. This
+/// is the pin that replaces the shared body a common helper would have given.
+#[test]
+fn run_at_shared_and_run_at_agree_on_every_page() {
+    let mut bw = BackedWindow::new();
+    // Three marker layouts: nothing published, a run at page 0, and a wide run in the middle whose interior
+    // pages carry the same marker. All FIB_UNITS pages are queried under each.
+    let layouts: [(usize, usize); 3] = [(0, 0), (1, 1), (40, 17)];
+    for &(at, units) in &layouts {
+        if units != 0 {
+            bw.mark(at, units);
+        }
+        for page in 0..FIB_UNITS {
+            let p = bw.addr(page);
+            // Bound the marker so the shared call's debug assertion on `page` is the only gate being tested,
+            // not an out-of-range run index.
+            let want = if units != 0 && page >= at && page < at + units {
+                Some(bw.run_ptr(at) as *const Run)
+            } else {
+                None
+            };
+            let shared = ArenaState::run_at_shared(&bw.w, p).map(core::ptr::from_ref);
+            assert_eq!(shared, want, "layout ({at},{units}) page {page}: shared locator");
+            // Same page through the mutable form, which is the code U7's harness swept.
+            let mutable = ArenaState::run_at(&mut bw.w, p).map(|n| n.as_ptr() as *const Run);
+            assert_eq!(
+                shared, mutable,
+                "layout ({at},{units}) page {page}: shared and mutable must not diverge"
+            );
+        }
+        if units != 0 {
+            // Un-mark for the next layout, so each case starts from a known table.
+            for slot in &mut bw.w.start[at..at + units] {
+                slot.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Deviation 2's shared counterpart: an unpublished page finds nothing, in the read-only form too.
+#[test]
+fn run_at_shared_unpublished_page_is_none() {
+    let bw = BackedWindow::new();
+    for page in [0usize, 64, FIB_UNITS - 1] {
+        assert!(
+            ArenaState::run_at_shared(&bw.w, bw.addr(page)).is_none(),
+            "an all-zero start[] finds nothing at {page}"
+        );
+    }
+}
+
+/// The exact page-count boundary, for the read-only form. This is deliberately a second test rather than a
+/// reuse of `run_at_exactly_one_page_past_the_window_is_rejected`: `run_at_shared` is a copy of `run_at`'s
+/// body, so it needs its own bound pinned, and `extent` calls *this* one. An off-by-one to `<=` lets
+/// `page == FIB_UNITS` through and reads one past `start`, which is a bogus run rather than a refusal.
+///
+/// The two failure modes are told apart by message, the same way U7 does it: correct code fails the debug
+/// assert ("not inside the window"), the `<=` mutant reaches the array first and panics "index out of
+/// bounds". A release build has no assert, so the bounds check on the slice index is what refuses - and
+/// that check is unconditional in Rust, unlike arithmetic overflow checks, so the release expectation holds.
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "not inside the window"))]
+#[cfg_attr(not(debug_assertions), should_panic(expected = "index out of bounds"))]
+fn run_at_shared_exactly_one_page_past_the_window_is_rejected() {
+    let mut bw = BackedWindow::new();
+    // Mark every real page, so if the bound wrongly admitted page FIB_UNITS the one-past-the-array marker
+    // read is the only thing between the mutant and returning some unrelated run.
+    bw.mark(0, FIB_UNITS);
+    let past = unsafe { bw.base.add(FIB_UNITS * FIB_UNIT) } as *const u8;
+    let _ = ArenaState::run_at_shared(&bw.w, past);
+}
+
+/// Below `base` the wrapping offset yields a page vastly larger than `FIB_UNITS`, so the bound rejects it and
+/// the failure is attributed to the window contract. Written as a plain subtract instead - the mutation this
+/// pins - the panic would come from the arithmetic in a debug build and be about overflow rather than about
+/// the caller, which is why the port wraps. Same separating-message technique U7 uses.
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "not inside the window"))]
+#[cfg_attr(not(debug_assertions), should_panic(expected = "index out of bounds"))]
+fn run_at_shared_address_below_base_is_a_contract_violation() {
+    let bw = BackedWindow::new();
+    // `wrapping_sub` on a raw pointer is a safe method. `sub` would itself be UB here, one page below the
+    // first byte of the allocation, even though nothing dereferences the result.
+    let below = bw.base.wrapping_sub(FIB_UNIT) as *const u8;
+    let _ = ArenaState::run_at_shared(&bw.w, below);
+}
+
+/// The same boundary seen through `extent`, which is the path a real caller uses: a size query must refuse
+/// an address outside the window rather than report a neighbour's run. Same separating message as above,
+/// because `extent` inherits the bound from the locator it calls.
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "not inside the window"))]
+#[cfg_attr(not(debug_assertions), should_panic(expected = "index out of bounds"))]
+fn extent_past_the_window_is_a_contract_violation() {
+    let mut bw = BackedWindow::new();
+    bw.mark(0, FIB_UNITS);
+    let region: *const Region = core::ptr::addr_of!(bw.w.region);
+    let past = unsafe { bw.base.add(FIB_UNITS * FIB_UNIT) } as *const u8;
+    let _ = unsafe { ArenaState::extent(region, past) };
+}
+
+/// `extent(null, p)` is 0. Upstream cannot be called this way without dereferencing null first; the port is
+/// total, and 0 is the answer `__size_of_alloc` already produces for an unknown pointer.
+#[test]
+fn extent_null_region_is_zero() {
+    assert_eq!(unsafe { ArenaState::extent(core::ptr::null(), core::ptr::null()) }, 0);
+    let buf = [0u8; 64];
+    assert_eq!(unsafe { ArenaState::extent(core::ptr::null(), buf.as_ptr()) }, 0);
+}
+
+/// The direct arm, live case: `p == d->base` and `live` set gives `capacity` (`:679`).
+#[test]
+fn extent_direct_live_base_returns_capacity() {
+    let mut buf = [0u8; 64];
+    let base = buf.as_mut_ptr();
+    let d = direct_fixture(base, 200_000, true);
+    let region: *const Region = core::ptr::addr_of!(d.region);
+    assert_eq!(unsafe { ArenaState::extent(region, base.cast_const()) }, 200_000);
+}
+
+/// `live` clear means the grant is gone, and the size must be 0 even though the address matches. This is the
+/// arm that makes `present` honest about a freed direct allocation.
+#[test]
+fn extent_direct_not_live_is_zero() {
+    let mut buf = [0u8; 64];
+    let base = buf.as_mut_ptr();
+    let d = direct_fixture(base, 200_000, false);
+    let region: *const Region = core::ptr::addr_of!(d.region);
+    assert_eq!(
+        unsafe { ArenaState::extent(region, base.cast_const()) },
+        0,
+        "live=false is not an extent"
+    );
+    // And flipping it back, so the 0 above cannot be attributed to a stale field or a wrong narrowing.
+    d.live.store(true, Ordering::Release);
+    assert_eq!(
+        unsafe { ArenaState::extent(region, base.cast_const()) },
+        200_000,
+        "same fixture, now live"
+    );
+}
+
+/// Identity, not containment: an interior address of a live direct is not a grant address and reports 0.
+#[test]
+fn extent_direct_interior_address_is_zero() {
+    let mut buf = [0u8; 64];
+    let base = buf.as_mut_ptr();
+    let d = direct_fixture(base, 200_000, true);
+    let region: *const Region = core::ptr::addr_of!(d.region);
+    for off in [1usize, 4096, 200_000, 200_001] {
+        let p = base.wrapping_add(off);
+        assert_eq!(
+            unsafe { ArenaState::extent(region, p.cast_const()) },
+            0,
+            "base+{off} is not d->base"
+        );
+    }
+}
+
+/// A window with no published run answers 0 (`:682`). Uses the narrowing path end to end: a raw field address
+/// in, container-of inside `extent`, run lookup out.
+#[test]
+fn extent_unpublished_window_is_zero() {
+    let bw = BackedWindow::new();
+    let region: *const Region = core::ptr::addr_of!(bw.w.region);
+    for page in [0usize, 50, FIB_UNITS - 1] {
+        assert_eq!(
+            unsafe { ArenaState::extent(region, bw.addr(page)) },
+            0,
+            "no marker at page {page}"
+        );
+    }
+}
+
+/// Fill a run slot's metadata so `index` resolves. The values are computed with the same public helpers the
+/// class table uses, not copied from a measurement.
+fn shape_run(r: &mut Run, address: *mut u8, cls: u8, slots: u16) {
+    let stride = crate::runs::stride_for(cls);
+    r.address = address;
+    r.cls = cls;
+    r.stride = stride as u16;
+    r.reciprocal = crate::runs::reciprocal_for(stride);
+    r.slots = slots;
+    r.capacity = stride as u32;
+}
+
+/// A classed, live slot reports `capacity` (`:684` true arm). Every slot start resolves, and a byte *inside* a
+/// slot does not, which is the `index` exact-offset test showing up through `extent`.
+///
+/// `capacity` is then deliberately set to a value no other field can produce, because in this profile
+/// `stride_for(cls) == cls * 32 == capacity` for every real class and the two are otherwise
+/// indistinguishable: a mutant that returns `stride`, `slots`, or `reciprocal` in place of `capacity` would
+/// pass a test built on honest-looking fixtures. The final assertion uses that.
+#[test]
+fn extent_classed_run_reports_capacity_per_slot() {
+    let mut bw = BackedWindow::new();
+    let cls = 13u8; // 416 bytes
+    let stride = crate::runs::stride_for(cls);
+    let slots = 8u16;
+    let at = 5;
+    let address = unsafe { bw.base.add(at * FIB_UNIT) };
+    bw.mark(at, 2);
+    {
+        let r = &mut bw.w.runs[at];
+        shape_run(r, address, cls, slots);
+    }
+    let region: *const Region = core::ptr::addr_of!(bw.w.region);
+    for (k, live) in bw.w.runs[at].live.iter().enumerate().take(usize::from(slots)) {
+        let p = address.wrapping_add(k * stride);
+        assert_eq!(
+            unsafe { ArenaState::extent(region, p.cast_const()) },
+            0,
+            "slot {k} exists but its liveness byte is clear"
+        );
+        live.store(1, Ordering::Release);
+        assert_eq!(unsafe { ArenaState::extent(region, p.cast_const()) }, stride, "live slot {k}");
+        // Interior bytes are not slot starts, so not grants. Checked against the next slot's start too, so a
+        // `stride` off by anything shows up as a mismatch on one of the two.
+        if k + 1 < usize::from(slots) {
+            let interior = unsafe { p.add(1) };
+            assert_eq!(
+                unsafe { ArenaState::extent(region, interior.cast_const()) },
+                0,
+                "one byte into slot {k} is not a grant"
+            );
+        }
+    }
+    // Break the stride/capacity coincidence: nothing else in the run equals this, so the value below can only
+    // have come from `capacity`.
+    bw.w.runs[at].capacity = 0xDEAD;
+    assert_eq!(
+        unsafe { ArenaState::extent(region, address.cast_const()) },
+        0xDEAD,
+        "the reported length is `capacity`, not stride, slots, or reciprocal"
+    );
+}
+
+/// `cls == 0` is the whole-grant shape, where `capacity` is the extent less the diagnostic (`:581`) rather
+/// than a per-class size, and `slots` is 1 (`:583`). With redzones off both arms of the length expression
+/// agree today; this pins the `cls` test itself, which is the part that survives a redzone switch.
+#[test]
+fn extent_whole_grant_reports_full_extent() {
+    let mut bw = BackedWindow::new();
+    let at = 9;
+    let extent_bytes = 5 * FIB_UNIT;
+    let address = unsafe { bw.base.add(at * FIB_UNIT) };
+    bw.mark(at, 5);
+    {
+        let r = &mut bw.w.runs[at];
+        r.address = address;
+        r.cls = 0;
+        r.stride = 0;
+        r.reciprocal = 0;
+        r.slots = 1;
+        r.capacity = extent_bytes as u32;
+        r.live[0].store(1, Ordering::Release);
+    }
+    let region: *const Region = core::ptr::addr_of!(bw.w.region);
+    assert_eq!(
+        unsafe { ArenaState::extent(region, address.cast_const()) },
+        extent_bytes,
+        "the single slot of a whole grant covers the extent"
+    );
+    // Interior of a whole grant: upstream's `index` gives -1 because stride is 0 and d != 0, so extent is 0.
+    assert_eq!(unsafe { ArenaState::extent(region, address.wrapping_add(1).cast_const()) }, 0);
+    assert_eq!(
+        unsafe { ArenaState::extent(region, address.wrapping_add(FIB_UNIT).cast_const()) },
+        0
+    );
+    // Clearing liveness again yields 0, so the answer above is not just `capacity` returned unconditionally.
+    bw.w.runs[at].live[0].store(0, Ordering::Release);
+    assert_eq!(
+        unsafe { ArenaState::extent(region, address.cast_const()) },
+        0,
+        "dead slot has no extent"
+    );
+}
+
+/// The case that forced `Run::index` to wrap: a pointer *before* a run's first slot address but still on a
+/// page that run marked. `start[page]` resolves the run, then the difference is negative. Upstream's unsigned
+/// `usize d = uintptr_t(p) - uintptr_t(address)` (`fib_runs.hpp:168`) turns that into a huge offset that fails
+/// the exact-offset test, so extent is 0; the port panicked on it before the fix. `HEAD_GAP` stands in for
+/// `FIB_HEAD`, which is 0 in this profile (`REDZONE` false, `DOCTOR` off), so the header band has to be
+/// manufactured rather than inherited.
+#[test]
+fn extent_below_the_run_address_is_zero() {
+    const HEAD_GAP: usize = 64;
+    let mut bw = BackedWindow::new();
+    let cls = 13u8;
+    let stride = crate::runs::stride_for(cls);
+    let at = 0;
+    // address deliberately HEAD_GAP bytes after the page start, so bytes below it still index page 0.
+    let address = unsafe { bw.base.add(at * FIB_UNIT + HEAD_GAP) };
+    bw.mark(at, 1);
+    {
+        let r = &mut bw.w.runs[at];
+        shape_run(r, address, cls, 4);
+        r.live[0].store(1, Ordering::Release);
+    }
+    let region: *const Region = core::ptr::addr_of!(bw.w.region);
+    for off in [1usize, 8, HEAD_GAP / 2, HEAD_GAP - 1] {
+        let p = address.wrapping_sub(off);
+        assert!(
+            ArenaState::run_at_shared(&bw.w, p.cast_const()).is_some(),
+            "setup: address-{off} must still resolve the run via start[page], or the 0 below proves nothing"
+        );
+        assert_eq!(
+            unsafe { ArenaState::extent(region, p.cast_const()) },
+            0,
+            "address-{off} is not a grant"
+        );
+    }
+    // Control: the real slot 0 at `address` does resolve, so the zeros above come from the bound and not from
+    // a fixture that never finds the run at all.
+    assert_eq!(unsafe { ArenaState::extent(region, address.cast_const()) }, stride);
+}
+
+/// End to end against a genuinely published window: `lookup` + `extent` must report the class capacity,
+/// which is exactly how `__size_of_alloc` (`:1134`) uses it. Uses the real mapping path, so it stays on the
+/// native runner and out of the Miri filter.
+///
+/// The middle assertion is the one that was wrong in the first draft, and it is the reason this test exists
+/// rather than being a rerun of the fixture cases. `new_small` reserves a run and publishes it, but it does
+/// *not* claim slot 0: upstream's `new_small` (`:433`-`:458`) has no `r->set` at all, and liveness belongs to
+/// the granting caller (`:586` in `whole`, and the `small`/`take_slot` path). A freshly granted run is
+/// therefore a *published page whose slot is unclaimed*, and `extent` correctly reports 0 for it. Asserting
+/// the capacity straight after `new_small` measures nothing about the liveness arm; asserting both halves
+/// measures it, which is the arm a mutant can otherwise drop.
+#[test]
+fn extent_matches_a_published_small_grant() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(41).expect("a class-41 grant");
+        let (w, _at, _units) = grant_of(r);
+        let found = crate::region::lookup((*w).region.base);
+        assert!(!found.is_null(), "the published window must resolve its own base");
+        let p = (*r.as_ptr()).address.cast_const();
+        let want = (*r.as_ptr()).capacity as usize;
+        assert_eq!(want, 41 * 32, "setup: a classed run's capacity is cls * 32");
+        assert_eq!(
+            ArenaState::extent(found, p),
+            0,
+            "published but unclaimed slot 0 has no extent: new_small does not call set"
+        );
+        // Now actually hand out slot 0, the way the granting caller does.
+        let _ = (*r.as_ptr()).set(0, true, &*w);
+        assert_eq!(
+            ArenaState::extent(found, p),
+            want,
+            "extent of a claimed slot is its capacity, reached through lookup + window_of"
+        );
+        // Slot 1 exists but was never claimed, so the answer is per-slot, not per-run or per-region.
+        let next = p.wrapping_add(usize::from((*r.as_ptr()).stride));
+        assert!(!(*r.as_ptr()).has(1), "setup: slot 1 is unclaimed");
+        assert_eq!(ArenaState::extent(found, next), 0, "an unclaimed slot reports no extent");
+        // And an interior byte of the claimed slot is not a grant address either.
+        assert_eq!(
+            ArenaState::extent(found, p.wrapping_add(1)),
+            0,
+            "one byte in is not a slot start"
+        );
+        drain_windows(&mut st);
+    }
+}
