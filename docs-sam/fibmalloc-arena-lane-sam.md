@@ -1005,3 +1005,110 @@ should not be started while it is the only thing in sight.
 
 **Phase 5 must not start until the user has done the kernel upgrade.** That gate is unchanged and it is
 absolute: finishing phase 4 means stopping and reporting, not continuing into phase 5.
+
+## 17. U6 `temporal_key`: a pure method, and the 141 claim that was never reachable
+
+Upstream `temporal_key` is `arena.hpp:687`-`:694`. The range was wrong at first. The convention in this repo is
+return-type line through closing brace, the same way `bin` is cited as `:597`-`:601`, so `:687` (the `unsigned`)
+through `:694` (the `}`). A range ending at `:695` runs one line past the method into the blank between
+members, and two sites in arena.rs had done exactly that. Corrected by `a6fbef0`.
+
+The other three: `5cc5b3f` fixed a stale range in a test header comment, `d1544d6` replaced the one place the
+tests cited `arena.rs:438` by number with a symbol reference to the paragraph that names the 143 entries, and
+`7513a7f` is the port itself. The `d1544d6` change is the general lesson: correcting a coordinate inside a doc
+comment breaks any *other* file that cited that comment by line number, so cite the paragraph by what it is
+about, not by where it starts.
+
+Landed as `7513a7f feat(arena): port temporal_key (U6) as a const method`.
+
+### 17.1 Why it is `&self` but not `const fn`
+
+The method is two returns. `:690` handles the class band and reads `__fib_classes_by_size.entries[(n - 1) / 32]`
+`.cls`; `:691`-`:693` return `__fib_classes` plus a ternary, whose true arm (`:692`) is
+`__fib_ranks.entries[(n + diagnostic + unit - 1) / unit]` and whose false arm (`:693`) is `__fib_rank_count`.
+So there are two tables here (`CLASSES_BY_SIZE`, `RANKS`), not three, and five constants (`FIB_UNIT`,
+`FIB_DIRECT_LIMIT`, `FIB_DIAGNOSTIC`, `FIB_CLASSES`, `RANK_COUNT`). No field of the arena is read.
+
+Upstream declares it `const` on the arena, so the port keeps `&self` for signature parity rather than promoting
+it to an associated function. It cannot be a `const fn`, because indexing a `static` array is not const-callable
+under this crate's constraints; `bin` set that precedent. The method is callable but not evaluable at const
+time, which is the whole reason the `temporal_key` mutation harness is one-way (17.4) where the `bin` harness
+was two-way.
+
+The rank lookup is `(n + FIB_DIAGNOSTIC).div_ceil(FIB_UNIT)`, and that `div_ceil` was forced. Written as the
+transcription `(n + d + u - 1) / u`, clippy fires `manual_div_ceil`, and with `-D warnings` in the gate that is
+a build failure. `div_ceil` is the same arithmetic and reads better; `d != 0` under doctor and it still agrees.
+
+The index into `RANKS` needs no clamp. The ternary's guard `n <= FIB_DIRECT_LIMIT - FIB_DIAGNOSTIC` is itself
+the bound: it caps `n + diagnostic` at `FIB_DIRECT_LIMIT`, so the quotient is at most 64, inside the 512-entry
+table. An earlier draft added a defensive `min`; the harness proved it dead (the `dead min clamp` mutant
+survived as `[equiv]`), so it was removed rather than left as unreachable insurance.
+
+### 17.2 The zero case is a contract, not a value
+
+`temporal_key(0)` is undefined upstream. C++ computes `entries[(n - 1) / 32]` at `:690`, and with `n = 0` that
+is `(0 - 1) / 32` on an unsigned: a huge index far past a 128-entry table. An out-of-bounds read, not a wrapped
+small one. The port does not reproduce the UB. It `debug_assert!`s that `n != 0`, naming the caller's
+obligation to reject the empty request first, and in release the out-of-range index panics instead of silently
+reading past the table. The caller is `launder` (signature `:1067`), which does guard: `if ( !n ) return {};`
+at `:1071`, three lines before `last_temporal[temporal_key(n)]` at `:1074`. An earlier note placed that guard at
+`:828`, which is not where it is. The zero test follows the debug/release split already used for
+`prepare_window`.
+
+### 17.3 The 141 was a ceiling, not a reachable key
+
+This was the real correction. The `LAST_TEMPORAL_LEN` paragraph and two test comments all said the rank arm
+tops out at `129 + 12 = 141`. That number is `FIB_CLASSES + (RANK_COUNT - 1)`, which is the largest value the
+*formula* could name if rank 12 were ever produced. It is not: `RANKS` reaches 12 only at index 234, and the
+reachable unit index stops at 64 where `RANKS[64] = 9`. Measured over the whole band, the largest key
+`temporal_key` can produce is **138**, not 141. Index 141 exists in the array but no in-band size ever writes
+it; index 142 is reachable, but only through the spare arm (`:757`), never through a rank.
+
+Proving it needed a dense sweep, not sample points. The band test had checked five sizes and asked only that
+the key fall in `FIB_CLASSES..FIB_CLASSES+RANK_COUNT`, i.e. 129..142. Every value in that half-open range
+passes, so a test that only asserts membership can never separate a band that tops out at 138 from one that
+reaches 141; it also accepts 139 and 140, which nothing produces. The fix (commit `14ec6ca`) sweeps every `n`
+from `FIB_UNIT` to the limit, tracks the observed max, asserts it is 138, and asserts separately that index 141
+is never touched. Both comment corrections are line-count-neutral on purpose: arena.rs is cited as far down as
+`:3786`, so a net line insert above that would shift every one of those citations and trip the drift gate.
+Keeping the arena.rs edit a 2-for-2 swap is what let `drifted=0` survive. The additions to arena_test.rs start
+at its `:6504`, past the highest cited line in that file (`:1846`), so they are free to grow.
+
+### 17.4 The harness, and what it taught
+
+`scripts/mutate-temporal-key-sam.py`, landed as `773fc18`. 26 mutants, killed=22, survived=4, bad=0, and
+restored clean. Identical counts under both `--lib` and `--lib --all-features`.
+
+All four survivors are `[equiv]`, but the reason differs per mutant and only two of the four reasons are
+unconditional. Measured on this build: `FIB_DIAGNOSTIC` = 0, `DOCTOR` = false (`config.rs:130`, not a feature
+flag), `FIB_UNITS` = 511, `RANKS.len()` = 512.
+- `dead min clamp` and `wrapping class index` are equivalent by arithmetic that holds in every configuration.
+  The reachable index is at most 64, so `.min(511)` never binds, and for `n >= 1` the `wrapping_sub` is the
+  ordinary subtraction the code already does. A test cannot kill a mutant that has no input which separates it.
+- `limit adds diagnostic` and `rank index ignores diagnostic` are equivalent **only while `FIB_DIAGNOSTIC` is
+  0**, because then `LIMIT - 0 == LIMIT + 0` and `n + 0 == n`. Their `[equiv]` tag is a claim about the shipped
+  configuration, not about all configurations. That is worth naming, because a `cargo test --all-features` run
+  looks like it broadened the sweep and does not: `--all-features` selects `run-batch`, which never touches
+  `DOCTOR`. The two are not genuinely covered until a doctor build exists, and the harness takes `--all-features`
+  as an argument precisely so that day the sweep is one command, not a rewrite.
+
+Two harness defects surfaced before any result was trustworthy, the same class of bug as the `bin` lane found:
+- a `rank index floors` mutant replaced `div_ceil(FIB_UNIT)]` with `/ FIB_UNIT]` and silently dropped the
+  leading dot, producing a syntax error (scored BAD-MUT) instead of a floor mutant;
+- a mutant targeted `ClassEntry.tier`, a field that does not exist (`ClassEntry` is `cls` + `magazine`).
+Both are fixed by having the harness discover coordinates from the signature line and bound them at the
+method's own closing brace, and by refusing edits on comment lines, rather than trusting stale line ranges.
+
+### 17.5 Phase-4 state after `temporal_key`
+
+U6 is down from six units to `run_at`, `extent`, `forget_temporal`, `quarantine_run`, `release`. The cheapest
+next is `forget_temporal` (`arena.hpp:696`-`:705`): it reads `__fib_lookup`, discriminates direct from run
+ranges, and clears `temporal` - small, and its tables exist. It still needs current-source triage because the
+direct-versus-run discrimination may pull in region/window helpers the way `bin` did. `run_at` and `extent`
+look dependency-clean but need careful acquire reads and pointer/layout reasoning. `release` is the 107-line
+core free path and should not be the only thing in sight.
+
+U5 stays blocked: `cache_whole` on `purge` (U11), `drop_direct` and `dedicated` on `ValueInitialised for
+Direct`, whose root blocker is the `runs.rs` `cache_bin: usize` versus C++ `unsigned` layout divergence.
+
+**Phase 5 must not start until the user has done the kernel upgrade.** Unchanged, still absolute.
