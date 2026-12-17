@@ -3320,7 +3320,7 @@ impl ArenaState {
     /// ```
     ///
     /// `start[]` is the publish channel: a finder thread reads `window->start[page]` and a non-zero
-    /// value means "a run begins at that page", which is the only way `run_at` (`:666`-`:670`) can
+    /// value means "a run begins at that page", which is the only way `run_at` (`:665`-`:672`) can
     /// locate a run without the tree. The value written is `at + 1`, not `at`, so that zero stays
     /// free as the "no run here" marker - the same encoding [`Self::release_run`] retracts at
     /// `arena.rs:2219` by storing 0 across the identical span. Release ordering is the whole point:
@@ -3854,6 +3854,56 @@ impl ArenaState {
             // `:693` false arm. `RANK_COUNT` is `__fib_rank_count`, the spare slot for oversize requests.
             (FIB_CLASSES + RANK_COUNT) as u32
         }
+    }
+
+    /// Locate the run that owns address `p` inside window `w`, `run_at` (`arena.hpp:665`-`:672`).
+    ///
+    /// ```cpp
+    /// auto *w = static_cast<__fib_window *>(r);
+    /// const usize page = (reinterpret_cast<uintptr_t>(p) - reinterpret_cast<uintptr_t>(w->base)) / __fib_unit;
+    /// const u16 first = micron::atom::load(&w->start[page], micron::atomic_acquire);
+    /// return first ? &w->runs[first - 1] : nullptr;
+    /// ```
+    ///
+    /// `start[page]` is the publish channel [`Self::publish_run`] fills: `at + 1` for every page in the
+    /// run's span, so the *first* page of a run carries its index and interior pages carry the same marker.
+    /// A zero means "no run starts here" and yields `None`. The `- 1` on read is the inverse of the `+ 1`
+    /// on write; the marker is `u16` precisely so zero stays available as the empty marker.
+    ///
+    /// The acquire is the load half of `publish_run`'s release store. A finder that sees a non-zero marker
+    /// also sees the run's `cls`, `stride` and `slots` that were written before the publish.
+    ///
+    /// # Deviations
+    ///
+    /// 1. **`static` becomes an associated function taking `&mut Window`.** Upstream is a `static` member
+    ///    reached through a `__fib_region *` it casts down to a window with `static_cast`. This port cannot
+    ///    copy that cast: `Window` holds its region by composition, and because neither `Window` nor `Region`
+    ///    is `repr(C)` (see the Representation note on [`ArenaState`]) the compiler is free to place the
+    ///    `region` field anywhere in the struct - measured on the current build it sits well past the runs
+    ///    array, not at offset 0. So the caller supplies the window it already resolved, and any future
+    ///    narrowing from a `lookup` result must go through `offset_of!(Window, region)` at the point of use
+    ///    rather than a bare pointer cast or a hard-coded offset. It is `&mut` and not `&` because the return
+    ///    is a mutable run handle: handing out `NonNull<Run>` aliasing a `&Window` would let a caller mutate
+    ///    a run through a shared borrow. The same reasoning is why [`Self::release_run`] takes `&mut Window`.
+    /// 2. **No bounds mask on `page`.** Upstream reads `start[page]` unchecked, and it is safe there because
+    ///    `page < FIB_UNITS` for any `p` genuinely inside the window: `region.bytes <= FIB_UNITS * FIB_UNIT`,
+    ///    so `(p - base) / FIB_UNIT <= FIB_UNITS - 1`. A `p` outside the window is a caller bug upstream too,
+    ///    and here it surfaces as an index-out-of-bounds panic rather than silent memory corruption. The
+    ///    debug assertion names that contract instead of relying on the panic's wording.
+    #[must_use]
+    pub fn run_at(w: &mut Window, p: *const u8) -> Option<NonNull<Run>> {
+        // `:669`. Wrapping so a `p` below base yields a huge page that fails the bound loudly, not a panic
+        // in the subtraction itself - the same choice `region::lookup` makes for its offset from the base.
+        let page = (p as usize).wrapping_sub(w.region.base as usize) / FIB_UNIT;
+        debug_assert!(
+            page < FIB_UNITS,
+            "run_at: p is not inside the window's FIB_UNITS-page span; the caller resolved the wrong region"
+        );
+        // `:670`. Acquire, pairing with publish_run's release. `start` is `[AtomicU16; FIB_UNITS]`.
+        let first = w.start[page].load(Ordering::Acquire);
+        // `:671`. A zero marker means no run starts at this page. `first - 1` is a u16 subtraction that
+        // cannot underflow because the zero case already returned.
+        if first == 0 { None } else { Some(NonNull::from(&mut w.runs[usize::from(first) - 1])) }
     }
 
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
