@@ -282,7 +282,7 @@ struct direct_t {
 };
 
 // direct_t with `cache_bin` widened from `unsigned` to `usize`, which is how this port writes it
-// (runs.rs:543). Used to attribute the difference between sizeof(__fib_direct) in C++ and
+// (runs.rs:565). Used to attribute the difference between sizeof(__fib_direct) in C++ and
 // size_of::<Direct>() in Rust to that one field rather than assert it.
 struct direct_widened_t {
     region_t region{};
@@ -294,7 +294,7 @@ struct direct_widened_t {
 };
 
 // window_s with `layout` and `live_objects` widened from `unsigned` to `usize`, which is how
-// this port writes them (runs.rs:491, runs.rs:494, the latter also made atomic).
+// this port writes them (runs.rs:513, runs.rs:516, the latter also made atomic).
 struct window_widened_t {
     region_t region{};
     window_s<false, false> *next{}, *prev{};
@@ -507,20 +507,20 @@ int main() {
     expect("on-free trio on", sizeof(direct_t<true>), 128 + 1024);
     // Attribution for the Rust port's 136 (measured in this repo's own probe run): the only
     // difference is cache_bin's width.
-    expect("with cache_bin as usize (runs.rs:543)", sizeof(direct_widened_t), 136);
+    expect("with cache_bin as usize (runs.rs:565)", sizeof(direct_widened_t), 136);
 
     std::printf("\n== __fib_window = region + links + tree + runs[511] + start[511] ==\n");
     expect("shipped", sizeof(window_s<false, false>), 149560);
     expect("REDZONE only   (+511 * 256)", sizeof(window_s<true, false>), 149560 + FIB_UNITS * 256);
     expect("on-free trio   (+511 * 1024)", sizeof(window_s<false, true>), 149560 + FIB_UNITS * 1024);
     expect("REDZONE + trio (+511 * 1280)", sizeof(window_s<true, true>), 149560 + FIB_UNITS * 1280);
-    // Widening layout/live_objects to usize (runs.rs:491, runs.rs:494) is worth +8 here, which
+    // Widening layout/live_objects to usize (runs.rs:513, runs.rs:516) is worth +8 here, which
     // accounts for part of the gap between C++ 149560 and the Rust Window's 149552. It does not
     // account for all of it: the Rust `Window` has no repr attribute, so the compiler may reorder
     // fields and pack padding the C++ order cannot. The exact Rust number is therefore a
     // consequence of repr, not of this transcription, which is why the doc records the C++ figure
     // as the layout fact and the Rust figure as an observation.
-    expect("with layout/live_objects as usize (runs.rs:491,:494)", sizeof(window_widened_t), 149568);
+    expect("with layout/live_objects as usize (runs.rs:513,:516)", sizeof(window_widened_t), 149568);
 
     std::printf("\n== __arena: pointers only, so invariant to all four switches ==\n");
     std::printf("  (last_temporal is absent from this transcription, so this is NOT sizeof(__arena);\n");
