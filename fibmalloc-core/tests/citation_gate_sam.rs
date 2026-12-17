@@ -273,15 +273,54 @@ fn rejects_vacuous_run_sam() {
     std::fs::remove_dir_all(&empty).ok();
 }
 
+/// Citations broken by the edits currently in the working tree, with corrected coordinates.
+///
+/// Scope matters here, and it is deliberately narrower than the structural gate above. Comparing the working
+/// tree against HEAD is trivially zero on a clean checkout, so this is not a CI signal; it is a pre-commit
+/// guard, and that is precisely where the old process hurt. Coordinate repair was hand arithmetic before this
+/// engine existed, and the arithmetic was wrong often enough that commits had to be written scoping claims back
+/// to what was actually measured.
+///
+/// Measured value: this gate caught the seven Cargo.toml citations my own dev-dependencies insertion shifted by
+/// seven lines, before any of them could be committed stale, and `relocate` returned the exact new coordinates.
 #[test]
-#[ignore = "probe: measures drift volume against a baseline revision"]
-fn probe_drift_sam() {
+fn gate_drift_against_head_sam() {
+    let repo = Repo::discover().expect("repository not found: set FIBMALLOC_REPO");
+    let (tally, findings) = citation::drift(&repo, "HEAD");
+    assert!(!tally.is_vacuous(), "drift audit examined nothing: {}", tally.describe());
+
+    let drift: Vec<_> = findings.iter().filter(|f| f.kind == citation::Kind::Drift).collect();
+    for f in &drift {
+        eprintln!("  DRIFT {f}");
+    }
+    assert!(
+        drift.is_empty(),
+        "{} cited line(s) changed in the working tree relative to HEAD; either the citation is stale and needs \
+         the coordinate above, or the edit is intentional and the citing text should be re-read rather than \
+         renumbered (baseline HEAD, {} coordinates compared)",
+        drift.len(),
+        tally.compared
+    );
+}
+
+/// How much coordinate rot sits between HEAD and an older revision, for a human to read, never a failure.
+///
+/// Kept `#[ignore]` on purpose. The number grows with legitimate work, so asserting on it would either force a
+/// repair of every historical citation before anything else could land, or train people to skip the gate.
+/// Select it explicitly when surveying:
+///
+/// ```text
+/// mitts test -p fibmalloc-core --test citation_gate_sam -- survey_drift --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "survey: reports historical drift volume, never a pass/fail"]
+fn survey_drift_sam() {
     let repo = Repo::discover().expect("repo");
     for base in ["HEAD", "HEAD~5", "HEAD~10", "HEAD~20"] {
         let (t, f) = citation::drift(&repo, base);
-        let hard: Vec<_> = f.iter().filter(|x| x.kind == citation::Kind::Drift).collect();
-        eprintln!("drift vs {base}: drift={} total_findings={} | {}", hard.len(), f.len(), t.describe());
-        for x in hard.iter() {
+        let n = f.iter().filter(|x| x.kind == citation::Kind::Drift).count();
+        eprintln!("drift vs {base}: drift={n} | {}", t.describe());
+        for x in f.iter().filter(|x| x.kind == citation::Kind::Drift).take(10) {
             eprintln!("   {x}");
         }
     }
