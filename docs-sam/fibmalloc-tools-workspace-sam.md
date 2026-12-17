@@ -150,28 +150,48 @@ count, and one tally difference of one line out of 13360 from the removal of a d
 count is unchanged: 64 files, 1795 clusters, 2533 coordinates, 630 findings, zero unresolved, zero out of range,
 zero hard.
 
-## 7. Defect: a release assertion in the arena test suite that has never run
+## 7. Defect (fixed): a release assertion in the arena test suite that had never run
 
-`whole_refuses_a_rank_past_the_tables` fails in release and passes in debug. It reproduces at the commit before
-any of this workspace work, so it is not a consequence of the split.
+`whole_refuses_a_rank_past_the_tables` failed in release and passed in debug. It reproduced at the commit before
+any of this workspace work, so it was not a consequence of the split.
 
 The test carries both a `should_panic` attribute guarded on debug assertions and a set of plain assertions for
 the release half. In debug, the panic fires on the out-of-range rank and `should_panic` ends the test there, so
 the release assertions are never reached. Release is the only configuration in which they run, and in release
-`assert_eq!(st.hot.run, None)` fails, because `hot.run` holds the address of a run that is still set.
+`assert_eq!(st.hot.run, None)` failed, because `hot.run` held the address of a run that is still set.
 
-The cause is the preceding grant, not the refused one. The test first asks for rank `RANK_COUNT - 1`, which is
-legal, and a legal whole grant arms the hot slot. `drain_windows` then tears the window down without clearing
-`hot.run`. The out-of-range call behaves correctly: it grants nothing and changes nothing. Probing the state
+The cause was the preceding grant, not the refused one. The test first asks for rank `RANK_COUNT - 1`, which is
+legal, and a legal whole grant arms the hot slot. `drain_windows` then tore the window down without clearing
+`hot.run`. The out-of-range call behaved correctly: it granted nothing and changed nothing. Probing the state
 either side of that call gives the same non-null pointer, which is the proof that the guard is fine and the
 expectation is wrong: `drain_windows` resets the window lists and the standby slot but not the hot slot, so
 nothing in the test ever made `hot.run` become `None`.
 
-This is left unfixed deliberately. It is an arena-lane question, not a tooling one: either the assertion should
-name the run the drain orphaned rather than expect `None`, or `drain_windows` should clear the hot slot the way
-`release_run` does, which would make 92 other call sites of that helper tear down more completely. Picking
-between those without owning the lane's invariants is how a plausible-looking change turns a documented deviation
-into a silent one, and a test that asserts the wrong thing is worse than a test known to be red.
+**How it was resolved, and why the fix is in the helper.** Section 7 originally left this red on purpose, waiting
+for the lane owner to choose between two options. The choice resolved itself once the question was framed against
+upstream rather than against the assertion: `discard_window` is *not* supposed to clear `hot`.
+
+- Upstream `discard_window` (`arena.hpp:377`-`:398`) does not touch `hot`. Our port matches it, so "make
+  `discard_window` clear hot" would have been a real deviation from upstream, not a bug fix.
+- Every production teardown evicts first, because the cached references (`hot`, `recent`, the class lists, the
+  hint table) live on the arena, not on the window. Upstream `purge` is literally `evict(w)` then
+  `discard_window(w)` (`arena.hpp:1325`-`:1332`); our `reclaim_for` evicts whole before releasing runs
+  (`arena.rs:2730`), and `release_run` clears `hot` on the identity test (`arena.rs:2194`) before its discard arm.
+- The test helper called `discard_window` *without* the evict, which no production path does. So the helper
+  diverged from the very teardown it exists to mirror, and left `hot.run` (and the magazines, lists and hints)
+  naming pages it had just unmapped.
+
+The fix is therefore confined to `drain_windows`: each window gets the production `evict(w, true, 0, 0)` before
+it is discarded (`arena_test.rs:762` explains the whole reasoning). Production is untouched, no guard is weakened,
+and the 92 other call sites of the helper now tear down exactly the way `reclaim_for` does, which is an
+improvement rather than the blast radius the original note feared.
+
+**This also closes the latent hazard behind defect B.** The same dangling `hot` (and stale `recent`/hint state)
+escaping a drain was the mechanism behind the intermittent mpsc owner-handoff hang noted in the handoff: a later
+test dereferenced a run pointer into released address space, which either faults, hangs, or silently passes
+depending on what the allocator reused those pages for. "Passing sometimes" was luck. With the drain evicting
+first, nothing survives the unmap that could name the freed run. Release suite is now `315 passed, 0 failed`
+(was `314, 1`), debug `317 passed, 0 failed`.
 
 Why it matters for the gates rather than being a curiosity: the mutation harness runs the suite on the unmutated
 tree first precisely so a pre-existing failure is not credited to a mutant. Without that baseline pass, a mutant
@@ -254,8 +274,8 @@ All five gates pass from the committed tree, in the release profile, after a bui
 | `topology_gate_sam` | 12 passed, 0 failed |
 | `mutate_gate_sam` | 82 passed, 0 failed |
 
-`fibmalloc-core` checks clean and its dependency graph is still `libc` alone. Its test suite is 314 passed and 1
-failed, the failure being section 7, which is pre-existing and left red on purpose.
+`fibmalloc-core` checks clean and its dependency graph is still `libc` alone. Its test suite is 315 passed and 0
+failed: the one release failure was section 7, now fixed in the test helper, and it is green in both profiles.
 
 The audit over the committed tree is 65 files, 1795 clusters, 2533 coordinates, 630 findings, zero unresolved, zero
 out of range, zero hard, zero read errors. Section 6 says 64 files; that was the count when the walkdir rewrite was
