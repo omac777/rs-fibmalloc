@@ -1168,7 +1168,10 @@ Two consequences worth stating plainly:
 1. Any future narrowing from a `lookup` result must use `offset_of!(Window, region)` / `offset_of!(Direct,
    region)` at the point of use, container-of style. Not a bare cast, and not a hard-coded 143328 either: the
    number is a property of the current `runs.rs`, and `arena.rs` already warns about exactly that class of
-   staleness around its own `:4166`.
+   staleness in its layout-guards `const _: ()` block, where the `size_of::<Arena>()` bound is deliberately a
+   range because "the embedded non-`repr(C)` types (`Region`, `Run`, `Window`, `Magazine`) may change width with
+   a `runs.rs` edit". That note is cited by what it says, not by a line number, for the reason 17.3 gives.
+
 2. This blocks `extent`, `forget_temporal`, and `release`, all of which start from a region pointer. A
    narrowing helper is now a unit of its own, ahead of those three.
 
