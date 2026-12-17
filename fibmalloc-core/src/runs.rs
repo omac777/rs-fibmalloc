@@ -434,8 +434,20 @@ impl Run {
     /// without a special case: `slot` becomes 0, and `0 * 0 == d` is true only for `d == 0`, so exactly the base
     /// address matches slot 0. It is correct by coincidence rather than by construction, so the coincidence is
     /// stated rather than relied on: see the test that pins it.
+    ///
+    /// # Deviation
+    ///
+    /// **Wrapping subtraction, matching the C++ rather than the Rust default.** Upstream computes
+    /// `usize d = uintptr_t(p) - uintptr_t(address)` (`fib_runs.hpp:168`), which is *unsigned* pointer
+    /// difference: a `p` below `address` wraps to a huge value and the `slot * stride == d` test then fails,
+    /// returning -1. A plain Rust `-` on `usize` panics on that same input in a debug build instead. The
+    /// difference is not academic: `ArenaState::extent` reaches `index` with a `p` that resolved through
+    /// `start[page]` but may sit in the header band below the run's first slot address, so a below-address
+    /// pointer is a value the public query path can produce. Wrapping keeps "not one of my slots" the answer
+    /// in every build profile, which is what upstream means by it.
     pub fn index(&self, p: *const u8) -> i32 {
-        let d = (p as usize) - (self.address as usize);
+        // `:168`. Wrapping, per the deviation note: the C++ unsigned difference is the behaviour being kept.
+        let d = (p as usize).wrapping_sub(self.address as usize);
         let slot = (((d >> 5) as u32).wrapping_mul(self.reciprocal) >> 16) as usize;
         if slot < self.slots as usize && slot * self.stride as usize == d {
             slot as i32
