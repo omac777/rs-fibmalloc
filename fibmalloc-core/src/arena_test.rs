@@ -335,7 +335,7 @@ fn derived_counts_are_not_interchangeable() {
     assert_ne!(CLASS_MAGAZINES, FIB_CLASSES, "the recent[] trap: 25 vs 129 entries");
     assert_eq!(LAST_TEMPORAL_LEN, 143, "`__fib_classes + __fib_rank_count + 1` (`:37`)");
     assert_eq!(LAST_TEMPORAL_LEN, FIB_CLASSES + RANK_COUNT + 1);
-    // Index 142 is the spare slot `:757` writes; index 141 is the highest a rank can reach (`129 + 12`).
+    // Index 142 is the spare slot `:757` writes; the highest *reachable* rank key is 138, not the 141 ceiling.
     assert_eq!(FIB_CLASSES + RANK_COUNT, 142);
     assert_eq!(FIB_CLASSES + (RANK_COUNT - 1), 141);
     assert_eq!(DIRECT_CACHE_BINS, 64, "`sizeof(usize) * 8` (`:34`)");
@@ -6502,14 +6502,28 @@ fn temporal_key_bands_are_disjoint() {
         saw_class[k] = true;
     }
     // Rank band: sizes from one unit to the direct limit. These land in FIB_CLASSES..(FIB_CLASSES + RANK_COUNT).
-    for n in [
-        FIB_UNIT,
-        8192,
-        65536,
-        131072,
-        crate::config::FIB_DIRECT_LIMIT,
-        crate::config::FIB_DIRECT_LIMIT - crate::config::FIB_DIAGNOSTIC,
-    ] {
+    // Swept densely, not just at sample points, because the *reachable* top of the band is a claim worth
+    // pinning: the unit index is capped at `FIB_DIRECT_LIMIT / FIB_UNIT` = 64 and RANKS[64] = 9, so the
+    // largest key any in-band size can produce is 129 + 9 = 138, not the arithmetic ceiling 141. A sweep
+    // catches a table edit that would push a rank to 10, 11 or 12 within the reachable index range.
+    let mut rank_max = 0usize;
+    let at_limit = crate::config::FIB_DIRECT_LIMIT - crate::config::FIB_DIAGNOSTIC;
+    let mut n = FIB_UNIT;
+    while n <= at_limit {
+        let k = st.temporal_key(n) as usize;
+        assert!(
+            (FIB_CLASSES..FIB_CLASSES + RANK_COUNT).contains(&k),
+            "rank-band key {k} for n={n} must be in FIB_CLASSES..FIB_CLASSES+RANK_COUNT"
+        );
+        saw_rank[k] = true;
+        rank_max = rank_max.max(k);
+        n += 1;
+    }
+    assert_eq!(rank_max, 138, "the reachable rank band tops out at FIB_CLASSES + 9, not 141");
+    assert!(!saw_rank[FIB_CLASSES + RANK_COUNT - 1], "no in-band size may key index 141");
+    // The sampled points must still all agree with the sweep, as a guard against the sweep's range drifting
+    // off the band if the config constants ever change shape.
+    for n in [FIB_UNIT, 8192, 65536, 131072, crate::config::FIB_DIRECT_LIMIT, at_limit] {
         let k = st.temporal_key(n) as usize;
         assert!(
             (FIB_CLASSES..FIB_CLASSES + RANK_COUNT).contains(&k),
