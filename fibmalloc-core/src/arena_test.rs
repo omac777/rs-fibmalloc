@@ -6473,3 +6473,187 @@ fn bin_is_const_callable() {
     assert_eq!(ZERO, u32::MAX);
     const _: [u8; ArenaState::bin(1024) as usize + 1] = [0; 11];
 }
+
+// ---------------------------------------------------------------------------
+// U6 `temporal_key` (`:686`-`:693`), the C++ `unsigned temporal_key(usize) const`.
+//
+// Unlike `bin` this is not a single-expression floor; it is a three-band dispatch over two different
+// tables, and the properties worth pinning are the band *boundaries* and the *disjointness* of the
+// ranges, because the whole design is that three size regimes share one flat `last_temporal[143]` array
+// without colliding. A mutation that moves a `<`/`<=` or swaps `cls` for `magazine` shifts a boundary or
+// overlaps two bands, and only a boundary-and-range test catches that, not a mid-band sample. So these
+// tests (1) fix the exact arms at each edge, (2) prove every reachable key is a valid array index, and
+// (3) prove the three bands never overlap.
+// ---------------------------------------------------------------------------
+
+/// The three bands are exactly disjoint, which is the property that lets them index one array. Class
+/// band is `cls` in 1..=128, rank band is 129..=138, the spare arm is 142. No index may be claimed by
+/// two bands at once, which the per-index collision check below measures directly.
+#[test]
+fn temporal_key_bands_are_disjoint() {
+    let st = ArenaState::new();
+    let mut saw_class = [false; LAST_TEMPORAL_LEN];
+    let mut saw_rank = [false; LAST_TEMPORAL_LEN];
+    let mut saw_spare = [false; LAST_TEMPORAL_LEN];
+    // Class band: every `n` under one unit. These must land strictly below FIB_CLASSES.
+    for n in 1..FIB_UNIT {
+        let k = st.temporal_key(n) as usize;
+        assert!(k < FIB_CLASSES, "class-band key {k} for n={n} must be < FIB_CLASSES");
+        saw_class[k] = true;
+    }
+    // Rank band: sizes from one unit to the direct limit. These land in FIB_CLASSES..(FIB_CLASSES + RANK_COUNT).
+    for n in [
+        FIB_UNIT,
+        8192,
+        65536,
+        131072,
+        crate::config::FIB_DIRECT_LIMIT,
+        crate::config::FIB_DIRECT_LIMIT - crate::config::FIB_DIAGNOSTIC,
+    ] {
+        let k = st.temporal_key(n) as usize;
+        assert!(
+            (FIB_CLASSES..FIB_CLASSES + RANK_COUNT).contains(&k),
+            "rank-band key {k} for n={n} must be in FIB_CLASSES..FIB_CLASSES+RANK_COUNT"
+        );
+        saw_rank[k] = true;
+    }
+    // Spare arm: past the direct limit. Always exactly the one top slot.
+    let spare = FIB_CLASSES + RANK_COUNT;
+    for n in
+        [crate::config::FIB_DIRECT_LIMIT + 1, crate::config::FIB_DIRECT_LIMIT + FIB_UNIT, 1 << 20]
+    {
+        let k = st.temporal_key(n) as usize;
+        assert_eq!(k, spare, "oversize n={n} must key the spare slot");
+        saw_spare[k] = true;
+    }
+    // Disjointness: no index is claimed by two bands. The class band tops out below the rank band, which
+    // tops out below the spare, by construction of the ranges asserted above.
+    for i in 0..LAST_TEMPORAL_LEN {
+        let count = saw_class[i] as u32 + saw_rank[i] as u32 + saw_spare[i] as u32;
+        assert!(count <= 1, "band collision at index {i}");
+    }
+    // The spare slot is reachable and nothing beyond the array is.
+    assert!(saw_spare[spare], "the spare slot {spare} is the whole point of the +1");
+    assert_eq!(spare, LAST_TEMPORAL_LEN - 1, "spare is the last valid index");
+}
+
+/// The lower bound of each band is exact, not approximate. `n = 1` is the smallest legal request; the
+/// class band ends the instant `n` reaches a whole unit; the rank band ends at `direct_limit - diagnostic`
+/// inclusive and the very next size crosses into the spare arm. These four neighbours are where an
+/// off-by-one `<` vs `<=` lives.
+#[test]
+fn temporal_key_band_edges_are_exact() {
+    let st = ArenaState::new();
+    // Just below a unit -> class band; exactly a unit -> rank band. C++ is `n < __fib_unit`.
+    assert!(st.temporal_key(FIB_UNIT - 1) < FIB_CLASSES as u32, "unit-1 is still class band");
+    assert!(
+        st.temporal_key(FIB_UNIT) >= FIB_CLASSES as u32,
+        "exactly one unit is rank band, not class band"
+    );
+    // The direct-limit test is `<=`, so the limit itself is rank band and limit+1 is the spare arm.
+    let at_limit = crate::config::FIB_DIRECT_LIMIT - crate::config::FIB_DIAGNOSTIC;
+    assert!(
+        st.temporal_key(at_limit) < (FIB_CLASSES + RANK_COUNT) as u32,
+        "n == limit is rank band (the test is <=)"
+    );
+    assert_eq!(
+        st.temporal_key(at_limit + 1) as usize,
+        FIB_CLASSES + RANK_COUNT,
+        "one past the limit crosses to the spare arm"
+    );
+}
+
+/// The class band tracks the size-class table, not a linear byte count. Consecutive 32-byte buckets that
+/// the table rounds to the *same* class must give the same key, and the documented 512/544 jump means
+/// those two buckets give *different* keys (class 16 vs 18). This pins that the key is `entries[..].cls`
+/// and would catch a mutation to `entries[..].magazine`, which is a different field of the same table.
+#[test]
+fn temporal_key_class_band_follows_cls_not_a_linear_size() {
+    let st = ArenaState::new();
+    // Within one 32-byte bucket the key is constant, because (n-1)/32 is constant across it.
+    for n in [1usize, 16, 32] {
+        assert_eq!(st.temporal_key(n), st.temporal_key(1), "1..=32 are all one class, so one key");
+    }
+    // Cross-check against the table directly: the key equals the entry's cls for the bucket.
+    for n in [1usize, 33, 96, 512] {
+        let expect = u32::from(crate::runs::CLASSES_BY_SIZE[(n - 1) / 32].cls);
+        assert_eq!(
+            st.temporal_key(n),
+            expect,
+            "class-band key for n={n} is CLASSES_BY_SIZE[..].cls"
+        );
+    }
+    // The two-phase rounding: 512 -> class 16, 544 -> class 18. A key that just divided by 32 would say 17.
+    assert_eq!(st.temporal_key(512), 16, "512 is its own class");
+    assert_eq!(st.temporal_key(544), 18, "544 rounds up to the 576 class, skipping 17");
+    assert_ne!(st.temporal_key(544), st.temporal_key(512) + 1, "not a linear bucket count");
+}
+
+/// Every reachable, non-zero request keys inside the array. The band test proves the three bands are
+/// disjoint; this one proves none of them can run past `LAST_TEMPORAL_LEN`, which is the safety property
+/// the disjointness comment at `arena.rs:438` claims. Sweeps unit boundaries and class boundaries.
+#[test]
+fn temporal_key_every_size_indexes_last_temporal() {
+    let st = ArenaState::new();
+    // A dense sweep under the unit, then every unit boundary up to and past the direct limit.
+    for n in 1..FIB_UNIT {
+        assert!((st.temporal_key(n) as usize) < LAST_TEMPORAL_LEN, "class key OOB for n={n}");
+    }
+    for units in 1..=(crate::config::FIB_DIRECT_LIMIT / FIB_UNIT + 2) {
+        for delta in [0usize, 1, FIB_UNIT / 2, FIB_UNIT.saturating_sub(1)] {
+            let n = units * FIB_UNIT + delta;
+            assert!(
+                (st.temporal_key(n) as usize) < LAST_TEMPORAL_LEN,
+                "rank/spare key OOB for n={n} ({units} units)"
+            );
+        }
+    }
+}
+
+/// The rank band returns `FIB_CLASSES + rank`, and the rank is the same buddy-rank lookup `new_small`
+/// uses one step later. This cross-checks the mid arm against `RANKS` directly so a mutation to the
+/// rounding (`div_ceil` vs a floor, or dropping the diagnostic offset) shows up as a rank mismatch, not
+/// just an out-of-range index (the bands would still be in range).
+#[test]
+fn temporal_key_rank_band_offsets_by_classes() {
+    let st = ArenaState::new();
+    for n in [4096usize, 4097, 16384, 65536, 200000, crate::config::FIB_DIRECT_LIMIT] {
+        let units = (n + crate::config::FIB_DIAGNOSTIC).div_ceil(FIB_UNIT);
+        let rank = usize::from(crate::topology::RANKS[units]);
+        assert_eq!(
+            st.temporal_key(n) as usize,
+            FIB_CLASSES + rank,
+            "rank-band key for n={n} is FIB_CLASSES + RANKS[ceil(n/unit)]"
+        );
+    }
+    // Sanity on the offset itself: rank band never dips into the class band.
+    assert!(st.temporal_key(FIB_UNIT) >= FIB_CLASSES as u32);
+}
+
+/// The top arm is a constant, not a table read: past `direct_limit - diagnostic` the answer is always
+/// `FIB_CLASSES + RANK_COUNT`, and it does not grow with `n`. A mutation that dropped the ternary and
+/// always indexed `RANKS[...]` would run off the end of the 512-entry table for a large `n`; this proves
+/// that arm is never taken for oversize requests by checking several far-past-limit sizes give one value.
+#[test]
+fn temporal_key_spare_arm_is_constant_past_the_limit() {
+    let st = ArenaState::new();
+    let spare = (FIB_CLASSES + RANK_COUNT) as u32;
+    for n in [crate::config::FIB_DIRECT_LIMIT + 1, 1 << 20, 1 << 32, usize::MAX / 2, usize::MAX] {
+        assert_eq!(st.temporal_key(n), spare, "oversize n={n} must give the spare constant");
+    }
+    // And the constant is the last valid index, matching LAST_TEMPORAL_LEN's documented +1 slot.
+    assert_eq!(spare as usize, LAST_TEMPORAL_LEN - 1);
+}
+
+/// `temporal_key(0)` is undefined in C++ (it reads `entries[usize::MAX / 32]`), so this port turns it
+/// into a debug-asserted contract violation rather than a silent OOB read. Both profiles must abort, with
+/// the message naming the caller in debug and the bounds check firing in release, mirroring the
+/// `prepare_window` precedent at `arena_test.rs:1102`: no bare `should_panic`, because an empty expected
+/// would pass on the wrong mechanism.
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "the caller must reject an empty request"))]
+#[cfg_attr(not(debug_assertions), should_panic(expected = "index out of bounds"))]
+fn temporal_key_zero_is_a_contract_violation() {
+    let st = ArenaState::new();
+    let _ = st.temporal_key(0);
+}
