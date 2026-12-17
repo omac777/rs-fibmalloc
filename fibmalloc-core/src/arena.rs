@@ -438,8 +438,8 @@ impl Chunk {
 /// The `+ 1` is not slack. `temporal_key` (`:687`-`:694`) returns `__fib_classes + __fib_rank_count` for its
 /// top arm (the request exceeds `__fib_direct_limit - __fib_diagnostic`, so the rank does not apply), and
 /// `:757` indexes exactly that slot: `last_temporal[__fib_classes + __fib_rank_count]`. 143 entries, indexable
-/// 0..=142, with 142 reachable only through that one site. The `__fib_classes + rank` arm tops out lower, at
-/// `129 + 12` = 141, so no rank is ever used as an index into the spare slot.
+/// 0..=142, with 142 reachable only through that one site. The rank arm tops below its 141 ceiling, because
+/// the unit index is capped at 64 where RANKS[64] = 9: the largest reachable key is 138, and no rank hits 142.
 ///
 /// `pub`, like every other derived count in this module, because [`ArenaState::last_temporal`] is a public field
 /// whose length it names: a caller that can hold the array should be able to name its width.
