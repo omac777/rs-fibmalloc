@@ -857,7 +857,7 @@ fn prepare_window_full_success_links_and_accounts_the_window() {
 
     // The region is findable, which is what `:183`'s publish is for. `lookup` is the same path a free takes.
     // The stored pointer is the *field address*, not the window's: `publish` takes `&region`, and `region` sits
-    // at offset 143328 of `Window` (measured), because the type has no `repr` and `runs.rs:460` puts `region`
+    // at offset 143328 of `Window` (measured), because the type has no `repr` and `runs.rs:482` puts `region`
     // after the run array. Comparing against the window address would be a fabricated expectation - it is what
     // the C++ would give, where `__fib_window` inherits `__fib_region` and the base class is at offset 0.
     let region_addr = core::ptr::addr_of_mut!(win.region);
@@ -2479,7 +2479,7 @@ fn release_run_discards_the_window_only_past_a_strict_count_limit() {
 //   containment over `Window::runs`. An `r.window` predicate would silently match nothing, so the
 //   inside-the-window tests below are what would fail if someone switched the predicate back early:
 //   they assert a *change*, and a vacuous predicate produces no change.
-// * `Window::new()` leaves `layout` 0 (`runs.rs:517`) and `LAYOUTS[0].pages` is 15, while a rank-4
+// * `Window::new()` leaves `layout` 0 (`runs.rs:539`) and `LAYOUTS[0].pages` is 15, while a rank-4
 //   grant from `release_setup` sits at page 500. So a whole-form evict on a hand-built window walks
 //   pages `0..15` and touches nothing. Every whole-form test here raises the layout first; without
 //   that the whole suite would pass by exercising an empty range.
@@ -2704,13 +2704,13 @@ fn evict_whole_evicts_only_this_window_from_the_magazines() {
         // either `StackMagazine` or `BatchMagazine` depending on `RUN_BATCH` - the gate suite builds both
         // (`run-gates-sam.sh`, `--all-features`). An earlier version of this test put *two different runs*
         // in magazine 0 and expected two decrements, which is only true for the stack: `BatchMagazine::put`
-        // refuses a second run (`runs.rs:739`) rather than adopting it, so the foreign entry was silently
+        // refuses a second run (`runs.rs:761`) rather than adopting it, so the foreign entry was silently
         // dropped and `mine` was visited once (5, not 4). Asserting every `put` is what turns that class of
         // mismatch into a failure instead of a wrong count.
         //
         // The shape both types agree on is one run occupying two magazines: the stack holds two entries and
         // decrements twice (`fib_runs.hpp:225`-`:226`), the batch accumulates two bits in one magazine and
-        // decrements `popcount(bits)` once (`fib_runs.hpp:277`-`:278`, ported at `runs.rs:794`). Either way
+        // decrements `popcount(bits)` once (`fib_runs.hpp:277`-`:278`, ported at `runs.rs:816`). Either way
         // three slots leave three decrements, which is the point - the count is the same under both profiles.
         //
         // Three magazine positions, not two, because the two slots carry different burdens and putting them
@@ -4617,7 +4617,7 @@ fn store_slot_vacates_when_the_magazine_refuses() {
         st.vacant[0] = None;
         // Make magazine 0 refuse the *next* put, on either profile: the stack form only refuses
         // when full, the batch form when the cached bits name a different word (refusal is its
-        // design, `runs.rs:736`). Both shapes then take the same fall-through.
+        // design, `runs.rs:758`). Both shapes then take the same fall-through.
         if RUN_BATCH {
             assert!(
                 st.recent[0].put(core::ptr::null_mut(), &*r.as_ptr(), 70),
@@ -5200,7 +5200,7 @@ fn publish_run_clamps_a_span_that_would_leave_the_window() {
     // table has `start + sizes[rank] > FIB_UNITS`, and the largest `start` is 510 - so this state only
     // arises from a run whose `rank` was clobbered to one wider than its node. That is precisely the
     // case the guard exists for: `sizes` is 16 wide and holds 610, 987 and 1597 past the last real rank
-    // (`topology.rs:72`-`:82`), so an unclamped loop would run far past `start[511]` (`runs.rs:483`).
+    // (`topology.rs:72`-`:82`), so an unclamped loop would run far past `start[511]` (`runs.rs:505`).
     let _s = serialise();
     let mut st = ArenaState::new();
     unsafe {
@@ -5273,7 +5273,7 @@ struct ExpectedSmall {
 /// Derives every value `new_small` should write, from the C++ text.
 ///
 /// Kept in upstream's raw rounding spellings rather than `div_ceil`, for the same reason
-/// `stride_and_reciprocal_match_the_arena_formula` is (`runs_test.rs:216`-`:220`): rewriting the oracle in
+/// `stride_and_reciprocal_match_the_arena_formula` is (`runs_test.rs:245`-`:249`): rewriting the oracle in
 /// the port's own vocabulary would make the comparison check the implementation against itself.
 #[allow(
     clippy::manual_div_ceil,
@@ -6988,7 +6988,7 @@ fn window_of_walks_back_to_the_enclosing_window() {
     );
 }
 
-/// `Direct` is the other half. The type has no constructor (`runs.rs:533` has no `impl Direct`, and the
+/// `Direct` is the other half. The type has no constructor (`runs.rs:555` has no `impl Direct`, and the
 /// `ValueInitialised for Direct` blocker at `arena.rs:528` is open), so this test builds one from a field
 /// literal, which needs no change to `runs.rs` and is not a claim about what a production constructor should do.
 /// A literal is used instead of casting raw bytes because Miri rejected that: the earlier draft leaked a
