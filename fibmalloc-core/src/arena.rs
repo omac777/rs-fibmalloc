@@ -3791,6 +3791,71 @@ impl ArenaState {
         ((usize::BITS - size.leading_zeros()) as i32 - 1) as u32
     }
 
+    /// The `last_temporal` bucket for a request of `n` bytes, `temporal_key` (`:686`-`:693`).
+    ///
+    /// ```cpp
+    /// unsigned
+    /// temporal_key(usize n) const noexcept
+    /// {
+    ///   if ( n < __fib_unit ) return __fib_classes_by_size.entries[(n - 1) / 32].cls;
+    ///   return __fib_classes
+    ///          + (n <= __fib_direct_limit - __fib_diagnostic ? __fib_ranks.entries[(n + __fib_diagnostic + __fib_unit - 1) / __fib_unit]
+    ///                                                         : __fib_rank_count);
+    /// }
+    /// ```
+    ///
+    /// It splits requests into three bands, and the whole point of the split is that the bands are
+    /// *disjoint* so they can share one flat array. Small requests (`n < __fib_unit`) key on their size
+    /// class, which the [`crate::runs::CLASSES_BY_SIZE`] table already rounds, so every request that
+    /// would land in the same run magazine shares one temporal slot. Larger requests key on
+    /// [`crate::config::FIB_CLASSES`] plus a buddy rank, offsetting them past the whole class band; the
+    /// top arm (oversize) is the single spare slot the `+ 1` in [`LAST_TEMPORAL_LEN`] reserves. The
+    /// ranges are 1..=128 for the class band (the table's `cls` never returns 0), 129..=138 for ranks
+    /// reachable under the direct limit, and 142 for the oversize arm, exactly as [`LAST_TEMPORAL_LEN`]
+    /// documents.
+    ///
+    /// Reads only tables, never `self`, and is still a method rather than an associated function for the
+    /// same reason [`Self::bin`] is an associated one but the reverse: the header declares it `const`, so
+    /// it is called through an arena (`arena.hpp:1074`), unlike `bin` which is `static`. It cannot be a
+    /// `const fn` because indexing a `static` array is not const-callable here, the same limit noted at
+    /// `runs.rs:112`; only the arithmetic inside would qualify.
+    ///
+    /// # Deviations
+    ///
+    /// 1. Zero. C++ `temporal_key(0)` reads `entries[(0 - 1) / 32]`: `micron::usize` wraps `0 - 1` to
+    ///    `usize::MAX`, so the index is `usize::MAX / 32` and the read runs off the end of the table.
+    ///    That is undefined behaviour upstream, not a defined value like `bin`'s signed wrap, so there is
+    ///    nothing to reproduce: a debug assertion records the violated contract, and a release build
+    ///    (assertion compiled out, overflow checks off) wraps the subtraction and then panics on the
+    ///    out-of-bounds table index rather than reading past the array. Unreachable from the only caller,
+    ///    which tests `if ( !n ) return {};` (`:828`) before reaching `launder`.
+    /// 2. The mid-arm table read needs no bound clamp. `topology.rs:264` lists `:692` among four sites
+    ///    where upstream clamps `__fib_ranks` against its length, and the clamp *is* the ternary: the
+    ///    `n <= __fib_direct_limit - __fib_diagnostic` test keeps the index at or below `(262144 + 4095)
+    ///    / 4096` = 64, inside the 512-entry table, and routes anything larger to the constant top arm.
+    ///    A `min(FIB_UNITS)` here (as [`Self::new_small`] needs for its differently-derived `pages`) would
+    ///    be dead code, so it is left out and the structure carries the guarantee.
+    #[must_use]
+    pub fn temporal_key(&self, n: usize) -> u32 {
+        if n < FIB_UNIT {
+            // Deviation 1: `n >= 1` is the caller's contract, asserted so a bad request names itself
+            // rather than surfacing as an arithmetic-overflow panic.
+            debug_assert!(n != 0, "temporal_key(0): the caller must reject an empty request first");
+            // `:689`. `cls` is a `u8` here but a 32-bit `unsigned` in the header; widening is lossless.
+            u32::from(crate::runs::CLASSES_BY_SIZE[(n - 1) / 32].cls)
+        } else if n <= crate::config::FIB_DIRECT_LIMIT - crate::config::FIB_DIAGNOSTIC {
+            // `:692`. Deviation 2: the ternary's guard is what bounds this index, so no extra clamp.
+            // `(n + d + u - 1) / u` is `div_ceil(n + d, u)`; the ceiling form is used because clippy
+            // flags the open arithmetic, and it is the same value on every input, including `d != 0`.
+            let rank =
+                crate::topology::RANKS[(n + crate::config::FIB_DIAGNOSTIC).div_ceil(FIB_UNIT)];
+            (FIB_CLASSES + usize::from(rank)) as u32
+        } else {
+            // `:692` false arm. `RANK_COUNT` is `__fib_rank_count`, the spare slot for oversize requests.
+            (FIB_CLASSES + RANK_COUNT) as u32
+        }
+    }
+
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
     ///
     /// Upstream's guard is `if ( spare.base )` (`:100`) - a raw-pointer null test, not a length test - and the
