@@ -1112,3 +1112,167 @@ U5 stays blocked: `cache_whole` on `purge` (U11), `drop_direct` and `dedicated` 
 Direct`, whose root blocker is the `runs.rs` `cache_bin: usize` versus C++ `unsigned` layout divergence.
 
 **Phase 5 must not start until the user has done the kernel upgrade.** Unchanged, still absolute.
+
+## 18. U7 `run_at`, and the downcast that has no Rust equivalent
+
+Upstream `run_at` is `arena.hpp:665`-`:672`, four body lines. Landed as `dfc70fd feat(arena): port run_at
+(U7) as an associated function`, tested by `bdb656d` and `c909835`, mutation-swept by `2e5c871`.
+
+The citation was wrong in the tree before this. `arena.rs` had it as `:666`-`:670`, which starts at the
+parameter line and ends one short of the closing brace. Corrected to `:665`-`:672` in the port commit, the
+same convention `bin` (`:597`-`:601`) and `temporal_key` (`:687`-`:694`) use.
+
+### 18.1 The blocker, measured
+
+Upstream narrows its argument with `static_cast<__fib_window *>(r)` at `:668`, which works because
+`__fib_window` inherits `__fib_region` and the base subobject of a single-inheritance class is at offset 0.
+This port uses composition instead of inheritance (`Window { region, .. }` at `runs.rs:460`, `Direct { region,
+.. }`), and none of `Region`, `Window`, or `Direct` is `#[repr(C)]` (`region.rs:66`, `runs.rs:292`/`:460`).
+Without a layout guarantee the compiler may reorder fields, so a bare pointer cast from `*const Region` to
+`*const Window` would be UB regardless of where the field happens to land today.
+
+Measured on this build with a temporary `offset_of!` probe, then removed:
+
+| quantity | value |
+|---|---|
+| `offset_of!(Window, region)` | 143328 |
+| `size_of::<Window>()` | 149552 |
+| `size_of::<Region>()` | 40 |
+| `offset_of!(Window, runs)` | 248 |
+| `offset_of!(Window, start)` | 143368 |
+| `offset_of!(Direct, region)` | 88 |
+| `size_of::<Direct>()` | 136 |
+
+The first number is not arbitrary and that matters for how much to trust it. `runs` opens at 248 and `Run` is
+280 bytes (measured, same probe), so the runs array ends at exactly `248 + 511 * 280 = 143328`. The compiler
+placed `region` immediately after the giant array, which is why the first *declared* field is the *last* one in
+memory. The `region`-then-`start` adjacency also explains `window_start = 143368 = 143328 + 40`.
+
+What a bare cast would actually do, worked through from measured field offsets rather than asserted. `lookup`
+hands back a pointer to the embedded `Region` (`region.rs:386`, and `publish` at `:309` stores `&Region`), so a
+cast to `*mut Window` makes the compiler resolve every field against a baseline 143328 bytes too high. Inside
+`Window`, `region` is at 143328, `start` at 143368 and `base` (at offset 8 within `Region`) therefore at 143336,
+so `w.start[page]` lands at `R + 143328 + 143368` and `w.base` at `R + 143328 + 143336` - against a `Window`
+that is only 149552 bytes. `forget_temporal`'s `run_at(range, p)->temporal` (`arena.hpp:703`) would be reading
+well past the object.
+
+`extent`'s direct arm (`arena.hpp:678`-`:679`) is the same shape and worth spelling out, because it reads like
+it might be harmless. Measured on `Direct`: `next` 0, `capacity` 16, `region` 88, `live` 128, `temporal` 129,
+size 136. With `R` the true region address, `R = D + 88`, so the cast's read of `d->base` (region at 88, ptr at
+96) touches `D + 184` and `d->live` touches `D + 216`, which are 48 and 80 bytes past the end of a 136-byte
+object. Not a plausible-looking wrong value but an out-of-bounds read, and therefore UB the instant the field is
+touched. That is the class of bug a bare cast imports and an `offset_of!`-based narrowing does not.
+
+Two consequences worth stating plainly:
+
+1. Any future narrowing from a `lookup` result must use `offset_of!(Window, region)` / `offset_of!(Direct,
+   region)` at the point of use, container-of style. Not a bare cast, and not a hard-coded 143328 either: the
+   number is a property of the current `runs.rs`, and `arena.rs` already warns about exactly that class of
+   staleness around its own `:4166`.
+2. This blocks `extent`, `forget_temporal`, and `release`, all of which start from a region pointer. A
+   narrowing helper is now a unit of its own, ahead of those three.
+
+### 18.2 The port shape
+
+`run_at` itself dodges the problem by not narrowing. Rust takes `&mut Window`, which every upstream caller
+already has in scope, so the cast never appears:
+
+```rust
+pub fn run_at(w: &mut Window, p: *const u8) -> Option<NonNull<Run>>
+```
+
+Three further choices:
+
+- **`&mut`, not `&`.** The return is a mutable run handle. Returning `NonNull<Run>` derived from a shared
+  borrow would let a caller mutate a run through `&Window`, which is unsound. `release_run` already takes
+  `&mut Window` for the same reason.
+- **Wrapping subtraction.** Matches `region::lookup`'s treatment of its offset from the base, so a `p` below
+  `base` produces a huge page that fails the bound loudly instead of panicking inside the subtraction.
+- **`debug_assert!` instead of a clamp.** Upstream reads `start[page]` unchecked and is safe because a genuine
+  in-window `p` satisfies `page < FIB_UNITS` (`region.bytes <= FIB_UNITS * FIB_UNIT`). An out-of-window `p` is
+  a caller bug there and a caller bug here; the assertion names the contract rather than borrowing the panic's
+  wording as documentation.
+
+### 18.3 What the tests had to prove, and one that was initially circular
+
+Nine tests total. Eight run over a `BackedWindow` fixture (a boxed `Window` whose `region.base` points at a
+leaked `FIB_UNITS * FIB_UNIT` allocation, with `mark(at, units)` writing the real `at + 1` marker protocol
+across a span). Coverage: all-zero yields `None`; a marker decodes to the *starting* run not the following one;
+every page of a multi-page span resolves to the same run and the page past it yields `None`; two runs resolve to
+their own indexes; the page is the floor of the byte offset; the last page of the window is reachable; an
+address below base is a contract violation; exactly one page past the window is rejected. The ninth is
+end-to-end against the real publisher, using `serialise()` and `new_small(41)` rather than the fixture, because
+the fixture's markers are ones the test invented.
+
+That ninth test was a tautology in draft and the premise assertion is what makes it evidence. As first written
+it created a granted run `r`, called `run_at`, and compared the result against `r` - but if that run had lived
+anywhere other than `runs[at]`, the comparison would still have passed for the wrong reason. `bdb656d` landed
+with an explicit `assert_eq!(r.as_ptr(), addr_of_mut!((*w).runs[at]))` *before* the per-page loop, so the
+per-page agreement is evidence that the marker decodes to `at`. This is the same defect class the `temporal_key`
+sample-point band test had (17.3): a check that passes for a reason unrelated to the property being claimed.
+
+### 18.4 The sweep, and two harness defects found while building it
+
+`scripts/mutate-run-at-sam.py`: 18 mutants over the four body lines, three-way classification, coordinates
+discovered from the exact signature text and bounded at the method's own closing brace, with comment lines
+refused. That design is not a repeat of 17.4 for style; a pinned `[LO, HI]` range goes stale the moment a doc
+comment above the function grows, and then a mutant edits prose and reports a false survivor.
+
+Result in both the default and `--all-features` profiles: **killed=14 survived=4 bad=0 restored=yes**, with
+identical counts. The four survivors are all labelled `[equiv]`:
+
+| survivor | why no test can kill it |
+|---|---|
+| `clamp shadowed by assert` | in a debug build the `debug_assert!` above fires before the clamped index is reachable |
+| `marker read relaxed` | single-threaded tests cannot observe ordering; the pair is `publish_run`'s release |
+| `marker read seq_cst` | same |
+| `zero test as le` | for an unsigned, `first <= 0` is exactly `first == 0`, so no input can separate them |
+
+Two of those labels are honest scope statements, not passes. The ordering pair bounds what this instrument can
+prove: killing them needs a concurrency harness, a different tool, and none is claimed here. The clamp mutant's
+label is **profile-scoped** - a release sweep would let the clamp become observable - and saying so in the
+mutant's name is what distinguishes a measured equivalence from an assumed one.
+
+The first sweep found two real gaps, both from the same missing input. `bound inclusive` (`page < FIB_UNITS` to
+`<=`) survived because the below-base test cannot catch it: there the offset wraps to a page vastly larger than
+FIB_UNITS, so both `<` and `<=` reject it. The only separating input is `page == FIB_UNITS` exactly, which
+`c909835` now feeds, distinguished by *panic message* since correct code fails the assertion while the mutant
+reaches the array and fails out of bounds. That killed it.
+
+And two harness bugs had to be fixed before any number was trustworthy:
+- an anchor written as `if first == 0 {` never matched, because the crate sets `use_small_heuristics = "Max"`
+  and rustfmt collapses that branch onto one line. The anchor moved to the collapsed form. A whitespace-
+  sensitive anchor is a claim about how rustfmt formats this file, which is exactly the kind of claim to verify
+  rather than assume.
+- the clamp mutant reported a bare `SURVIVED`. An unlabeled survivor reads as "your battery has a hole" and
+  sends the next reader hunting for a test that does not exist, so it is now `[equiv]` with its cause in the
+  name.
+
+### 18.5 A process slip, recorded because it nearly produced a dirty land
+
+`c909835` committed the boundary test while the claim chain was broken. The command was
+`acquire <path> "note" 2>&1 | tail -1` followed by `git add && git commit`. Piping through `tail` sets `$?` to
+tail's status, so the `locks: DENIED - ... you do not hold its claim` line scrolled out of the shown output and
+the refusal was never seen. The commit and the `land` both succeeded anyway, because the file had in fact been
+released moments earlier and nothing was contested, so no harm resulted. But the same masking over a genuinely
+contended file would produce a land with no claim, which is the failure the guard exists to stop.
+
+Standing rule: never pipe `acquire`/`land` into `tail`, `head`, or `grep`. Run them bare, or capture and check
+the status explicitly. The `rc=0` echo on later calls is doing that job.
+
+### 18.6 Phase-4 state after `run_at`
+
+Done: U5 `whole`, U5 `bin`, U6 `temporal_key`, U7 `run_at`. Gates at `2e5c871`: 295 tests default, 294
+`--all-features`, `fmt` and `clippy -D warnings` clean, `range_fail=0`, `drifted=0`, pushed.
+
+Remaining U6: `extent` (`:674`-`:685`), `forget_temporal` (`:696`-`:705`), `quarantine_run`, `release`. The
+narrowing helper now sits in front of the first two. Note when triaging `forget_temporal` that upstream
+`arena.hpp:703` calls `run_at(...)->temporal` with no null check, so a temporal chunk whose address resolves
+to no run is a dereference of a possible null there - the Rust version has to decide what `None` means rather
+than inherit an unchecked `->`. `extent` is the cheaper of the two: it branches on `range->direct` at `:677`,
+needs both narrowings, and then only `Run::index`, `Run::has`, and the class capacity/length reads.
+
+U5 stays blocked: `cache_whole` on `purge` (U11), `drop_direct` and `dedicated` on `ValueInitialised for
+Direct`, whose root blocker remains the `runs.rs` `cache_bin: usize` versus C++ `unsigned` divergence.
+
+**Phase 5 must not start until the user has done the kernel upgrade.** Unchanged, still absolute.
