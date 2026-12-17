@@ -631,8 +631,9 @@ Two hazards came out of actually running it this way, both worth repeating.
     docs-sam, `fibmalloc-core/src`, and probes-sam - stated because my first version scanned two of the three
     while I believed it scanned all three, which is lesson 20 reproduced inside the gate built to enforce lesson
     20. Adding the probes took the comparisons from 113 to 146, and the controls that matter are not that number:
-    perturbing `runs.rs:494`, a line no document cites and only `probes-sam/layout-claims-sam.cpp:297` cites,
-    made the gate report exactly that file; perturbing a probe line made it report my own lesson 18 citing it.
+    perturbing a `runs.rs` line no document cites and only `probes-sam/layout-claims-sam.cpp` cites - 494 when
+    that control ran, 516 now, because `b423d67` inserted 22 lines into `runs.rs` above it - made the gate
+    report exactly that file; perturbing a probe line made it report my own lesson 18 citing it.
     That second one is the finding - a doc comment quoting a probe as evidence for a layout claim had no
     protection at all before, from either gate, because the citation checker resolves `.cpp` against upstream
     and our probes were outside both scans.
