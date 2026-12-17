@@ -966,3 +966,16 @@ Each item was verified this session; disagreement is stated with its evidence, p
   Expect 85 rows. The depth-2 condition is what makes this work: `namespace abc` (`:18`) and
   `class __arena` (`:23`) each open one level, so a member function's body runs from depth 3 back to
   2, and its closing brace is the line where depth returns to 2.
+
+- Comment edits in `arena.rs` no longer have to be line-neutral. The corpus cites `arena.rs` as deep as line 4158
+  of 4530, so any net insertion invalidates later coordinates, and lane §17 responded by keeping a fix a 2-for-2
+  line swap so `drifted=0` could survive. That was a workaround for a missing tool feature and it is obsolete:
+  commit the insertion, then `../target/release/fib-citation-sam --shift fibmalloc-core/src/arena.rs` from inside
+  the repository plans the renumbering and `--apply` writes it. The cut and the delta come from the target's own
+  diff against the baseline, and a target that was rewritten rather than purely grown is refused. Write it down
+  here because the constraint reads, in the lane doc, like a property of the code rather than of the tooling.
+- Two ways that repair produces a confident wrong answer. A citation written after the insertion is already correct
+  and must not be moved, so only coordinates on lines the baseline agrees with are shifted; and shifting is
+  arithmetic, so a range that named the wrong construct before still names the wrong construct after, one place
+  needing a hand repoint from prose to fence. Read the sentence against the target. Method is section 12 of
+  `fibmalloc-tools-workspace-sam.md`.

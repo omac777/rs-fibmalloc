@@ -249,8 +249,12 @@ The artefact gates need a build first, since they read the rlib rather than comp
 mitts build --release
 ```
 
-`fib-citation-sam` runs against the current tree from either the workspace root or the repository; both resolve
-through the same rules in section 3.
+`fib-citation-sam` resolves the tree through the rules in section 3, and whether the working directory matters
+depends on how it is started. Under cargo, `CARGO_MANIFEST_DIR` is set, so `cargo run -p fibmalloc-sam-tools --bin
+fib-citation-sam` reaches the repository from the workspace root, and so do the gates. A built binary invoked
+directly has only the working directory and `FIBMALLOC_REPO`: from the workspace root or the tooling crate it exits
+2 with "repository not found", because neither directory holds the two markers section 3 requires. Run the direct
+binary from inside the repository, or set `FIBMALLOC_REPO`.
 
 ## 10. Where the workspace manifest repeats settings, and why
 
@@ -356,13 +360,13 @@ at the first number, so the second coordinate in that range was invisible to the
 drifted, and it could not be repaired. The Linux corpus this tool reads is UTF-8 throughout, so recognising `–`
 and `—` is parsing the input, not tolerating a stylistic preference.
 
-Run it from inside the library repository, so the corpus walk and the target path agree:
+Run the built binary from inside the library repository, as section 9 explains, or point `FIBMALLOC_REPO` at it:
 
 ```sh
 cd rs-fibmalloc
-fib-citation-sam --shift fibmalloc-core/src/arena.rs            # plan; exits non-zero if nothing to do
-fib-citation-sam --shift fibmalloc-core/src/arena.rs --apply    # write
-FIBMALLOC_SHIFT_VERBOSE=1 fib-citation-sam --shift fibmalloc-core/src/arena.rs   # list skips, with reasons
+../target/release/fib-citation-sam --shift fibmalloc-core/src/arena.rs            # plan; exits 1 if nothing moved
+../target/release/fib-citation-sam --shift fibmalloc-core/src/arena.rs --apply    # write
+FIBMALLOC_SHIFT_VERBOSE=1 ../target/release/fib-citation-sam --shift fibmalloc-core/src/arena.rs   # list skips
 ```
 
 Two ordering facts are worth knowing before trusting the output:
