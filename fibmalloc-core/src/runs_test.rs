@@ -199,6 +199,34 @@ fn index_finds_every_slot_and_rejects_the_gaps() {
     }
 }
 
+/// A pointer *below* a run's first slot address must be rejected, not panic. Upstream computes
+/// `usize d = uintptr_t(p) - uintptr_t(address)` (`fib_runs.hpp:168`), so a below-address `p` wraps to a huge
+/// offset and the exact-offset test fails; the answer is -1. The port originally wrote that as a plain `-`,
+/// which panics on the same input in a debug build. `ArenaState::extent` reaches `index` through `run_at`,
+/// and a pointer in a run's header band resolves to the run while still sitting below `address`, so -1 is a
+/// value the public query path can ask for. Measured before the fix: `index(base-1)`, `(base-32)` and
+/// `(base-4096)` each panicked with "attempt to subtract with overflow" at `runs.rs:438`.
+#[test]
+fn index_below_the_run_address_is_minus_one_not_a_panic() {
+    const SLOTS: u16 = 40;
+    for &cls in &[16u8, 64, 128] {
+        let stride = stride_for(cls);
+        let mut backing = vec![0u8; usize::from(SLOTS) * stride];
+        let base = backing.as_mut_ptr();
+        let r = run_at(SLOTS, stride, base);
+        // `wrapping_sub` on the address, because a pointer one below the allocation is not in bounds of any
+        // real object; the arithmetic under test is the offset inside `index`, which never dereferences.
+        for delta in [1usize, 2, 32, stride, 4096] {
+            let p = unsafe { base.wrapping_sub(delta) };
+            assert_eq!(
+                r.index(p),
+                -1,
+                "{cls}-byte class: base-{delta} is below slot 0, so not a slot"
+            );
+        }
+    }
+}
+
 /// A whole-grant run has `stride == 0` and therefore `reciprocal == 0`. Only the base address matches slot 0,
 /// which is correct, but correct by coincidence rather than by construction. Pinned so the coincidence cannot
 /// silently become a dependency.
