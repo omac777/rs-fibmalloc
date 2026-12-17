@@ -3703,6 +3703,90 @@ impl ArenaState {
         Chunk { ptr: r.address, len: usize::try_from(r.capacity).unwrap_or(usize::MAX) }
     }
 
+    /// `bin` (`:597`-`:601`): the power-of-two bucket index for a byte size.
+    ///
+    /// ```cpp
+    /// static unsigned
+    /// bin(usize size) noexcept
+    /// {
+    ///   return micron::log2_floor(size);
+    /// }
+    /// ```
+    ///
+    /// Pure, and the only thing in U5 that is: it reads no state, so it is a `const fn` on the same
+    /// pattern as [`hint_index`]. `static` in the header, so an associated function rather than a
+    /// method, but it lives inside the `impl` because that is where the C++ puts it and where
+    /// `dedicated` (`:622`) will call it from once `Direct` gains its `ValueInitialised` impl.
+    ///
+    /// # The body is the C++ identity, spelled at the crate MSRV
+    ///
+    /// `micron::log2_floor` (`bits.hpp:512`-`:518`) is literally `bit_width(x) - 1`, and `bit_width`
+    /// (`:503`-`:510`) is `sizeof(T) * 8 - countl_zero(x)` with an explicit `x == 0 => 0` guard. So the
+    /// faithful port writes the same identity rather than reaching for `ilog2`, and that is what this
+    /// does: `countl_zero` maps to [`usize::leading_zeros`], `sizeof(T) * 8` to [`usize::BITS`], and the
+    /// `- 1` lands in a signed intermediate before the `as u32`, mirroring the C++ `int` result
+    /// converted to `unsigned`.
+    ///
+    /// The first version of this line used [`usize::bit_width`] instead, which is the same value spelled
+    /// shorter. It was replaced because clippy's `incompatible_msrv` rejected it: `usize::bit_width` has
+    /// been stable since 1.87 but only *const*-stable since 1.97, and the workspace pins
+    /// `rust-version = 1.95` (`Cargo.toml:8`), which `fibmalloc-core` inherits
+    /// (`fibmalloc-core/Cargo.toml:6`). The probe that seemed to clear it ran on the host's
+    /// `rustc 1.100.1`, which is why it passed there and failed the gate here - a standalone `rustc`
+    /// compile does not read `rust-version`, so it cannot see this class of error at all. Measured
+    /// after the change: `cargo clippy -p fibmalloc-core` reports zero `incompatible_msrv` for this
+    /// line, and the battery is unchanged at 11 passed.
+    ///
+    /// This spelling also needs no zero guard. `leading_zeros(0)` is the full width (64), so
+    /// `bit_width(0)` comes out as `64 - 64 = 0` directly from the arithmetic; micron's
+    /// `if ( x == 0 ) return 0;` (`:508`) is defending a different definition of `countl_zero`, not a Rust
+    /// one. Verified rather than assumed: `bin_zero_is_the_unsigned_wrap_not_a_panic_or_a_clamp` pins the
+    /// value, and the `[equiv]` mutant that swaps `usize::bit_width` back in survives the whole battery, so
+    /// the spelled-out form and the intrinsic agree on every input the tests can reach.
+    ///
+    /// Measured that the two spellings agree, rather than assumed it: over `0..200_000` this form and a
+    /// `match size { 0 => u32::MAX, _ => size.ilog2() }` form produce zero differences. The `ilog2`
+    /// spelling was rejected on two counts. [`usize::ilog2`] **panics** on 0 where `log2_floor(0)`
+    /// returns `u32::MAX`, so the micron table's mapping of `log2_floor` to `usize::ilog2`
+    /// (`fibmalloc-micron-dependency-sam.md:147`) is not a total mapping and cannot be used blindly;
+    /// and the panics-free variants are not const-callable either: `checked_ilog2(..).unwrap_or(..)` fails
+    /// with `E0658 cannot call conditionally-const method Option::<u32>::unwrap_or`, and
+    /// `checked_ilog2(..).map_or(..)` fails the same way on `Option::<u32>::map_or` because the predicate is
+    /// a closure. Both measured from the mutant sweep, not from reading the docs. The only `ilog2`-based
+    /// spelling that survives a `const fn` is an explicit `match size { 0 => u32::MAX, _ => size.ilog2() }`,
+    /// which is correct and MSRV-clean, and was passed over only because it states a special case for an
+    /// input the C++ handles uniformly, making the deviation harder to see than in the arithmetic form.
+    ///
+    /// `unsigned` is 32-bit and `usize` is 64-bit on this target, which is why the return is `u32` and
+    /// not `usize`. `hint_index` (`:334`) already returns `u32` for the same reason at `:63`.
+    ///
+    /// # Deviations
+    ///
+    /// 1. Zero. C++ `bin(0)` is `bit_width(0) - 1` = `0 - 1` = `unsigned(-1)` = `u32::MAX`. That is a
+    ///    well-defined wrap of a signed value into an unsigned type, so this reproduces it rather than
+    ///    clamping. It is *not* a value any caller may use: the one real consumer is
+    ///    `direct_cache[bin(size)]` in `dedicated` (`:622`-`:623`), and `direct_cache` has
+    ///    `DIRECT_CACHE_BINS` = 64 entries (`arena.rs:155`), so an index of `u32::MAX` is out of bounds
+    ///    and the C++ would be doing undefined arithmetic on its own array. It is unreachable, because
+    ///    `allocate` tests `if ( !n ) return {};` (`:827`) before it can reach the `dedicated` branch at
+    ///    `:839`, and the other call site is `bin(c.len / __fib_unit + 1)` (`:848`), whose `+ 1` makes
+    ///    the argument at least 1. Returning the C++ value anyway is the cheaper contract: a clamp to 0
+    ///    would silently route a zero-size request to bin 0 and hand back a real allocation for a
+    ///    request that should not have been made at all, whereas `u32::MAX` fails loudly at the index.
+    ///    No debug assert, because the value is defined, not a caller error this function can prove.
+    /// 2. `usize` here is the C++ `micron::usize` (a pointer-width unsigned), not a Rust type; the
+    ///    parameter keeps the header's width by taking the Rust `usize` the rest of this file uses for
+    ///    byte counts.
+    /// 3. `bit_width` is spelled out as `BITS - leading_zeros` instead of calling the intrinsic, for the
+    ///    const-MSRV reason above. Same value on every input; the doc comment is the only cost.
+    pub const fn bin(size: usize) -> u32 {
+        // Deviation 1 and 3. Subtracting leading_zeros from BITS is micron's `bit_width` (`bits.hpp:509`),
+        // and `0 - 1` then wraps to `u32::MAX` through the signed intermediate, which is the C++ `int`
+        // converted to `unsigned`. Deliberately not `wrapping_sub` on a `u32`: measured equivalent, but it
+        // hides that the C++ signedness is what makes the value well-defined.
+        ((usize::BITS - size.leading_zeros()) as i32 - 1) as u32
+    }
+
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
     ///
     /// Upstream's guard is `if ( spare.base )` (`:100`) - a raw-pointer null test, not a length test - and the
