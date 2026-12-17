@@ -1442,3 +1442,310 @@ Miri limits, so the next reader does not chase them: it refuses the real mapping
 header lists which tests are under the Miri filter and why the two are not.
 
 **Phase 5 must not start until the user has done the kernel upgrade.** Unchanged, still absolute.
+
+
+## 20. U9 `extent` landed, and the locator question it forced
+
+`extent` and `run_at_shared` are `dd0a758`, tested by `9273667`, swept by `c4f992c`. The `Run::index` change that
+`extent` depends on is a separate thread of work: `b423d67`, pinned by `b0b4f30`, then narrowed twice by `00c9ef5`
+and `ce818ef`.
+
+One naming note before anything else, because it will bite a reader who carries a unit label from this section to
+the plan. The two number differently. Plan §8 puts `run_at`, `extent`, `temporal_key`, `forget_temporal`,
+`quarantine_run` and `release` together as **U6**, and reserves **U9** for the eight-function foreign-query block
+at `arena.hpp:1131`-`:1182`. This lane built them in smaller steps and labelled those steps in build order, so its
+U6 is `temporal_key`, its U7 is `run_at`, its U9 is this unit, and region narrowing got a label here (U8) that the
+plan's table does not have at all - plan U8 is the public alloc/free surface, a different body of work. Where the
+two disagree the function names are the claim, not the numbers.
+
+### 20.1 What the port wrote, and where it differs
+
+Upstream's `extent` is `arena.hpp:674`-`:685`, one branch on `range->direct` and a three-step fall-through. The
+port (`arena.rs:4024`-`:4064`) keeps that shape and takes four deliberate departures, which its own doc comment
+lists:
+
+1. `static_cast` becomes `window_of` / `direct_of`. This unit is U8's first real consumer; grepping `arena.rs` for
+   either name outside its own definitions finds exactly two call sites, both inside `extent`. No landed
+   production code called them before.
+2. The window arm goes through a new **read-only locator** rather than the landed `run_at`, because `run_at`'s
+   signature promises exclusive access. Section 20.2 is about that choice.
+3. `has(slot)` is never reached with a negative index. Upstream is safe there because C++'s `&&` short-circuits on
+   `slot >= 0`; the port converts the `i32` through `usize::try_from` first, so the rejection is in the type and not
+   inherited from operator precedence.
+4. No clamp against `RUN_SLOTS`. `index` already answers -1 past `slots`, and `slots` is capped where it is set. If
+   the metadata is corrupt, `has` indexes `[AtomicU8; RUN_SLOTS]` and panics. Clamping instead would convert corrupt
+   bookkeeping into the value `"not ours"`, which is the one answer `__size_of_alloc` cannot distinguish from a
+   genuinely foreign pointer.
+
+Plus a fifth, small: `extent(null, p)` is 0. Upstream dereferences `range->direct` at `:677` before anything else,
+so it has no null case to port. The port is total, and 0 is already what `:1134` returns for an unowned pointer.
+
+`extent` is an associated function with no `self` receiver, matching upstream's `static`, and `#[must_use]`. Like
+`run_at` in section 18, the reason is the signature: a size query wants a region pointer and an address, not an
+arena.
+
+### 20.2 The locator decision, and why it is not cosmetic
+
+Section 19 left this open with three options. The port took the first: a second function.
+
+`ArenaState::run_at` (`arena.rs:3894`) takes `&mut Window`, because U7 needed the signature to license handing out
+a writable run. `extent` cannot use it. `__size_of_alloc` (`arena.hpp:1131`-`:1135`) is `const noexcept` and takes
+no gate, and `malloc.hpp:501` and `doctor.hpp:762` call it on an address the calling thread was never granted
+exclusive access to. Fabricating `&mut Window` there would be a mutable reference to an object another thread may
+be in, which is UB regardless of whether anything writes through it.
+
+So `run_at_shared` (`arena.rs:3935`-`:3948`) is `arena.hpp:665`-`:672` read-only: identical body, `&Window` in,
+`Option<&Run>` out. Upstream can express that with one function because a C++ pointer does not record write
+permission; the port has to say it twice.
+
+The cost is a duplicated marker protocol, and duplication is where transcription errors live. Two things bound
+it:
+
+- **No common helper on purpose.** Factoring the page arithmetic out of both would move `run_at`'s body out of the
+  span `scripts/mutate-run-at-sam.py` measures, which invalidates landed U7 evidence instead of relocating it. That
+  is also why `run_at_shared` got its own mutation battery rather than inheriting U7's: U7's harness bounds itself
+  to `run_at`'s signature line, so the copy was measured by nothing until now.
+- **Pinned behaviourally instead.** `run_at_shared_and_run_at_agree_on_every_page` runs both forms over every page
+  for three marker layouts and requires the same answer, so drift fails a test rather than compiling quietly.
+
+The boundary tests are duplicated for the same reason. `run_at_shared_exactly_one_page_past_the_window_is_rejected`
+is not a re-run of `run_at_exactly_one_page_past_the_window_is_rejected`: the bound lives in the copied body, so
+`extent`'s own path needs it pinned on its own terms. The `c4f992c` message records that two `run_at_shared`
+mutants (`bound inclusive`, `bounds assert never fires`) survived the first version of this harness for exactly
+that reason, that the boundary test closed them, and that a below-base input cannot close them either because the
+wrapped page number is huge rather than equal to `FIB_UNITS`.
+
+### 20.3 Zero is the only answer that can mean "not ours"
+
+Every arm returns 0 rather than a length it cannot vouch for, and the reason is mechanical: `present`
+(`arena.hpp:1143`-`:1147`) is `__size_of_alloc(p) != 0`. A mutant that returns a plausible nonzero number where 0
+is correct does not crash anything, it makes the allocator report a dead address as live. Six ways to be "not
+ours", and the arm that closes each:
+
+| input | arm that rejects it | test |
+|---|---|---|
+| null region | the total-function guard | `extent_null_region_is_zero` |
+| live direct, address not the base | identity, not containment | `extent_direct_interior_address_is_zero` |
+| direct whose `live` cleared | the acquire load | `extent_direct_not_live_is_zero` |
+| window page with no marker | `run_at_shared` -> `None` | `extent_unpublished_window_is_zero` |
+| pointer that is not a slot start | `index` -> -1 | `extent_classed_run_reports_capacity_per_slot` |
+| slot start that is no longer handed out | `has` -> false | `extent_whole_grant_reports_full_extent` |
+
+The order matters and the tests preserve it: locate, then identify the slot, then check liveness. Skipping the last
+step reports the size of a freed slot, which is precisely the answer `present` is supposed to refuse.
+
+Two fixture details are load-bearing and both came from running things rather than from reading code:
+
+*`capacity` and `stride_for(cls)` (`runs.rs:841`) are the same number for every real class in this profile*,
+because `new_small` sets `capacity = usize(cls) * 32` (`arena.hpp:449`) and the stride rounding at `runs.rs:842`
+lands on the same multiple when `FIB_HEAD` and `FIB_RZ` are 0. So a test built on honest-looking metadata cannot
+tell a `lengths.get(slot, capacity)` mutant from a `stride` mutant. The classed test overwrites `capacity` with
+`0xDEAD` after the per-slot sweep and re-queries, with the message "the reported length is `capacity`, not stride,
+slots, or reciprocal" - the only thing that proves where the number came from. The `c4f992c` message calls this the
+sweep's second finding: a harness that reports green on a fixture where the two are equal is measuring nothing.
+
+*`new_small` publishes a run without claiming slot 0.* The end-to-end test's middle assertion is `extent == 0` on
+a freshly granted run, and that is correct: upstream's `new_small` (`arena.hpp:433`-`:458`) never calls `r->set`, so
+liveness belongs to the granting caller (`:586` in `whole`). The first draft asserted the capacity straight after
+`new_small`, which would have measured nothing about the liveness arm and would also have failed. The test now
+asserts both halves: 0 while unclaimed, `capacity` after `set(0, true)`, 0 for the never-claimed slot 1.
+
+### 20.4 `Run::index`: corrected, tested, and *not* reachable in this profile
+
+`Run::index` (`runs.rs:458`) now computes the offset with `wrapping_sub`. Upstream's difference is unsigned, so a
+pointer below the run address wraps to a huge value, the exact-offset test fails, and the answer is -1. A plain Rust
+`-` on `usize` panics on that same input in a debug build and wraps in release, which makes a size query's answer
+depend on the assertion profile. That is the change in `b423d67`, pinned by `b0b4f30`.
+
+The reachability claim needed walking back twice, and the walking-back is part of the record:
+
+- `b423d67`'s message asserted the plain-subtract panic was live through `ArenaState::extent` in the shipped
+  profile. `00c9ef5` measured that it is not. `run_at` resolves a page and `new_small` sets the run's address to
+  that page's start plus `FIB_HEAD` (`arena.hpp:450`), so a below-address pointer needs `FIB_HEAD > 0`, and
+  `FIB_HEAD` is 0 here. The first slot sits exactly on the page boundary.
+- `ce818ef` caught the same overstatement repeated in the test header that had been written alongside it, and
+  narrowed that test's claim to what it actually pins: those fixtures set `address` directly, so they pin the -1
+  semantics for every profile, including ones where the header band does exist.
+
+So the honest form is: the semantics were wrong, they are now right, they are pinned by tests that manufacture the
+header gap, and no pointer reachable through `extent` in the shipped profile exercises it. `extent_below_the_run_address_is_zero`
+is where that manufactured gap lives (`HEAD_GAP = 64`), and it asserts the setup on every offset - that
+`run_at_shared` really does resolve the run for a below-address pointer - because otherwise the following 0 would
+prove nothing.
+
+**`FIB_HEAD = 0` is a property of the shipped profile, not a theorem.** `FIB_DIAGNOSTIC` (`config.rs:120`) is 0
+unless `DOCTOR` (`config.rs:130`) is on, `FIB_RZ` (`config.rs:123`) is 0 unless `REDZONE` is on, and
+`FIB_HEAD` is their sum (`config.rs:126`). `head_is_zero_in_the_shipped_profile` (`config.rs:513`) pins all three
+at 0 and separately pins the gated widths (`HDR_OFFSET == 32`) so flipping a switch moves exactly one constant.
+Flipping either switch moves every run's user address and makes the header band real, which is the shape upstream
+wrote this arithmetic for.
+
+### 20.5 The sweep: 52 entries, 43 killed, 9 labelled, measured again in this session
+
+`scripts/mutate-extent-sam.py` sweeps two spans, found by exact signature text rather than by hardcoded line ranges:
+`extent` at `arena.rs:4024`-`:4064` and `run_at_shared` at `arena.rs:3935`-`:3948`. Parsing the `MUTANTS` list gives
+**52** entries, tagged 41 plain, 9 `[equiv]`, 2 `[compile]`. The harness does not print a total anywhere - its
+summary lines are `killed=/survived=/bad=` and "equivalences asserted" - so the 52 has to be derived from the file.
+
+Re-run in this session against the committed code, exit 0, `arena.rs` verified byte-identical afterwards:
+
+```text
+killed=43 survived=9 bad=0 restored=yes
+equivalences asserted: 9
+```
+
+Per-status, counted off the same log: 41 `KILLED-RUNTIME`, 2 `KILLED-COMPILE`, 9 `SURVIVED`. Note how the 43
+splits. The two compile-kills are the narrowing swap in each arm: `window_of` returns `*const Window` and
+`direct_of` returns `*const Direct`, so writing the wrong one is not a bug a test has to catch, it is a type error.
+
+The nine survivors, each labelled `[equiv]` in the harness list, with the line the log reports for the edit:
+
+- `arena.rs:4036`, two - `ex: direct live read relaxed`, `ex: direct live read seqcst`. No single-threaded test can
+  see a memory ordering; the harness docstring says so outright, and names `publish_run`'s release store and
+  `release`'s store to `Direct::live` as the counterparts that would need a concurrency harness.
+- `arena.rs:3945`, two - `rs: marker read relaxed` (same reason) and `rs: clamp shadowed by assert`. The second
+  replaces `page` with `page.min(FIB_UNITS - 1)`; it survives because any input that reaches the index has already
+  tripped the `debug_assert` above it, and the sweep runs a debug binary. The harness comment calls this "a property
+  of the test profile, not of the code".
+- `arena.rs:4055`, three, and `arena.rs:4056`, one - `ex: cls test inverted`, `ex: cls test always true`,
+  `ex: cls test always false`, `ex: lengths slot wrong`. They survive for one measured reason: `Lengths` is the
+  redzones-erased zero-sized form (`runs.rs:217`) whose `get` returns its capacity argument (`runs.rs:221`, upstream
+  `fib_runs.hpp:108`-`:112`), so both arms of the length expression evaluate to the same number today.
+- `arena.rs:3947`, one - `rs: zero test as le`, because `first` is a `u16` and `<= 0` is `== 0`.
+
+The survivors are a statement about what a debug-profile single-threaded sweep can see, not about the code being
+untested. The `cls` branch survives on value but its *shape* is pinned by
+`extent_whole_grant_reports_full_extent`, which uses a `cls == 0` run, so a redzone switch that makes
+`__fib_lengths<true>::get` (`fib_runs.hpp:124`-`:128`) read the per-slot table changes behaviour visibly instead of
+silently.
+
+**A number in the tree that does not reconcile.** `c4f992c`'s message opens "49 mutants over extent and
+run_at_shared: 43 killed, 9 labelled equivalences, 0 invalid edits". 43 + 9 = 52, which is the list length, while
+"49" plus the 2 `[compile]` entries is 51. The message is internally inconsistent as well as inconsistent with the
+file, and the file's list was the same 52 entries at `c4f992c` as at HEAD, so nothing landed between them changed
+the count: 49 is a miscount in the message. Recorded rather than quietly repeated, because the number in prose is
+the only one of the two that nobody re-derived.
+
+### 20.6 Miri: 18 verified, the sweep still never completed
+
+`extent` and `run_at_shared` are pointer-arithmetic code whose whole job is forming and following addresses, so
+strict provenance is the relevant configuration. It has not finished, and the history is worth recording exactly
+because a handoff summary had already drifted on it.
+
+The filter the U9 header documents (`arena_test.rs:7101`-`:7104`) carries five prefixes, and `cargo test -- --list`
+with those prefixes selects **20 tests** (10 `extent_*` and 4 `run_at_shared_*` from this unit, plus 6 of U8's
+`narrowing_*` / `window_of_*` / `direct_of_*`). So the counts below are over the combined U8+U9 selection, not over
+this unit's 14 tests; the 14 is what the native run reports, because its filter is only
+`arena::arena_test::extent arena::arena_test::run_at_shared`.
+
+| run | selection | result |
+|---|---|---|
+| first attempt, documented filter verbatim | 20 | **aborted**: `extent_matches_a_published_small_grant` reaches `map_reserved` (`va.rs:110`) and its `libc::mmap` (`va.rs:115`); `mmap/mprotect with protections other than PROT_READ and PROT_READ\|PROT_WRITE`. 7 tests had printed `ok`, no `test result:` line |
+| second attempt, sweep not skipped | 19 by libtest's own count | **incomplete**: 14 tests printed `ok`, then the log stops mid-`run_at_shared_and_run_at_agree_on_every_page` with no `test result:` line and no UB reported. That is internally consistent - it is a single-threaded run that hung 15th of 19, leaving 4 unstarted. 19 is one short of today's 20, so that attempt's filter differed by one test, and which one is not recoverable from the log. |
+| this session, pristine tree, `-Zmiri-strict-provenance`, sweep and real-mapping test both skipped | 18 | 18 passed, 0 failed, exit 0, no UB reported, 1.91 s |
+
+So 18 of the 20 are verified under strict provenance, and the 18 is arithmetically the 20 less the sweep less
+`extent_matches_a_published_small_grant` (checked by `--list` with those two filtered out). Of this unit's 14
+tests, 12 are verified. The two outstanding are
+`run_at_shared_and_run_at_agree_on_every_page`, which has never completed under Miri in any attempt, and
+`extent_matches_a_published_small_grant`, which Miri cannot run at all because of the real mapping.
+
+Why the sweep is the slow one, concretely: it builds a `BackedWindow`, queries all `FIB_UNITS` pages under each of
+three layouts, and makes **two** locator calls per page (shared at `arena_test.rs:7150`, mutable at
+`arena_test.rs:7153`), so 511 pages times 3 layouts times 2 forms. The window arrays it walks are
+`[Run; FIB_UNITS]` (`runs.rs:497`) and `[AtomicU16; FIB_UNITS]` (`runs.rs:505`). `FIB_UNITS` is 511 on this profile,
+defined as `(SHEET_ALIGN - FIB_GUARD) / FIB_UNIT` (`config.rs:46`) and pinned by
+`unit_count_is_511_on_this_profile` (`config.rs:485`). Every call is pointer arithmetic Miri interprets against a
+live allocation; the other 18 tests touch a handful of pages each and the whole 18 finish in under two seconds.
+
+A third attempt at the sweep was started in this session with the two blocking tests skipped, so it ran the sweep
+alone. It produced `running 1 test` and then nothing for 834 seconds, and was cancelled. That is not evidence of a
+hang in the code - the same test finishes natively in milliseconds - but the gate stays open until a run actually
+terminates.
+
+The header at `arena_test.rs:7106` says `extent_matches_a_published_small_grant` "is excluded". It is not excluded
+by the command two lines above it; the prefix `arena::arena_test::extent` selects it, which is why the verbatim run
+aborts as the first row shows. The same mismatch exists for U8's two real-mapping tests, which section 19's closing
+note lists as native-only. Worth a follow-up commit to `arena_test.rs` adding the two `--skip` arguments to the
+documented command. Not done here: this section owns only this document.
+
+### 20.7 What U9 unblocks
+
+`extent` is the value producer for the whole const-query block. With it landed, the remaining members are thin:
+
+- `__size_of_alloc` (`arena.hpp:1131`-`:1135`) is `lookup` + an owner identity test + `extent`. Both halves exist:
+  `region::lookup` (`region.rs:386`) and `Region::owner` as `Option<Owner>` (`region.rs:71`), where `Owner` is
+  `NonNull<c_void>` (`region.rs:60`) precisely so identity comparisons need no type, and `extent` takes the
+  `*const Region` that `lookup` returns with no conversion. What is missing is the arena's own address as an
+  `Owner` value to compare against - the same forward-declaration shape as upstream's `class __arena;`
+  (`fib_region.hpp:14`).
+- `__shared_size_of_alloc` (`:1137`-`:1141`), `present` (`:1143`-`:1147`), `is_valid_block` (`:1149`-`:1153`) are
+  one-line wrappers over it. `has_provenance` (`:1155`-`:1160`) needs the lookup and owner test but not `extent`.
+- `total_usage`, `total_usage_of_class`, `__available_buffer` (`:1162`-`:1182`) depend on none of this: they are
+  single acquire loads, and `arena.rs`'s module header already made the case for them being atomic rather than
+  plain - "Shape decision 2: four counters are atomics, by foreign-read evidence" (`arena.rs:72`), which names
+  `free_pages`, `mapped_bytes`, `tier_bytes[5]`, `pending` as "reached from outside the owner thread"
+  (`arena.rs:74`) and cites exactly these three loads at `:1165`, `:1174`, `:1181`. The fields are
+  `AtomicUsize` (`arena.rs:819`, `arena.rs:821`, `arena.rs:836`).
+- `resize` (`:1184`) cannot ask "how big is this" until `__size_of_alloc` exists: `:1189` is its `old`, and the
+  `if ( !old ) return nullptr;` at `:1190` is one of the seven return paths plan §9.7 tabulates, which also says to
+  assert `old` via `__size_of_alloc` for each case. `malloc.hpp:501`, `malloc.hpp:566` and `doctor.hpp:762` are the
+  callers that need it.
+- Upstream's second `extent` consumer is `freeze` at `:1264`, where `!extent(r, p)` is the "is this ours and live"
+  test before `mprotect`. That lands in the freeze/purge block.
+- `release` (`:716`) has the same `run_at` + `index` + `has` + length sequence inline at `:728`-`:733`, but it
+  *writes* (`:738` onward, and the `d.live` release-store at `:756`), so it needs the mutable handle and the gate,
+  which is still the open `&mut Window` question from section 19. What `extent` settled is only the read side.
+- `forget_temporal` (`:696`-`:705`) is unchanged in its blocker: it needs mutable `run_at`, and `:703` dereferences
+  a possible null that the Rust version must decide about rather than inherit.
+
+Still open for this unit as the plan defines it: plan §9.6's acceptance is a concurrent-read test (one thread
+allocating, another spinning on `total_usage` / `is_valid_block` / `present`, asserting absence of UB-shaped
+behaviour). That test needs the queries to exist first, so it belongs to the query block rather than to `extent`
+alone. The ordering doc's Results table already classes `mapped_bytes`, `free_pages`, `tier_bytes[5]` as
+"atomic, cross-thread via stats", which is the same set.
+
+### 20.8 Process notes
+
+**A Miri run that reported three failures was my fault, not the code's.** The first confirm run showed 9 passed /
+3 failed with `left: 0, right: 416`-shaped assertion mismatches on the classed tests (`miri-u9-confirm-sam.log`,
+which also echoes its own flag as `MIRIFLAGS=`, empty). Cause: the mutation sweep was running concurrently and
+rewriting `fibmalloc-core/src/arena.rs` between the Miri build and the Miri execution, so the binary under test was
+a mutant. Nothing detected it at the time except that the failures were assertion mismatches rather than UB, which
+is not what a provenance error looks like. Re-run against an `arena.rs`-clean tree gave 18/18 with the flag echoed
+as `-Zmiri-strict-provenance`. The general hazard: `mutate-*.py` restores the file byte-identically, so it leaves no
+lock and no trace of the interleaving; any sweep that writes source files needs excluding against any other run that
+compiles them, including a review run in another lane.
+
+**The `fib_runs.hpp:168` citation is one line early.** Three places cite `:168` for
+`usize d = uintptr_t(p) - uintptr_t(address)` (`runs.rs:441`, `runs_test.rs:203`, and this unit's own
+tests at `arena_test.rs:7409`); `fib_runs.hpp:168` is `{` and the expression is at `:169`. The method is
+`:166`-`:174`. Re-read from the header rather than copied from the source comment, per the lane rule. Not propagated
+into this document's own citations, and left for a follow-up that also repairs the three source comments, so that
+the fix and the claim land together.
+
+**The first count of the parallel harness port was wrong, and it was wrong because of how I counted.**
+`fibmalloc-core/src/tools/mutate_rounds.rs` (the tooling lane's port of the sweep harness, untracked at the time of
+checking) carries the same 52 `ex:`/`rs:` mutant names. A first pass over it suggested 37 were tagged equivalent
+against the Python list's 9, which would have turned this section's survivor count into a labelling dispute. Parsing
+the entries properly gives 9 `.equiv()`, 2 `.compile()`, 41 untagged: the same partition. The error was in the
+counting, not the code - a `Mutant::new` call spans many lines and the file holds several sweeps, so a regex that
+swept forward from each name picked up `.equiv()` tags belonging to unrelated entries. Recorded because it is the
+same failure shape as the `49` in `c4f992c`'s message: a number taken from a tool run that was not itself
+questioned. Here the tool was three lines of Python, and the lesson is §19.5's - assert what the tool did, not what
+you expect it to have done.
+
+**No self-referential line numbers in this section**, per the rule `31a7cb3` established after section 18 caught
+itself citing its own file by a number it had just moved. Coordinates into `arena.rs`, `runs.rs`, `config.rs`,
+`region.rs`, `arena_test.rs`, `va.rs` and the two upstream headers were each re-opened and read before use, rather
+than carried from the commit messages or from the earlier pass over this unit; the tree moved twice while it was
+being prepared (`4593cbd`, `6398c5d`, both tools-only) and `arena.rs` last changed in `e41c88b`.
+
+**Phase 4 state after U9.** Done: U5 `whole`, U5 `bin`, U6 `temporal_key`, U7 `run_at`, U8 narrowing, U9 `extent`
+and the shared locator. Gates: the 14 U9 tests pass natively; the sweep is 43 killed of 52, 9 labelled equivalent,
+0 bad edits, tree restored; 18 of the 20 tests the combined U8+U9 Miri filter selects pass under
+`-Zmiri-strict-provenance`, which is 12 of this unit's 14, with the agreement sweep never completed and the
+real-mapping test not runnable. `extent` and `run_at_shared` have no production caller yet, so nothing in the crate
+reaches them from an API entry point; the first will be `__size_of_alloc`.
+
+**Phase 5 must not start until the user has done the kernel upgrade.** Unchanged, still absolute.
