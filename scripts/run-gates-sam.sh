@@ -274,31 +274,16 @@ else
   tail -6 "$CITEST_LOG" | sed -e 's/^/      /' | tee -a "$SUMMARY"
 fi
 
-# Cited-line drift: `out_of_range` proves a cited line exists, not that it still holds the thing the prose
-# says. When 4ee4345 added 7 lines to region.rs, every citation below the edit shifted and stayed green,
-# because 410 is a fine line number in a 533-line file even after it stopped naming `pub fn back`. This
-# stage compares each cited line in the crate's own sources against the baseline revision and fails on any
-# that changed text, which is the case a line-count pin cannot express without crying wolf on appends.
-DRIFT_LOG=$SCRATCH/fib-drift-sam.log
-say "--- cited-line drift: do citations into our own sources still point where they claimed? (log: $DRIFT_LOG)"
-"$PROJECT_DIR/scripts/check-cited-drift-sam.sh" > "$DRIFT_LOG" 2>&1
-DRIFT_RC=$?
-# Report the denominator, not just the verdict. `cited_drift=0` on its own cannot distinguish "checked 139
-# citations, none stale" from "found nothing to check", which is the exact vacuity this stage was rewritten to
-# remove. The script also hard-fails on zero comparisons, so this field is belt-and-braces for the summary line.
-DRIFT_COMPARED=$(grep -oE 'cited-drift: [0-9]+ cited lines' "$DRIFT_LOG" | tail -1 | grep -oE '[0-9]+' || true)
-DRIFT_COMPARED=${DRIFT_COMPARED:-0}
-DRIFT_NONSELF=$(grep -oE 'non_self_comparisons=[0-9]+' "$DRIFT_LOG" | tail -1 | grep -oE '[0-9]+$' || true)
-DRIFT_NONSELF=${DRIFT_NONSELF:-0}
-if [ "$DRIFT_RC" -eq 0 ]; then
-  say "    cited drift -> ok $(tail -1 "$DRIFT_LOG")"
-else
-  say "    cited drift -> VIOLATION, citation(s) now naming different text than the baseline"
-  grep -E "^DRIFT" "$DRIFT_LOG" | head -12 | sed -e 's/^/      /' | tee -a "$SUMMARY"
-  tail -1 "$DRIFT_LOG" | sed -e 's/^/      /' | tee -a "$SUMMARY"
-  say "      fix the citing text to the new coordinates, or cite a commit if the claim is historical."
-  DRIFT_RC=1
-fi
+# RETIRED 2026-12-17: the cited-line drift stage. It compared each cited line's text against a per-citation
+# blame baseline, which sounds precise and was not. Its own header admitted two limits: only the FIRST citation
+# on a line is read, and the bare `:NNN` continuation form is not collected at all. This corpus uses the
+# continuation form constantly (`runs.rs:513`, `:516`), so a repair pass that shifted a range's start but not
+# its end, or a cluster whose second number was stale, reported `drifted=0` while the prose was wrong. The gate
+# was green at exactly the moment it was introducing defects: it scored my own bulk coordinate repair as clean
+# and then needed hand-auditing to find nine broken clusters it had never looked at. A check that cannot see
+# most of the construct it guards is worse than none, because it manufactures confidence. The replacement is a
+# Rust citation audit in `fibmalloc-core/tests` that parses whole clusters, range starts and continuations
+# included, and reports the coordinates a citation should now hold rather than just flagging one as wrong.
 CITE_LOG=$SCRATCH/fib-citations-sam.log
 say "--- citations: scripts/check-citations-sam.sh (log: $CITE_LOG)"
 "$PROJECT_DIR/scripts/check-citations-sam.sh" > "$CITE_LOG" 2>&1
@@ -340,7 +325,8 @@ fi
 
 BARE_LOG=$SCRATCH/fib-bare-citations-sam.log
 say "--- bare citations: scripts/check-bare-citations-sam.sh (log: $BARE_LOG)"
-# Neither stage above can see a bare `:NNN`: check-cited-drift-sam.sh:80 collects only
+# RETIRED with the stage: bare `:NNN` continuations were invisible to it, which is why the drift check could
+# pass while a cluster's second coordinate was stale.
 # `(rs|md|cpp):[0-9]+` and check-citations-sam.sh:201's cite_re requires a filename extension, so arena.rs's
 # 797 bare citations are in a form no gate parses (the same file has 168 qualified-with-line-number, the 169th
 # being on an ignore-marked line). This stage range-checks the bare ones. Existence only - it cannot say
@@ -474,24 +460,19 @@ fi
 
 # `citations` keeps its old meaning (the stage's return code) so anything already parsing it still works, and
 # `citations_checked` is the new field that makes a skip visible: 0 alongside citations=0 means nothing was
-# verified, which is the state every lane was previously reporting as green. `cited_drift_compared` and
-# `cited_drift_nonself` do the same job for the drift stage, because a drift verdict with no comparison count
-# is the vacuity this stage was rewritten to remove.
-say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES ==="
+# verified, which is the state every lane was previously reporting as green.
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES ==="
 FAIL=0
-for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$CITEST_RC" "$DRIFT_RC" "$BARE_RC" "$ORPHAN_RC" "$PINS_RC" "$LOCKS_RC"; do
+for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$CITEST_RC" "$BARE_RC" "$ORPHAN_RC" "$PINS_RC" "$LOCKS_RC"; do
   [ "$rc" -eq 0 ] || FAIL=1
 done
-# A drift stage that compared nothing is not a pass even if it exited 0, same reasoning as cite_selftest_ran.
-# The script guards this itself, so this catches the case where the guard or the log format regressed.
-[ "$DRIFT_COMPARED" -gt 0 ] || { say "    drift stage made 0 comparisons -> not a pass"; FAIL=1; }
 [ "$LOCKS_RAN" -eq 1 ] || { say "    coordination stage did not produce a board -> not a pass"; FAIL=1; }
 if [ "$FAIL" -ne 0 ]; then
   say "GATES: FAILED"
-  say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES assertions=FAILED"
+  say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES assertions=FAILED"
   exit 1
 fi
 say "GATES: all passed (fmt drift is reported but not fatal)"
 # The success line previously omitted fmt and banner, so a log reading of the passing form could not
 # tell whether those stages had run at all. Both lines now carry the identical field set.
-say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN cited_drift=$DRIFT_RC cited_drift_compared=$DRIFT_COMPARED cited_drift_nonself=$DRIFT_NONSELF bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES"
+say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES"
