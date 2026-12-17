@@ -89,7 +89,7 @@ instead of breaking it:
      chain since `vacate_slot` → `release_run` + `list_run`, both then present), or omit the
      `if ( hot.available ) spill_hot();` arm at `:545` behind a named `TODO(U4)` that §9.11's marker
      rule covers. The first is preferred: `store_slot` → `recent[magazine].put` and
-     `Magazine::put` is already shipped in `runs.rs:655`, so it is a call into existing code rather
+     `Magazine::put` is already shipped in `runs.rs:677`, so it is a call into existing code rather
      than new state.
 
 That is the whole reordering. It keeps every later sub-unit's scope intact, and it means the merge
@@ -146,13 +146,13 @@ Each row was checked against the header text and against our side's actual type.
 
 | field | decision | why |
 |---|---|---|
-| `windows`, `standby`, `ranks[]`, `idle_window` (`:26-27`, `:35`) | `Option<NonNull<runs::Window>>` | plan §2.2; `runs::Window` exists (`runs.rs:460`) and is `Debug`, not `Copy` |
+| `windows`, `standby`, `ranks[]`, `idle_window` (`:26-27`, `:35`) | `Option<NonNull<runs::Window>>` | plan §2.2; `runs::Window` exists (`runs.rs:482`) and is `Debug`, not `Copy` |
 | `inventory[]` (`:28`) | reuse `tree::Inventory` (`tree.rs:41`) | it *is* `[usize; RANK_COUNT]`; re-declaring the array in arena.rs would fork the type `FibTree::track`/`take`/`release` take as an argument |
 | `rank_mask` (`:29`) | `u16` | `FibTree::mask()` returns `u16` (`tree.rs:111`). C++ declares `unsigned`, but `sync_ranks` only ever sets bits below `__fib_rank_count` = 13, so 16 bits is lossless and keeps the two types identical without a cast at every `tree.mask()` handoff |
-| `next_layout` (`:30`) | `usize`, seeded `PROVISIONED ? 3 : 0` | indexes `topology::LAYOUTS: [FibLayout; 4]` (`topology.rs:425`); `usize` avoids a cast at every index and matches `Window::layout: usize` (`runs.rs:491`) |
+| `next_layout` (`:30`) | `usize`, seeded `PROVISIONED ? 3 : 0` | indexes `topology::LAYOUTS: [FibLayout; 4]` (`topology.rs:425`); `usize` avoids a cast at every index and matches `Window::layout: usize` (`runs.rs:513`) |
 | `parked_count[]` (`:32`) | `[usize; RANK_COUNT]` | `usize` to match `parked_count[rank]`'s decrement/compare against `2` and the §9.2 length assertion; C++ uses `unsigned` but the value is a list length |
 | run-head arrays (`:33`) | `active`/`vacant`: `[Option<NonNull<Run>>; FIB_CLASSES]`; `parked`/`quarantined`: `[Option<NonNull<Run>>; RANK_COUNT]` | `FIB_CLASSES` = 129 (`config.rs:162`), `RANK_COUNT` = 13 (`topology.rs:218`) |
-| direct lists (`:34`) | `Option<NonNull<runs::Direct>>` ×3 + `[Option<NonNull<Direct>>; usize::BITS as usize]` | `direct_cache` is 64 bins on riscv64 (`sizeof(usize)*8`, `:34`); `runs::Direct` exists (`runs.rs:533`) |
+| direct lists (`:34`) | `Option<NonNull<runs::Direct>>` ×3 + `[Option<NonNull<Direct>>; usize::BITS as usize]` | `direct_cache` is 64 bins on riscv64 (`sizeof(usize)*8`, `:34`); `runs::Direct` exists (`runs.rs:555`) |
 | `spare` (`:36`) | `region::Region` | `runs::Window` embeds `region: Region`, so `static_cast<__fib_region &>(*w) = spare` at `:157`/`:389` becomes `w.region = spare` |
 | `last_temporal[]` (`:37`) | needs a `Chunk` type — **not yet defined anywhere in the crate** | see §3.1 |
 | counters (`:38`) | `mapped_bytes`/`free_pages`/`tier_bytes: [AtomicUsize; 5]` atomic, **`window_count` plain `usize`** | ordering audit §4 verdict, and it explicitly warns "the fields on line 38 is not the same set as the fields that need atomics" |
@@ -163,7 +163,7 @@ Each row was checked against the header text and against our side's actual type.
 | `cadence`, `remote_polls{1}` (`:46`) | `u32` | U12 state; declared in U1 because the struct layout is U1's deliverable |
 | `hot` (`:48-53`) | `#[derive(Copy, Clone)] struct HotSlot { ptr: *mut u8, run: Option<NonNull<Run>>, slot: u32, available: bool }`, value-init | C++ assigns `hot = {}` at `:402` (in `release_run`, U3b) and `:544`, so it must be `Copy` or the reset becomes a field-by-field clear |
 | `hints[]` (`:55-61`) | `#[repr(align(64))] [RunHint; HINT_COUNT]`, `RunHint { tag: usize, run: Option<NonNull<Run>> }` | `alignas(64)` is upstream's; `tag` is `uintptr_t` (`:56`), and tag 0 marks empty. `remember_hint` stores `page + 1` (`:75`) so a real tag is never 0 |
-| `recent[]` (`:78`) | `[runs::Magazine; runs::CLASS_MAGAZINES]` | `CLASS_MAGAZINES` = 25 (`runs.rs:102`); `Magazine` is the feature-selected alias (`runs.rs:627`/`:630`), so the arena inherits `StackMagazine` in the shipped profile |
+| `recent[]` (`:78`) | `[runs::Magazine; runs::CLASS_MAGAZINES]` | `CLASS_MAGAZINES` = 25 (`runs.rs:102`); `Magazine` is the feature-selected alias (`runs.rs:649`/`:652`), so the arena inherits `StackMagazine` in the shipped profile |
 | `inbox`, `pending`, `overflow_lock`, `overflow_head`/`tail` (`:84-87`) | `MpscFreeQueue<64>`, `AtomicUsize`, `sync::SpinLock`, `Option<NonNull<runs::Deferred>>` | plan §2.2; capacity 64 comes from `arena.hpp:84` itself |
 | `__gate` (`:859`) | `gate::Gate`, `Gate::new()` (`gate.rs:163`) | it is declared *after* the methods in C++; in Rust it belongs near the top of the field list, with the ordering decision recorded |
 
@@ -541,7 +541,7 @@ Section 2 item 4 predicted the shape correctly: `take_parked` could not be porte
 `spill_hot` -> `store_slot` -> `vacate_slot` up from U4, because `take_parked` calls `spill_hot` at
 `:545` and leaving it out would have been a `TODO(U4)` hole in the middle of the lane's own closing
 unit. The preferred branch was taken for the reason given there: `store_slot` bottoms out in
-`Magazine::put` (`runs.rs:655`), which shipped in U1, so the chain adds no new state. Only
+`Magazine::put` (`runs.rs:677`), which shipped in U1, so the chain adds no new state. Only
 `release_run` and `evict` were already present from the promoted set, and `reclaim_subtree` stays
 where it was moved, not deferred - see the last paragraph here.
 
@@ -664,7 +664,7 @@ the refusal direction. `publish_run_window_arm_cannot_be_inverted` pins the othe
 **The `--all-targets` lesson from section 10 holds, and this unit re-proved it the hard way.** The full
 gates reported six findings in the new battery: `int_plus_one`, `filter().next()`, and four
 `manual_div_ceil` inside the oracle. Fixed in `e798de0`. The four `div_ceil` ones became an allow rather
-than a rewrite, for the reason `runs_test.rs:216`-`:220` already carries: an oracle that uses the port's
+than a rewrite, for the reason `runs_test.rs:245`-`:249` already carries: an oracle that uses the port's
 own `div_ceil` helper is the implementation compared against a renamed copy of itself.
 
 The cause was not the command's scope, which is what I first wrote here, and the correction is the point.
@@ -743,7 +743,7 @@ re-measured for section 15:
 
 `dedicated`'s real blocker is elsewhere and it is a good one: `metadata<Direct>` needs
 [`ValueInitialised`] for `Direct`, and `arena.rs:528`-`:540` deliberately declines to implement it because
-`runs.rs:543` types `cache_bin` as `usize` where `fib_runs.hpp:311` declares `unsigned` (4 bytes). That is a
+`runs.rs:565` types `cache_bin` as `usize` where `fib_runs.hpp:311` declares `unsigned` (4 bytes). That is a
 4-byte divergence inside a struct the arena unmaps by `sizeof(*d)` (`:885`), so the size feeds straight into
 a `munmap` length. It was already reported to the `runs.rs` owner; until it is settled, `dedicated` and
 `drop_direct` (`:604`) both wait, and `cache_whole` (`:562`) waits on `purge` (U11) as before.
@@ -1126,8 +1126,8 @@ same convention `bin` (`:597`-`:601`) and `temporal_key` (`:687`-`:694`) use.
 
 Upstream narrows its argument with `static_cast<__fib_window *>(r)` at `:668`, which works because
 `__fib_window` inherits `__fib_region` and the base subobject of a single-inheritance class is at offset 0.
-This port uses composition instead of inheritance (`Window { region, .. }` at `runs.rs:460`, `Direct { region,
-.. }`), and none of `Region`, `Window`, or `Direct` is `#[repr(C)]` (`region.rs:66`, `runs.rs:292`/`:460`).
+This port uses composition instead of inheritance (`Window { region, .. }` at `runs.rs:482`, `Direct { region,
+.. }`), and none of `Region`, `Window`, or `Direct` is `#[repr(C)]` (`region.rs:66`, `runs.rs:292`/`:482`).
 Without a layout guarantee the compiler may reorder fields, so a bare pointer cast from `*const Region` to
 `*const Window` would be UB regardless of where the field happens to land today.
 
@@ -1289,7 +1289,7 @@ Direct`, whose root blocker remains the `runs.rs` `cache_bin: usize` versus C++ 
 
 Upstream narrows for free. `__fib_window` inherits `__fib_region` (`fib_runs.hpp:284`), and the base subobject of
 a single-inheritance class is at offset 0, so an `__fib_region *` and the `__fib_window *` owning it are the same
-number. This port composes (`Window { region, .. }`, `runs.rs:460`), gives none of the three types a `#[repr(C)]`,
+number. This port composes (`Window { region, .. }`, `runs.rs:482`), gives none of the three types a `#[repr(C)]`,
 and `region::publish` hands out the *inner* field address (`region.rs:331` stores `region as *const Region`), so
 `lookup` returns a pointer to something embedded, not to an object base.
 
@@ -1336,7 +1336,7 @@ it. Now `wrapping_sub`, which is also a safe method, so the surrounding `unsafe`
 `vec![0u8; size_of::<Direct>()]` and casting the result. `Vec<u8>` carries alignment 1 through the allocator and
 the buffer Miri reported satisfied 4, while `Direct` needs 8: "accessing memory based on pointer with alignment
 4, but alignment 8 is required". Replaced with an initialised `Box<Direct>` literal. There is no `impl Direct`
-(`runs.rs:533`) and `ValueInitialised for Direct` is still open, so the literal spells all eight fields.
+(`runs.rs:555`) and `ValueInitialised for Direct` is still open, so the literal spells all eight fields.
 
 Both fixes are in `2957579`. The general lesson is that a fixture assembled from raw bytes is exactly where
 alignment and provenance bugs hide, because the compiler never sees the intended type.
