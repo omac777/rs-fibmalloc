@@ -174,9 +174,10 @@ upstream rather than against the assertion: `discard_window` is *not* supposed t
 - Upstream `discard_window` (`arena.hpp:377`-`:398`) does not touch `hot`. Our port matches it, so "make
   `discard_window` clear hot" would have been a real deviation from upstream, not a bug fix.
 - Every production teardown evicts first, because the cached references (`hot`, `recent`, the class lists, the
-  hint table) live on the arena, not on the window. Upstream `purge` is literally `evict(w)` then
-  `discard_window(w)` (`arena.hpp:1325`-`:1332`); our `reclaim_for` evicts whole before releasing runs
-  (`arena.rs:2832`), and `release_run` clears `hot` on the identity test (`arena.rs:2194`) before its discard arm.
+  hint table) live on the arena, not on the window. Upstream `purge` (`arena.hpp:1325`-`:1332`) is literally
+  `evict(w)` then `discard_window(w, recycle)`; ours evicts the whole window before releasing its runs
+  (`arena.rs:2834`-`:2843`), and `release_run` clears `hot` on the identity test
+  (`arena.rs:2194`) before its discard arm.
 - The test helper called `discard_window` *without* the evict, which no production path does. So the helper
   diverged from the very teardown it exists to mirror, and left `hot.run` (and the magazines, lists and hints)
   naming pages it had just unmapped.
