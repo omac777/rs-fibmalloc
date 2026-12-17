@@ -1749,3 +1749,38 @@ real-mapping test not runnable. `extent` and `run_at_shared` have no production 
 reaches them from an API entry point; the first will be `__size_of_alloc`.
 
 **Phase 5 must not start until the user has done the kernel upgrade.** Unchanged, still absolute.
+
+## 21. `purge` landed, and which of the older blockers that removed
+
+Sections 14 through 18 each repeat a claim about what is blocked: `cache_slot` and `cache_whole` wait on `purge`,
+planned as U11, and so `take_slot`, `small`, `dedicated` and `drop_direct` wait behind them. `purge` itself has
+landed, in `40e844b` as an `evict` then a `discard_window` at `arena.rs:2696`-`:2738`, tested by `440441f`. The plan's
+caller list was wrong in both directions and was corrected in `79d96bc`.
+
+The blocked-on-`purge` framing needs reading against the source rather than carrying forward, because it overstates
+what landed. Upstream calls `purge` from six places: `cache_slot` (`:487`), `cache_whole` (`:567`), `release`
+(`:784`), `__release_worker_cache` (`:921`), `__hot_pop` (`:1000`) and `reset_page` (`:1321`). None of those six
+exists in our port yet, so `purge` currently has no production caller and is reachable only from its own tests.
+Implementing it removed a dependency from the plan; it did not unblock code that was waiting to be wired up.
+
+That is the useful reading of the older notes: they named the last unimplemented *callee* in a block, which is not
+the same as a function ready to be written. The six names the notes listed as waiting, `cache_slot`, `cache_whole`,
+`take_slot`, `small`, `dedicated` and `drop_direct`, are each an `arena.hpp` unit (`:483`, `:562`, `:500`, `:528`,
+`:620`, `:604`), and none of them exists in our port; they depend on each other and on the run-supply state they
+share, so no single unit was being held up by `purge`.
+
+U11 still needs `freeze` (`arena.hpp:1259`-`:1294`, three overloads) and `reset_page` (`arena.hpp:1297`-`:1322`),
+and both are absent. `reset_page` is why the plan lists `gate::Exclusive` as a U11 dependency: it opens by taking one
+at `:1299` and bails through `fail_state()` if the acquisition fails, then ends in the `purge(w, false)` at `:1321`.
+
+The five `purge` tests are `purge_forgets_refs_debits_tier_bytes_and_discards_the_window` at
+`arena_test.rs:7549`, `purge_sizes_the_debit_from_the_topology_node_and_not_from_the_run`,
+`purge_debits_only_runs_that_still_have_a_node`, `purge_forwards_recycle_to_the_discard`, plus
+`evict_whole_purges_the_entire_hint_table`, which predates the unit (`8f0a0b6`) and covers `evict`. All four unit
+tests run in release; the two-test gap between the debug and release library suites is the pair of region-type
+`should_panic` tests under `debug_assertions` at `arena_test.rs:7063` and `arena_test.rs:7081`, not a purge test
+that was skipped.
+
+The citation repair this required is method, not lane work, and it is recorded in section 12 of the tools workspace
+doc. The short version: adding 102 lines to a file the corpus cites as deep as line 4158 does not require every later
+edit to stay line-neutral, it requires the tool to renumber what it moved, which `fib-citation-sam --shift` now does.
