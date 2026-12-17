@@ -23,3 +23,7 @@
 # coordination check reads, so a per-run artefact would train us to ignore it.
 __pycache__/
 *.pyc
+
+# A separate target dir for clippy, so a lint run does not invalidate the main build cache. Same
+# disposable-after-each-run nature as /target/, and it shows up as board dirt otherwise.
+/target-clippy-sam/

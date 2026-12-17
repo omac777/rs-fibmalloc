@@ -15,11 +15,10 @@ authors.workspace = true
 libc = { version = "0.2", default-features = false }
 
 [dev-dependencies]
-# Tooling gates (src/tools/*.rs) parse the repository as data. `regex` for citation and marker scanning,
-# `nom` for the combinator grammar. Dev-only: the shipped library stays dependency-free apart from libc, so an
-# allocator never pulls a regex engine into a production build.
-regex = "1"
-nom = "8"
+# Empty by design, and that emptiness is the point. `regex` and `nom` used to be listed here because the gating
+# tools lived in `src/tools/` and were compiled into the test targets of this crate, which put a regex engine in
+# the dependency graph of an allocator. They now belong to `fibmalloc-sam-tools`. The library's own gates
+# (`tests/gate_test.rs`, `tests/mpsc_test.rs`) need nothing beyond `libc`.
 
 [features]
 # `FIBMALLOC_RUN_BATCH` (`config_fib.hpp:56-58`), which upstream resolves at preprocessing time and then uses
@@ -32,9 +31,7 @@ run-batch = []
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fibmalloc_inspect)'] }
 
-# The citation audit reached from a shell, sharing its engine with the gate test by path. It is a separate
-# crate root so it can use std while the library stays no_std: an allocator cannot depend on an allocator, and
-# a tool that reads the repository must not change that boundary.
-[[bin]]
-name = "fib-citation-sam"
-path = "src/tools/citation_cli.rs"
+# The gating tools are no longer declared here. `fib-citation-sam` and every engine it shares with the gate tests
+# lives in the sibling crate `fibmalloc-sam-tools`, because a tool that walks the repository needs `walkdir`,
+# `regex`, and `nom`, and none of those belong in the dependency surface of a `no_std` allocator. This crate is
+# the library and nothing else: one `libc` dependency, no binaries.
