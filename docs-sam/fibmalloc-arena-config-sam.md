@@ -121,7 +121,7 @@ ported here for the same lane's benefit (see Q2):
 | `__fib_bytes_per_worker` | `BYTES_PER_WORKER` | `config_fib.hpp:81` from `FIBMALLOC_BYTES_PER_WORKER`, default `0` at `:46-48` | `0` | bytes of mapped capacity pre-provisioned per worker; feeds `initial_windows` (`arena.hpp:39`) and `__fib_provisioned` (`:90`) | no |
 | `__fib_retain_bytes` | `RETAIN_BYTES` | `config_fib.hpp:82` from `FIBMALLOC_RETAIN_BYTES_PER_WORKER`, `:49-55` | `0`, **arch-conditional**: `24 MiB` under `__micron_arch_amd64` (`:50-51`), `0` otherwise (`:52-54`) | extra full windows a hot worker keeps instead of trimming; feeds `retain_budget` (`arena.hpp:40`) and `window_limit` (`:83`) | no |
 | `__fib_hint_count` | `HINT_COUNT` | `config_fib.hpp:83` from `FIBMALLOC_RUN_HINT_COUNT`, default `256u` at `:62-64` | `256` | entries in the arena's direct-mapped page-to-run hint table (`arena.hpp:60-61`), indexed by `hint_index` (`:64-69`) | n/a (a size, not a switch: it is the length of `hints[]`) |
-| `__fib_class_demand` | `CLASS_DEMAND` | `config_fib.hpp:87` from `FIBMALLOC_CLASS_DEMAND`, default `{ }` at `:70-74` | `[0usize; FIB_CLASSES]`, i.e. 129 zeros | slots to pre-provision per class, indexed by granted bytes / 32 (`README.md:214`, example `{0, 1536, 512}` at `README.md:219`) | n/a (fixed length `FIB_CLASSES`; only the contents are the default) |
+| `__fib_class_demand` | `CLASS_DEMAND` | `config_fib.hpp:87` from `FIBMALLOC_CLASS_DEMAND`, default `{ }` at `:70-74` | `[0usize; FIB_CLASSES]`, i.e. 129 zeros | slots to pre-provision per class, indexed by `granted bytes divided by` 32, `README.md:214` (upstream), example `{0, 1536, 512}` at `README.md:219` (upstream) | n/a (fixed length `FIB_CLASSES`; only the contents are the default) |
 | `__fib_provisioned` | `PROVISIONED` | `config_fib.hpp:89-94` | `false`, **derived**: true if `__fib_bytes_per_worker` is nonzero or any `__fib_class_demand` entry is | selects `next_layout` 3 vs 0 (`arena.hpp:30`), the provisioned-class reclaim exclusion (`:235-236`), the demand fill loop (`:943`, `:946`) | no |
 
 `CLASS_DEMAND`'s upstream default is the empty brace initialiser, which value-initialises every
@@ -198,13 +198,13 @@ These are written up rather than decided, per the scope limit on this lane.
 
 Not a missing value, an ambiguity in one that is there. `config_fib.hpp:49-55` puts 24 MiB behind
 `__micron_arch_amd64` and zero behind the `#else`. RISC-V takes the zero arm as written, and
-`README.md:229` states the default that way: "24 MiB on amd64, zero elsewhere". So `0` is the
+`README.md:229` (upstream) states the default that way: "24 MiB on amd64, zero elsewhere". So `0` is the
 faithful port of upstream's arm.
 
-But the arm's premise is x86 page geometry, and `README.md:223` says the AArch64 case exists purely
-because of that platform's 64 KiB system pages. On this board `PAGE_SIZE` is 4 KiB and a window is
-2 MiB with 511 usable pages, which is upstream's guarded-amd64 shape, not a constrained one. A
-nonzero budget buys window retention that `arena.hpp:151`, `:197`, `:393` and `:156` actually use.
+But the arm's premise is x86 page geometry, and `README.md:223` (upstream) says the AArch64 case
+exists purely because of that platform's 64 KiB system pages. On this board `PAGE_SIZE` is 4 KiB and
+a window is 2 MiB with 511 usable pages, which is upstream's guarded-amd64 shape, not a constrained
+one. A nonzero budget buys window retention that `arena.hpp:151`, `:197`, `:393` and `:156` actually use.
 So the value is defensible either way and the choice is about retention policy, which belongs to the
 arena lane, not to a config port. `RETAIN_BYTES = 0` is shipped; if U1 measures a benefit, the
 change is one literal and `retention_budget_collapses_the_window_limit` is the test that fails and
@@ -220,7 +220,7 @@ Sweeping every `__fib_`/`__default_`/`__class_` identifier `arena.hpp` reads (vi
 - `__fib_subtree_reclaim` (`config_fib.hpp:85`, from `FIBMALLOC_SUBTREE_RECLAIM`, default `0` at
   `:59-61`, asserted 0-or-1 at `:67`) is read at `arena.hpp:283` inside `reclaim_for`, as
   `if constexpr ( __fib_subtree_reclaim ) if ( reclaim_subtree(*w, rank) ) return true;`.
-  `README.md:231` describes it: "let a large rank request reclaim an empty Fibonacci subtree when a
+  `README.md:231` (upstream) describes it: "let a large rank request reclaim an empty Fibonacci subtree
   live or protected run prevents reclaiming the whole window."
 
 This was first written up as a note for the arena lane to pick up. That was the wrong call once U3

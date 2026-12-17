@@ -259,7 +259,7 @@ for doc in "${docs[@]}"; do
       [ "$spec" = "$cite" ] && spec=   # filename only, no line number: nothing to range-check
       scanned=$((scanned + 1))
       # `README.md` and `build.rs` exist on both sides of this project, and a doc that says
-      # "README.md:229" may mean upstream's (404 lines) or ours (136). Picking one root by search
+      # "README.md:229" may mean upstream's (404 lines) or ours (478). Picking one root by search
       # order made the script report five false OUT_OF_RANGEs against perfectly good citations. So a
       # bare name is checked against EVERY file it could mean, and only counts as a violation when it
       # is out of range in all of them - which is the claim that actually matters, since a fabricated

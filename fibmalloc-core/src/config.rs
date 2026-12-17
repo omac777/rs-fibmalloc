@@ -214,7 +214,7 @@ pub const RETAIN_BYTES: usize = 0;
 pub const HINT_COUNT: usize = 256;
 
 /// `__fib_class_demand` (`config_fib.hpp:87` from `FIBMALLOC_CLASS_DEMAND`, `config_fib.hpp:70-74`): slots to
-/// pre-provision per size class, indexed by granted bytes divided by 32 (`README.md:214`). Upstream's default is
+/// pre-provision per size class, indexed by granted bytes / 32, `README.md:214` (upstream). The default is
 /// the empty brace initialiser `{ }`, which value-initialises all `__fib_classes` elements to zero; the Rust form
 /// of that same default is an explicit zeroed array, one element per class (`FIB_CLASSES` = 129).
 pub const CLASS_DEMAND: [usize; FIB_CLASSES] = [0; FIB_CLASSES];
@@ -310,7 +310,7 @@ pub const OOM_ENABLE: bool = false;
 /// at `config_fib.hpp:59-61`, asserted 0-or-1 at `:67`). Not one of [`HOT_ENABLED`]'s twelve, but the arena reads it
 /// directly: `arena.hpp:283` is `if constexpr ( __fib_subtree_reclaim )` guarding `reclaim_subtree(*w, rank)`, the
 /// fallback inside `reclaim_for` for when a whole window cannot be reclaimed because a live or protected run is in
-/// the way (`README.md:231`). Off is upstream's default, and it keeps `reclaim_for` on the whole-window path.
+/// the way, `README.md:231` (upstream) as `FIBMALLOC_SUBTREE_RECLAIM`; off keeps `reclaim_for` whole-window.
 /// A const rather than a cargo feature because, unlike [`FULL_ON_FREE`], it selects no specialisation and sizes no
 /// struct member: it only discards one branch, so nothing downstream changes layout if it is flipped.
 pub const SUBTREE_RECLAIM: bool = false;
