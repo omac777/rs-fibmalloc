@@ -732,16 +732,23 @@ const MAX_INDEX_DEPTH: u32 = 8;
 /// Records every file under `dir` by basename, to the depth `max`.
 ///
 /// Recursion is bounded by `max` (eight), so depth is not a stack risk; symlink loops are, and they are
-/// handled by the `visited` set at the call site rather than by depth, because a rustup toolchain reaches the
-/// standard library through links and a walk that follows one back on itself never terminates.
+/// handled by the `visited` set rather than by depth, because a rustup toolchain reaches the standard library
+/// through links and a walk that follows one back on itself never terminates.
 ///
 /// `.git` is skipped. It is not a citation target, and including it both wasted reads on every one of the
 /// thousands of former searches and let a name inside object storage count as evidence that a citation was
-/// vendored somewhere.
+/// vendored somewhere. Only a `.git` *directory* is skipped: a `.git` file, which is what a submodule or a
+/// linked worktree leaves behind, is still recorded, because it has a name a citation could legitimately use.
+///
+/// Entries are classified with `Path::is_dir`, which is one stat each. That is deliberate: `DirEntry::file_type`
+/// avoids the stat by reading the `d_type` field `readdir` already returns, and it measured about a third faster
+/// on the standard library tree, but it reports a symlink as a symlink rather than as what it points at, so
+/// following links needs a second resolution anyway. The stat is the cheaper thing to keep than the branch is
+/// to get wrong, and correctness here is not measured in milliseconds.
 fn walk_into(
     depth: u32,
     max: u32,
-    map: &mut BTreeMap<String, Vec<(u32, PathBuf)>>,
+    map: &mut NameEntries,
     dir: &Path,
     visited: &mut Vec<PathBuf>,
 ) {
