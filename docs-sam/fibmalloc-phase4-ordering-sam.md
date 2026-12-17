@@ -913,7 +913,7 @@ The fix marks slot 0, slot 2 and slot 3 as three separate assertions rather than
 live" check, because the point of the test is knowing which slot each assertion protects. Combining
 them would let either off-by-one (`1..slots` or `0..slots - 1`) back in unnoticed. Verified by
 *application*, not by reading: M20 was applied to a scratch copy and the new assertions fail at
-`arena_test.rs:1846` in both debug and release. Re-running the battery gives `caught=27`,
+`arena_test.rs:1867` in both debug and release. Re-running the battery gives `caught=27`,
 `survived=[M12, E01, E02]`.
 
 **Two survivals that are not gaps.** Recording these so a later reader does not chase them:

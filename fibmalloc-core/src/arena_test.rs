@@ -759,6 +759,23 @@ fn account_stores_the_value_it_is_given() {
 /// process then wrote through a dangling head and SIGSEGV'd in a *different* test, roughly one run in three. Driving
 /// the real function makes that class of helper-vs-production divergence unrepresentable.
 ///
+/// `discard_window` is *not* self-sufficient, though, and neither is it supposed to be: upstream's `purge`
+/// (`:1325`-`:1332`) is `evict(w)` followed by `discard_window(w)`, and `discard_window` itself never touches `hot`.
+/// The cached references live on the arena, not the window, so forgetting them is a separate step that every
+/// production path performs: `reclaim_for` evicts whole before releasing runs (`arena.rs:2730`), and `release_run`
+/// clears `hot` on the identity test (`arena.rs:2194`) before its discard arm. A helper that discarded without
+/// evicting therefore unmapped pages that `hot.run`, the `recent` magazines, the class lists and the hint table
+/// could still name, and the dangling `hot` then escaped into whatever test ran next. That is the whole of the
+/// `whole_refuses_a_rank_past_the_tables` failure: the guard under test is fine, the *previous* drain left
+/// `hot.run` pointing at released address space, and the assertion `hot == None` was describing a helper omission
+/// rather than a port bug.
+///
+/// So each window gets the production `evict(w, true, 0, 0)` first. `whole` is `true` because the window is going
+/// away entirely, which is also what makes the `first`/`end` pair irrelevant (`arena.rs:2390` overrides `end` from
+/// the layout), and it is the same argument `reclaim_for` uses at `arena.rs:2730`. Evicting also clears the hint
+/// table, which the helper could not do safely by hand: the table stores a run pointer with nothing naming its
+/// window.
+///
 /// `recycle` is `false` on purpose. Passing `true` would let `:388` alias the region into `st.spare` and keep those
 /// pages mapped past the helper, so the next test's `mapped_bytes` baseline would depend on which test ran before it.
 /// The spare path gets its own test, which owns that state and clears it.
@@ -768,6 +785,10 @@ unsafe fn drain_windows(st: &mut ArenaState) {
     let mut n = 0usize;
     while st.windows.is_some() {
         let mut head = st.windows.expect("checked non-null above");
+        // Production order: forget the references, then release the pages. Without this the window is unmapped
+        // under `hot`, `recent`, the class lists, `parked`, `vacant` and the hint table.
+        // SAFETY: `head` is a live window in `st.windows`, the same precondition `discard_window` takes below.
+        st.evict(unsafe { head.as_mut() }, true, 0, 0);
         // SAFETY: the head of a list of live windows created by `prepare_window`, which is exactly
         // `discard_window`'s documented precondition, and this is the owner thread.
         unsafe { st.discard_window(head.as_mut(), false) };
@@ -4565,7 +4586,7 @@ fn take_parked_releases_the_successor_chain_on_pop() {
 #[cfg_attr(debug_assertions, should_panic(expected = "outside the 13-entry parked arrays"))]
 #[test]
 fn take_parked_rejects_an_out_of_range_rank() {
-    // The same double-profile guard `park` uses at the top of this file (`arena_test.rs:1754`).
+    // The same double-profile guard `park` uses at the top of this file (`arena_test.rs:1775`).
     // In debug the bound is a `debug_assert!`; upstream indexes a fixed array (`:538`) with no
     // check at all, so a real caller cannot reach rank >= RANK_COUNT and the refusal path only
     // ever runs under a hand-built misuse.
@@ -4644,7 +4665,7 @@ fn store_slot_vacates_when_the_magazine_refuses() {
 #[cfg_attr(debug_assertions, should_panic(expected = "is outside the 25-entry recent array"))]
 #[test]
 fn store_slot_refuses_an_out_of_range_magazine() {
-    // Same double-profile shape as `park_refuses_an_out_of_range_rank` (`arena_test.rs:1755`).
+    // Same double-profile shape as `park_refuses_an_out_of_range_rank` (`arena_test.rs:1776`).
     // `r.magazine` is a raw u8 against CLASS_MAGAZINES (25) slots, and the array index cannot
     // fold; in release the guard means the slot is vacated instead of cached (a run with no
     // magazine should not be cached), asserted below for that profile.
@@ -6665,7 +6686,7 @@ fn temporal_key_spare_arm_is_constant_past_the_limit() {
 /// `temporal_key(0)` is undefined in C++ (it reads `entries[usize::MAX / 32]`), so this port turns it
 /// into a debug-asserted contract violation rather than a silent OOB read. Both profiles must abort, with
 /// the message naming the caller in debug and the bounds check firing in release, mirroring the
-/// `prepare_window` precedent at `arena_test.rs:1102`: no bare `should_panic`, because an empty expected
+/// `prepare_window` precedent at `arena_test.rs:1123`: no bare `should_panic`, because an empty expected
 /// would pass on the wrong mechanism.
 #[test]
 #[cfg_attr(debug_assertions, should_panic(expected = "the caller must reject an empty request"))]

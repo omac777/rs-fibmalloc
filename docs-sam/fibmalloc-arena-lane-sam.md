@@ -1632,7 +1632,7 @@ the only one of the two that nobody re-derived.
 strict provenance is the relevant configuration. It has not finished, and the history is worth recording exactly
 because a handoff summary had already drifted on it.
 
-The filter the U9 header documents (`arena_test.rs:7101`-`:7104`) carries five prefixes, and `cargo test -- --list`
+The filter the U9 header documents (`arena_test.rs:7122`-`:7125`) carries five prefixes, and `cargo test -- --list`
 with those prefixes selects **20 tests** (10 `extent_*` and 4 `run_at_shared_*` from this unit, plus 6 of U8's
 `narrowing_*` / `window_of_*` / `direct_of_*`). So the counts below are over the combined U8+U9 selection, not over
 this unit's 14 tests; the 14 is what the native run reports, because its filter is only
@@ -1651,8 +1651,8 @@ tests, 12 are verified. The two outstanding are
 `extent_matches_a_published_small_grant`, which Miri cannot run at all because of the real mapping.
 
 Why the sweep is the slow one, concretely: it builds a `BackedWindow`, queries all `FIB_UNITS` pages under each of
-three layouts, and makes **two** locator calls per page (shared at `arena_test.rs:7150`, mutable at
-`arena_test.rs:7153`), so 511 pages times 3 layouts times 2 forms. The window arrays it walks are
+three layouts, and makes **two** locator calls per page (shared at `arena_test.rs:7171`, mutable at
+`arena_test.rs:7174`), so 511 pages times 3 layouts times 2 forms. The window arrays it walks are
 `[Run; FIB_UNITS]` (`runs.rs:497`) and `[AtomicU16; FIB_UNITS]` (`runs.rs:505`). `FIB_UNITS` is 511 on this profile,
 defined as `(SHEET_ALIGN - FIB_GUARD) / FIB_UNIT` (`config.rs:46`) and pinned by
 `unit_count_is_511_on_this_profile` (`config.rs:485`). Every call is pointer arithmetic Miri interprets against a
@@ -1663,7 +1663,7 @@ alone. It produced `running 1 test` and then nothing for 834 seconds, and was ca
 hang in the code - the same test finishes natively in milliseconds - but the gate stays open until a run actually
 terminates.
 
-The header at `arena_test.rs:7106` says `extent_matches_a_published_small_grant` "is excluded". It is not excluded
+The header at `arena_test.rs:7127` says `extent_matches_a_published_small_grant` "is excluded". It is not excluded
 by the command two lines above it; the prefix `arena::arena_test::extent` selects it, which is why the verbatim run
 aborts as the first row shows. The same mismatch exists for U8's two real-mapping tests, which section 19's closing
 note lists as native-only. Worth a follow-up commit to `arena_test.rs` adding the two `--skip` arguments to the
@@ -1719,7 +1719,7 @@ compiles them, including a review run in another lane.
 
 **The `fib_runs.hpp:168` citation is one line early.** Three places cite `:168` for
 `usize d = uintptr_t(p) - uintptr_t(address)` (`runs.rs:441`, `runs_test.rs:203`, and this unit's own
-tests at `arena_test.rs:7409`); `fib_runs.hpp:168` is `{` and the expression is at `:169`. The method is
+tests at `arena_test.rs:7430`); `fib_runs.hpp:168` is `{` and the expression is at `:169`. The method is
 `:166`-`:174`. Re-read from the header rather than copied from the source comment, per the lane rule. Not propagated
 into this document's own citations, and left for a follow-up that also repairs the three source comments, so that
 the fix and the claim land together.
