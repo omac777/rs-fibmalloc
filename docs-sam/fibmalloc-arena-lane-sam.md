@@ -857,17 +857,40 @@ section 16. The phase-5 gate sentence above still holds.
 
 ## 16. U5 `bin` landed, and the MSRV trap that a bare `rustc` probe cannot see
 
-Three commits: `1539b15` (the port, `arena.rs:3782`-`:3788`), `a21762f` (eleven tests), and `0f166f8`
-(the harness). Gates at `0f166f8`: `cargo test -p fibmalloc-core --lib` 279 passed, `--all-features` 278
+Three commits: `1539b15` (the port), `a21762f` (eleven tests), and `0f166f8` (the harness). `bin` now sits at
+`arena.rs:3786`-`:3792` after the doc corrections in this commit; the first version of this section said
+`:3779`-`:3787` and was stale before it landed, which is the same self-inflicted drift the citation checkers
+exist to catch. Gates at `0f166f8`: `cargo test -p fibmalloc-core --lib` 279 passed, `--all-features` 278
 (the one-test gap is the pre-existing feature-gated batching test, not this battery), `cargo fmt --check`
 clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, `check-cited-drift` 267 lines
 drifted=0, and the sweep at killed=24 / survived=3 / unclassified=0 over 27 mutants with both files restored.
+
+One number changed against section 15's baseline: this battery adds no state setup, so it is eleven
+`bin_` tests rather than fourteen `whole_` ones, and the lib total moves 268 to 279.
 
 `bin` (`arena.hpp:597`-`:601`) is `static unsigned bin(usize size) { return micron::log2_floor(size); }`, so
 the whole unit is one expression. It was the last dependency-clean thing in U5 once section 14's blocker
 claims were corrected: `cache_whole` waits on `purge` (U11), and `dedicated` and `drop_direct` wait on
 `ValueInitialised for Direct`, which waits on the `cache_bin` `usize`-vs-`unsigned` divergence reported to
 `runs.rs`.
+
+All `bits.hpp:NNN` citations in this section and in the `bin` doc comment in `arena.rs` refer to
+`micron-sam/src/bits.hpp` in the scratch clone (`~/.jcode/scratch/fib-src-sam/`), which is the same source the
+micron dependency table read (`fibmalloc-micron-dependency-sam.md:9`, path convention at `:11`). That clone is
+under scratch and therefore disposable, and no micron revision was pinned anywhere in this repo before now
+(measured: `grep` for a hash in the dependency doc and `scripts/pins-sam.txt` finds none). So the file is
+identified by content here, taken from a clean working tree (`git status --short src/bits.hpp` empty):
+
+- micron `HEAD` commit `e9d603dae6c27f52ae223e9c85fdaf2657fd4b0f`, dated 2026-11-26;
+- blob `src/bits.hpp` at that commit: `a145a265f71a119b4ed4dd1ef98170dfa05e8b7c`;
+- file sha256 begins `86e6a9f718667f38`.
+
+The blob hash identifies the exact bytes, but recovering them still needs a micron object database: measured,
+`git cat-file blob a145a265` fails inside *this* repo with `fatal: Not a valid object name`, because the object
+lives in the micron clone, not here. So the citation is only self-contained while `~/.jcode/scratch/fib-src-sam/`
+exists or micron can be re-fetched and the blob looked up there. If later units keep reading micron headers, the
+durable fix is to vendor `bits.hpp` or add the hash to `scripts/pins-sam.txt` with a fetch step, rather than
+leaving a bare `bits.hpp:NNN` pointing at scratch.
 
 ### 16.1 The MSRV finding, which is the reason the body looks the way it does
 
