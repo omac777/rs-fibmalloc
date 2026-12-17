@@ -257,6 +257,11 @@ All five gates pass from the committed tree, in the release profile, after a bui
 `fibmalloc-core` checks clean and its dependency graph is still `libc` alone. Its test suite is 314 passed and 1
 failed, the failure being section 7, which is pre-existing and left red on purpose.
 
+The audit over the committed tree is 65 files, 1795 clusters, 2533 coordinates, 630 findings, zero unresolved, zero
+out of range, zero hard, zero read errors. Section 6 says 64 files; that was the count when the walkdir rewrite was
+measured, and this document is the file the split added. The coordinate and finding counts being unchanged is the
+point of stating both, since a new scanned file that asserted its own coordinates would have moved them.
+
 A clippy run on this workspace can report zero warnings without having linted anything. Mitts caches lint units
 the same way cargo caches compile units, so when a source file has not changed since the last clippy invocation
 the driver is not re-run and the output contains no diagnostics for it. That is indistinguishable from a clean
