@@ -3944,6 +3944,98 @@ impl ArenaState {
     }
 }
 
+// ------------------------------------------------------------- Region narrowing (`static_cast` replacements)
+
+/// Narrow a `lookup` result to the enclosing window, replacing `static_cast<__fib_window *>(r)` (`:668`,
+/// `:1271`, `:1277`, `:1320`). Container-of, not a pointer cast.
+///
+/// Upstream needs no arithmetic here: `__fib_window` *inherits* `__fib_region` (`fib_runs.hpp:284`), and the
+/// base subobject of a single-inheritance class sits at offset 0, so a `__fib_window *` and its `__fib_region`
+/// address are the same number. This port composes instead (`Window { region, .. }`, `runs.rs:460`) and gives
+/// `Window` no `#[repr(C)]`, so the field lands wherever the compiler chooses - and it chose *not* 0. The
+/// 40-byte `region` sits after the 143 KB `runs` array even though it is the first declared field. That is why
+/// [`ArenaState::run_at`] takes a `&mut Window` rather than a region pointer, and why every unit that starts
+/// from `lookup` has to come through here.
+///
+/// The offset is deliberately computed, never inlined as a literal. It is a property of the current `runs.rs`:
+/// adding a field, reordering, or growing `Run` moves it, and a hard-coded figure would then silently name the
+/// wrong address rather than fail. `offset_of!` is evaluated at compile time against the real layout, so it
+/// cannot go stale. The current value is printed by the `narrowing_offset_is_not_zero_and_is_measured_not_assumed`
+/// test rather than quoted here, because prose has no way to notice the layout moving under it.
+///
+/// Null maps to null, so a caller that already tested `lookup`'s result can pass it straight through and one
+/// that forgot gets a null window it must test again, not a wild address. Upstream would dereference null at
+/// `:668` in the same situation; the port prefers the total function.
+///
+/// # Safety
+///
+/// `region` must be null, or point at a `Region` embedded in a live `Window` with no `&mut Window` aliasing it.
+/// In practice it comes from [`crate::region::lookup`], and [`crate::region::publish`] (`region.rs:309`) stores
+/// `region as *const Region` (`:331`) - the *inner* field address, not the outer object - so an embedded region
+/// is exactly what `lookup` returns and walking back to the base is the operation the data demands.
+///
+/// `unsafe fn` rather than a safe one that trusts its input, because the embedding precondition cannot be
+/// checked and the body has to read a field to assert on it. Same reasoning as [`remember_hint`] (`:346`-`:355`),
+/// which is also marked for a precondition it cannot prove and keeps the marker instead of trading it for a
+/// runtime check.
+///
+/// The returned pointer's mutability is the caller's problem, and the rule is: derive `*mut Window` from it only
+/// while holding the arena gate, since [`crate::gate::Owner`] is the port's proof of exclusive arena access and
+/// is what makes the shared borrow implied by `region` not conflict with a write. The C++ has the same
+/// requirement, carried by `__fib_gate::owner access{ __gate }` at each call site rather than by the type.
+///
+/// The `!region.direct` assertion is the embedding contract checked as far as it can be. It is not a type test.
+/// A region that is not embedded in a `Window` may still have a readable byte where `direct` lives by luck, and
+/// one that is embedded but not live is UB to read at all, so the assert catches the mistake that actually
+/// happens (a caller that forgot the `direct` branch) and cannot promise anything about a caller that fabricated
+/// a pointer.
+#[must_use]
+pub unsafe fn window_of(region: *const Region) -> *const Window {
+    if region.is_null() {
+        return core::ptr::null();
+    }
+    // SAFETY: by the contract, a non-null `region` addresses a `Region` embedded in a live `Window`, so the
+    // storage behind `direct` is inside a readable object.
+    debug_assert!(
+        !unsafe { &*region }.direct,
+        "window_of: region.direct is set, so this is a Direct not a Window"
+    );
+    // Pointer arithmetic, deliberately not a `usize` round trip. Walking back to the enclosing object has to
+    // carry the provenance of the allocation the region lives in: `(region as usize) - off` as a `*const Window`
+    // survives on exposed-provenance rules, because the address was exposed by the `as usize`, but it is rejected
+    // outright under strict provenance (`-Zmiri-strict-provenance`) and is not what Stacked Borrows models
+    // cleanly. `cast::<u8>().wrapping_sub()` keeps provenance on every rule set: it moves within the same
+    // allocation, so the result inherits it, and both methods are safe, which is why no `unsafe` block is needed
+    // despite the enclosing `unsafe fn`. Wrapping so a contract violation yields an address for the caller's own
+    // checks to reject rather than panicking here.
+    region.cast::<u8>().wrapping_sub(offset_of!(Window, region)).cast()
+}
+
+/// Narrow a `lookup` result to the enclosing direct allocation, replacing `static_cast<__fib_direct *>`
+/// (`:678`, `:701`, `:724`, `:755`, `:1052`, `:1084`, `:1312`, `:1346`, `:1522`). The mirror of
+/// [`window_of`]: same reasons, same null-maps-to-null behaviour, same limits.
+///
+/// Unlike `Window`, `Direct` is small enough that the compiler placed `region` among its other scalar fields
+/// rather than last, so the offset is a fraction of the object instead of nearly all of it. Both figures come
+/// from the same measuring test as [`window_of`]'s.
+///
+/// # Safety
+///
+/// `region` must be null, or point at a `Region` embedded in a live `Direct` with `region.direct` true.
+#[must_use]
+pub unsafe fn direct_of(region: *const Region) -> *const Direct {
+    if region.is_null() {
+        return core::ptr::null();
+    }
+    // SAFETY: by the contract, a non-null `region` addresses a `Region` embedded in a live `Direct`.
+    debug_assert!(
+        unsafe { &*region }.direct,
+        "direct_of: region.direct is clear, so this is a Window not a Direct"
+    );
+    // As in [`window_of`]: provenance-preserving pointer arithmetic, not an address round trip.
+    region.cast::<u8>().wrapping_sub(offset_of!(Direct, region)).cast()
+}
+
 impl Default for ArenaState {
     fn default() -> Self {
         Self::new()
