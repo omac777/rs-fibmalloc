@@ -2635,6 +2635,108 @@ impl ArenaState {
         }
     }
 
+    /// Evict, de-account, then discard a whole window, `purge` (`:1325`-`:1332`).
+    ///
+    /// ```cpp
+    /// evict(w);
+    /// for ( auto &run : w.runs )
+    ///   if ( run.node )
+    ///     account(tier_bytes[run.tier], tier_bytes[run.tier] - usize(sizes[nodes[run.node].rank]) * __fib_unit);
+    /// discard_window(w, recycle);
+    /// ```
+    ///
+    /// The order is the function. [`Self::evict`] drops every cached, hinted and temporal reference to runs in
+    /// this window; the loop then debits the tier accounting while the runs are still readable; only then does
+    /// [`Self::discard_window`] un-publish and unmap. Debiting after the discard would read `node` and `tier`
+    /// out of unmapped memory, and debiting before the evict would leave a magazine holding a run whose bytes
+    /// have already been charged back to the tree.
+    ///
+    /// # Why the loop walks the whole array and not the layout extent
+    ///
+    /// `Window::runs` is `[Run; FIB_UNITS]`, matching `__fib_run runs[__fib_units]{}`
+    /// (`fib_runs.hpp:288`), and the range-for covers all of it. [`Self::evict`] by contrast walks
+    /// `first..end` with `end` taken from the layout (`:1223`), so the two loops deliberately cover different
+    /// ranges. That is upstream's shape rather than a bound to tidy: an entry past the layout extent carries
+    /// `node == 0` for any window this file produced, and the `run.node` guard is what makes the wider walk
+    /// unobservable. Clamping it here would make the two functions agree at the cost of a difference from the
+    /// C++ that nobody asked for, and a recycled window whose tail was written by a wider layout is exactly
+    /// the case where the clamp would silently under-debit.
+    ///
+    /// # Callers, and why this has none yet
+    ///
+    /// Six sites call `purge`: `cache_slot` (`:487`), `cache_whole` (`:567`), `release` (`:784`),
+    /// `__release_worker_cache` (`:921`), `__hot_pop` (`:1000`) and `reset_page` (`:1321`). None of them exists in
+    /// this crate yet, so `whole` is *not* one of them: it charges `tier_bytes` at `:585` and hands the run
+    /// straight to `hot`, but it never frees, and freeing is what reaches `purge`. Hence the dead-code allowance
+    /// below rather than a caller.
+    ///
+    /// The plan assigns `purge` to U11, the freeze-and-purge unit spanning `:1259` to `:1332`, and makes U12
+    /// depend on U11, so this is U11 work pulled forward rather than U12 work. The plan's own caller table listed
+    /// `vacate_slot` at `:487`; that is wrong and
+    /// the line number is right - `vacate_slot` is `:469`-`:481` and never calls `purge`, while `:487` falls
+    /// inside `cache_slot` (`:483`-`:491`) - and it omitted `reset_page` altogether. Both are corrected there.
+    /// Read the callsites from the source rather than from a table: the caller list is what decides whether a
+    /// pulled-forward unit is load-bearing, and here it also decides the unit.
+    ///
+    /// # Safety
+    ///
+    /// `w` must be a live window currently linked in [`Self::windows`], the same precondition
+    /// [`Self::discard_window`] states and forwards to. `purge` cannot weaken it: it unmaps the window.
+    ///
+    /// `recycle` is a required parameter rather than a default, per the convention recorded on
+    /// [`Self::evict`]: upstream's `recycle = true` (`:1325`) is spelled at each callsite, and `:921` and
+    /// `:1321` both pass `false`, so a hidden default would be wrong for a third of the callers.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "all six upstream callsites are unported; reachable from arena tests until then"
+        )
+    )]
+    pub(crate) unsafe fn purge(&mut self, w: &mut Window, recycle: bool) {
+        // `:1327`. The whole form: it clears the hint table and the temporal memos, which the partial form
+        // leaves alone because a partial eviction unmaps nothing. `first`/`end` are inert in that form and are
+        // passed as the caller's defaults would be.
+        self.evict(w, true, 0, 0);
+
+        // `:1328`-`:1330`, one debit per run that still has a tree node. `node` is not zeroed by `evict`, which
+        // is why the walk sees the same set of runs upstream's does.
+        let nodes = &crate::topology::TOPOLOGY.nodes[..];
+        let sizes = &crate::topology::TOPOLOGY.sizes[..];
+        for run in w.runs.iter() {
+            if run.node == 0 {
+                continue;
+            }
+            // Out-of-range node reads as "no run here", matching [`Self::evict`], which skips the same way.
+            let Some(node) = nodes.get(usize::from(run.node)) else {
+                continue;
+            };
+            let Some(units) = sizes.get(usize::from(node.rank)).copied() else {
+                continue;
+            };
+            let tier = usize::from(run.tier);
+            // `tier` is `u8` and `tier_bytes` has five entries. The guard makes that a checked assumption
+            // rather than an index past the end, and is the same shape `release_run` uses for the same field.
+            debug_assert!(
+                tier < self.tier_bytes.len(),
+                "purge: tier {tier} is not one of the five"
+            );
+            if tier < self.tier_bytes.len() {
+                let charged = self.tier_bytes[tier].load(Ordering::Relaxed);
+                let owed = usize::from(units) * FIB_UNIT;
+                Self::account(&self.tier_bytes[tier], charged.saturating_sub(owed));
+            }
+        }
+
+        // `:1331`. Upstream's default `recycle = true` is not hidden here; the caller states it.
+        //
+        // SAFETY: the caller guarantees `w` is a live window currently linked in `self.windows`, which is
+        // the precondition `discard_window` states (`arena.rs:1675`-`:1679`) and this function forwards
+        // unchanged. Nothing above can invalidate it: `evict` removes references to the window's *runs*,
+        // never the window's own link in the list.
+        unsafe { self.discard_window(w, recycle) };
+    }
+
     /// Try to free enough runs to satisfy `rank`, `reclaim_for` (`:275`-`:293`).
     ///
     /// Walks the window list looking for a sheet the whole of which can be reclaimed, and
