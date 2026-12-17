@@ -7586,7 +7586,10 @@ fn purge_forgets_refs_debits_tier_bytes_and_discards_the_window() {
             mapped_before - region_bytes,
             "`:395` debited exactly the window's own bytes"
         );
-        assert!(st.idle_window.is_some(), "the object went to the idle list, not straight to unmap");
+        assert!(
+            st.idle_window.is_some(),
+            "the object went to the idle list, not straight to unmap"
+        );
         // `free_pages` goes *down*, which is the opposite of what "we just gave the window back" suggests.
         // `prepare_window` credited the whole span at `:199`, and `untrack_window` takes back only the part the
         // runs did not hold (`:373`, `w.bytes / __fib_unit - w.pages_in_use`); `purge` never calls `release_run`,
@@ -7723,7 +7726,10 @@ fn purge_forwards_recycle_to_the_discard() {
         // SAFETY: the head window, live, owner thread.
         let win = w.as_mut();
         assert_eq!(win.region.bytes, FIB_UNITS * FIB_UNIT, "the shape `:390` tests for");
-        assert!(!win.trim, "`:149` must not have trimmed this one, so the write below is the only cause");
+        assert!(
+            !win.trim,
+            "`:149` must not have trimmed this one, so the write below is the only cause"
+        );
         assert!(st.spare.base.is_null(), "the spare must start empty for the arm to be reachable");
         win.trim = true;
 
