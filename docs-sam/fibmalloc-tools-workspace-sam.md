@@ -394,11 +394,13 @@ drift findings is this insertion: they cover 41 unique coordinates, and for each
 line 102 further down now are byte-identical. The 66 drift findings left immediately after the repair were not a
 second class of error. Drift compares the worktree against a revision, so until the `arena.rs` insertion is itself
 committed every repaired citation points at a line whose HEAD neighbour is still the pre-shift content; committing
-the target dropped them to zero. The final figures, from the tree this commit leaves: 66 files, 1821 clusters, 2568
-coordinates, 435 anchor misses, drift 0, findings 529. This document cites no coordinate the gate objects to now.
-It cited three findings before the repair: one `arena.hpp` range whose quoted call was abbreviated, not wrong, and
-one `arena.rs` coordinate that counted twice, an anchor miss for landing on the comment introducing the evict and a
-drift for the line it had moved off, which the hand pass then widened to the statement.
+the target dropped them to zero. The figures now measured from the committed tree are 66 files, 1827 clusters, 2577
+coordinates, 435 anchor misses, drift 0, findings 529. Section 21 of the lane doc is six clusters and nine
+coordinates of that rise and moved neither the miss count nor the finding count, which is the shape to want: prose
+that cites only live coordinates adds coverage without adding findings. This document cites no coordinate the gate
+objects to now. It cited three findings before the repair: one `arena.hpp` range whose quoted call was abbreviated,
+not wrong, and one `arena.rs` coordinate that counted twice, an anchor miss for landing on the comment introducing
+the evict and a drift for the line it had moved off, which the hand pass then widened to the statement.
 
 The gate table in section 11 is the state before this work: the citation gate now reports 27 passed, 0 failed, 1
 ignored. Eight tests were added between the table and here, three in this change: the two shift-repair tests
