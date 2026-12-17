@@ -6257,3 +6257,219 @@ fn whole_credits_tier_zero_when_the_size_is_small() {
         drain_windows(&mut st);
     }
 }
+
+// ---------------------------------------------------------------------------
+// U5 `bin` (`:597`-`:601`), the C++ `static unsigned bin(usize)`.
+//
+// The header's own body is one call to `micron::log2_floor`, which is itself `bit_width(x) - 1`, so the
+// interesting properties are all at the edges: zero, exact powers of two, and whether the width of the
+// argument is 64 bits or 32. The middle of the range is uninteresting, which is why these tests are
+// boundary tests and one exhaustive sweep rather than a table of arbitrary sizes.
+// ---------------------------------------------------------------------------
+
+/// `bin(0)` is the whole deviation. C++ `log2_floor(0)` is `bit_width(0) - 1` = `0 - 1` = `-1` as `int`,
+/// converted to `unsigned`, i.e. `u32::MAX`. The natural Rust spelling (`ilog2`) panics here, so this test
+/// is what stops a "simplifying" rewrite of the body from changing a defined value into an abort.
+#[test]
+fn bin_zero_is_the_unsigned_wrap_not_a_panic_or_a_clamp() {
+    assert_eq!(ArenaState::bin(0), u32::MAX, "log2_floor(0) is bit_width(0) - 1 = -1 as unsigned");
+    // Not clamped to a usable bin, and not the sentinel `usize::MAX` either: the C++ type is `unsigned`.
+    assert_ne!(ArenaState::bin(0), 0, "clamping zero to bin 0 would silently answer a bad request");
+    assert_eq!(
+        ArenaState::bin(0),
+        u32::MAX,
+        "the return is 32-bit, so zero must not widen to usize::MAX"
+    );
+}
+
+/// One is `2^0`, so bin 0. This is the low anchor for the whole ladder and the case that separates
+/// `bit_width(x) - 1` from `bit_width(x)`, which would give 1.
+#[test]
+fn bin_one_is_zero() {
+    assert_eq!(ArenaState::bin(1), 0);
+}
+
+/// Exact powers of two are the identity `bin(2^k) == k`, for every `k` a 64-bit size can hold. Sweeping
+/// all 64 rather than sampling: a mutation that narrowed the argument to `u32` (`.bit_width()` on
+/// `size as u32`) agrees for `k < 32` and is wrong for every `k >= 32`, so only the full sweep catches it.
+#[test]
+fn bin_exact_powers_of_two_hit_their_own_exponent() {
+    for k in 0..64usize {
+        let size = 1usize << k;
+        assert_eq!(ArenaState::bin(size) as usize, k, "bin(2^{k})");
+    }
+}
+
+/// The floor half: one below a power of two belongs to the previous bin. Together with the powers test
+/// this pins `bin` on both sides of every boundary, which is what rules out a `ceil` or a round-to-nearest
+/// substitution. `2^k - 1` for `k = 0` would underflow, so the sweep starts at 1.
+#[test]
+fn bin_one_below_a_power_falls_to_the_previous_bin() {
+    for k in 1..64usize {
+        let size = (1usize << k) - 1;
+        assert_eq!(ArenaState::bin(size) as usize, k - 1, "bin(2^{k} - 1)");
+    }
+}
+
+/// The defining inequality, checked exhaustively over the low range and at every power boundary above it:
+/// `2^bin(n) <= n < 2^(bin(n)+1)` for all nonzero `n`. This is the property `direct_cache`'s sizing
+/// argument relies on, and it catches any single-step off-by-one in either direction on its own, without
+/// needing the reader to know what `bin` is supposed to return.
+#[test]
+fn bin_is_the_floor_of_log2_over_a_dense_sweep() {
+    for n in 1..=65_536usize {
+        let b = ArenaState::bin(n);
+        assert!(1usize << (b as usize) <= n, "bin({n}) = {b} but 2^{b} > {n}");
+        assert!(
+            n < (1usize << ((b as usize) + 1)),
+            "bin({n}) = {b} but {n} >= 2^{}",
+            (b as usize) + 1
+        );
+    }
+    // And the same at the top of the range, where a 32-bit intermediate would have failed already. The
+    // upper bound is only checked while `b + 1 < 64`, because `1usize << 64` overflows: the statement
+    // `n < 2^64` is unprovable inside Rust for a 64-bit `n` and vacuous for every `n`, so the only
+    // measurable claim at `b = 63` is the lower bound.
+    //
+    // Neighbours are built with usize arithmetic, not `((1 << k) as isize + d) as usize`. That form
+    // panics: at k = 63 the cast gives `isize::MIN`, and `isize::MIN - 1` is an add-with-overflow abort
+    // in a debug build, which is a bug in the test rather than in `bin`.
+    for k in 32..64usize {
+        let pow = 1usize << k;
+        // `pow - 1` is exact for k >= 1; `pow + 1` can only overflow at usize::MAX, which k < 64 excludes.
+        for &n in &[pow - 1, pow, pow + 1] {
+            let b = ArenaState::bin(n);
+            assert!(1usize << (b as usize) <= n, "bin({n}) = {b} too high near 2^{k}");
+            if (b as usize) + 1 < 64 {
+                assert!(n < (1usize << ((b as usize) + 1)), "bin({n}) = {b} too low near 2^{k}");
+            } else {
+                assert_eq!(b, 63, "only the top bin may skip the upper bound");
+            }
+        }
+    }
+}
+
+/// `dedicated` (`:622`) uses the value as an array index and `:632` scales a step by `1 << index`, so a
+/// non-monotonic bin would let a larger request pick a smaller bucket than a smaller one. Two walks,
+/// each restarting from its own low anchor: a dense one where a boundary can only be crossed by
+/// incrementing, and a boundary one that visits `2^k - 1, 2^k, 2^k + 1` in increasing order.
+#[test]
+fn bin_never_decreases_over_a_dense_sweep() {
+    // Zero is excluded by design: `bin(0)` is `u32::MAX`, which is deliberately larger than every real
+    // bin. Including it would assert a falsehood about the deviation tested above.
+    let mut prev = ArenaState::bin(1);
+    for n in 2..=65_536usize {
+        let cur = ArenaState::bin(n);
+        assert!(cur >= prev, "bin({n}) = {cur} after bin({}) = {prev}", n - 1);
+        prev = cur;
+    }
+}
+
+/// The boundary walk over `2^k - 1, 2^k, 2^k + 1` for every k, visiting sizes strictly in increasing
+/// order. The raw triple is *not* already ascending across k: `2^k + 1` and `2^(k+1) - 1` coincide at
+/// k = 1, where both are 3, so the sequence repeats a value. That is harmless for a function (equal
+/// input must give equal output) but it is not a strict increase, so the sizes are collected, sorted,
+/// and deduplicated first and the walk asserts both properties explicitly. Built in usize so k = 63 is
+/// reachable without a signed-overflow abort.
+#[test]
+fn bin_never_decreases_across_power_boundaries() {
+    let mut sizes: Vec<usize> =
+        (1..64usize).flat_map(|k| [1usize << k, (1usize << k) + 1]).collect();
+    // `2^k - 1` for k >= 1, added separately so the k = 1 case (which is 1) stays in range.
+    sizes.extend((1..64usize).map(|k| (1usize << k) - 1));
+    sizes.sort_unstable();
+    sizes.dedup();
+    assert_eq!(sizes.first(), Some(&1), "walk starts at the lowest nonzero size");
+    assert_eq!(sizes.last(), Some(&((1usize << 63) + 1)), "walk reaches the top bin");
+
+    let mut prev = ArenaState::bin(sizes[0]);
+    for &n in &sizes[1..] {
+        let cur = ArenaState::bin(n);
+        assert!(cur >= prev, "bin({n}) = {cur} after a smaller size mapped to {prev}");
+        prev = cur;
+    }
+    assert_eq!(prev, 63, "walk must actually reach the top bin");
+}
+
+/// The in-bounds property that makes the value usable as an index at all: every nonzero size maps inside
+/// `direct_cache`, whose length is `DIRECT_CACHE_BINS` (`arena.rs:155`). Checked over the low range, over
+/// every power of two, and at `usize::MAX`. Zero is deliberately excluded - it is the one input whose
+/// `bin` is out of bounds, which is deviation 1 in the doc and tested above.
+#[test]
+fn bin_of_every_nonzero_size_indexes_direct_cache() {
+    for n in 1..=70_000usize {
+        assert!(
+            (ArenaState::bin(n) as usize) < DIRECT_CACHE_BINS,
+            "bin({n}) = {} is past {DIRECT_CACHE_BINS} bins",
+            ArenaState::bin(n)
+        );
+    }
+    for k in 0..64usize {
+        let n = 1usize << k;
+        assert!((ArenaState::bin(n) as usize) < DIRECT_CACHE_BINS, "bin(2^{k}) out of bounds");
+    }
+    assert!(
+        (ArenaState::bin(usize::MAX) as usize) < DIRECT_CACHE_BINS,
+        "bin(usize::MAX) out of bounds"
+    );
+    // Highest bin any real size can reach is 63, exactly one below the table width.
+    assert_eq!(ArenaState::bin(usize::MAX), (DIRECT_CACHE_BINS - 1) as u32);
+}
+
+/// `dedicated` is only reached for `n > FIB_DIRECT_LIMIT` (`:836`), so the bins `direct_cache` is actually
+/// consulted through are a narrow band with a floor. Pinning the floor catches a mutation that biases the
+/// result downward, which the general boundary tests would still pass.
+#[test]
+fn bin_of_sizes_that_reach_dedicated_starts_at_the_direct_limit_exponent() {
+    let floor = ArenaState::bin(crate::config::FIB_DIRECT_LIMIT + 1);
+    assert_eq!(floor, 18, "the first size routed to dedicated is one past 2^18");
+    assert_eq!(
+        ArenaState::bin(crate::config::FIB_DIRECT_LIMIT),
+        18,
+        "the limit itself, if ever passed"
+    );
+    for n in [crate::config::FIB_DIRECT_LIMIT + 1, 1 << 20, 1 << 24, 1 << 32, 1 << 48, usize::MAX] {
+        let b = ArenaState::bin(n);
+        assert!(b >= floor, "bin({n}) = {b} is below the dedicated floor {floor}");
+        assert!((b as usize) < DIRECT_CACHE_BINS, "bin({n}) = {b} out of bounds");
+    }
+}
+
+/// The body is the C++ identity over `bit_width`, and `bit_width` is available on the same target the rest
+/// of the file uses. Cross-checked against `ilog2` for every nonzero input in a dense range, so the test
+/// fails if the chosen spelling drifts from the documented equivalence rather than from the C++.
+#[test]
+fn bin_matches_ilog2_for_every_nonzero_size() {
+    for n in 1..=65_536usize {
+        assert_eq!(ArenaState::bin(n), n.ilog2(), "bin({n}) vs ilog2");
+    }
+    for k in 0..64usize {
+        let pow = 1usize << k;
+        for n in [pow, pow.wrapping_add(1)] {
+            if n != 0 && n >= pow {
+                assert_eq!(ArenaState::bin(n), n.ilog2(), "bin({n}) vs ilog2 near 2^{k}");
+            }
+        }
+    }
+}
+
+/// `bin` is declared `const fn`, which is only true if the body is. Using it in array-length and `static`
+/// position proves it at compile time; a rewrite to `checked_ilog2(..).unwrap_or(..)` is const-callable
+/// only behind a feature gate, so this test is the guard on the spelling chosen for deviation 1.
+#[test]
+fn bin_is_const_callable() {
+    static POWERS: [u32; 8] = [
+        ArenaState::bin(1),
+        ArenaState::bin(2),
+        ArenaState::bin(4),
+        ArenaState::bin(8),
+        ArenaState::bin(16),
+        ArenaState::bin(32),
+        ArenaState::bin(64),
+        ArenaState::bin(128),
+    ];
+    const ZERO: u32 = ArenaState::bin(0);
+    assert_eq!(POWERS, [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(ZERO, u32::MAX);
+    const _: [u8; ArenaState::bin(1024) as usize + 1] = [0; 11];
+}
