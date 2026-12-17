@@ -211,6 +211,9 @@ mitts test -p fibmalloc-sam-tools --test mutate_gate_sam --release
 mitts clippy -p fibmalloc-sam-tools --all-targets --release
 ```
 
+The clippy line above is only trustworthy if its summary reports the units as linted rather than cached; see
+section 11. For a result that stands on its own, add `--no-cache`.
+
 The artefact gates need a build first, since they read the rlib rather than compile it:
 
 ```sh
@@ -263,3 +266,14 @@ This caught the split: a run reported nothing, and forcing the affected units to
 `repo.rs` and in the bare gate's harness. The check that distinguishes the two cases is whether the summary says
 units were linted or taken from cache, not whether a warning line appears. Read that line rather than the exit
 status, and after moving a file between crates expect a cache hit on both sides of the move.
+
+`--no-cache` is the way to make the claim honestly, and it is worth one run per phase for that reason:
+
+```sh
+mitts clippy -p fibmalloc-sam-tools --all-targets --release --no-cache
+```
+
+That bypasses the shared action cache rather than the incremental one, so all 19 units go through
+`clippy-driver`. Touching the sources does not achieve this: cache keys are content hashes, so a `touch` that
+leaves bytes unchanged is a 100 percent cache hit and lints nothing. The tools crate is clean under the uncached
+run as of the commit this section was written in.
