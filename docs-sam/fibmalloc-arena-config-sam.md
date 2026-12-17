@@ -298,8 +298,8 @@ with the mirror required to reproduce 280 before its deltas count. It returns +2
 +130,816/+523,264/+654,080 for the window, identical to C++. Two shapes disagree with C++ by 8 bytes and
 they go opposite ways, so they are reported as two observations rather than given one explanation:
 `Direct` is 136 where C++ is 128, and that one is fully attributed, because widening `cache_bin` alone
-from `unsigned` to `usize` (`runs.rs:543`) reproduces 136 exactly in the C++ transcription; `Window` is
-149,552 where C++ is 149,560, and widening `layout`/`live_objects` (`runs.rs:491`, `:494`) moves the C++
+from `unsigned` to `usize` (`runs.rs:565`) reproduces 136 exactly in the C++ transcription; `Window` is
+149,552 where C++ is 149,560, and widening `layout`/`live_objects` (`runs.rs:513`, `:516`) moves the C++
 figure the wrong way, to 149,568. So the window gap is not attributable to any single field, and the
 likely cause is that none of those structs carries `#[repr(C)]`, which leaves ordering and therefore
 padding to the compiler. The C++ column is the layout fact; the Rust column is an observation.
