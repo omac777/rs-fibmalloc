@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# Range-check and *display* the bare `:NNN` citations the other two citation gates cannot see.
+# Range-check and *display* the bare `:NNN` citations the filename-qualified citation gate cannot see.
 #
-# Why this exists. `check-cited-drift-sam.sh:80` collects with
+# Why this exists. The retired cited-line drift gate collected with
 #   grep -rnoE '[A-Za-z_][A-Za-z0-9_-]*\.(rs|md|cpp):[0-9]+'
 # and `check-citations-sam.sh:201` (used at `:243`) with a regex that also requires a filename extension.
-# Neither gate can see a bare `:NNN`. Measured on `fibmalloc-core/src/arena.rs` as landed: 797 bare `:NNN`
+# Neither the retired drift gate nor `check-citations-sam.sh` can see a bare `:NNN`. Measured on
+# `fibmalloc-core/src/arena.rs` as landed: 797 bare `:NNN`
 # against 169 citations carrying both a filename and a line number, so 83% of that file's citations are in a
 # form no gate parses. (A looser count of filename *mentions* gives 207, but 38 of those have no line number
-# to check.) Drift additionally cannot collect `.hpp` even qualified, because its extension set is
+# to check.) Drift also could not collect `.hpp` even qualified, because its extension set was
 # `rs|md|cpp`, which excludes 56 of the 169 numbered citations (54 `.hpp`, 2 `.h`). Verified by injection
-# rather than by
-# reading (citation-check:ignore): in a synthetic tree, a probe line citing an impossible qualified line
-# gave OUT_OF_RANGE, while the next line citing the same number bare gave nothing and was not counted.
-# The drift script admits both limits in its own header (`check-cited-drift-sam.sh:25-27`). See lesson 30a,
+# rather than by reading (citation-check:ignore): in a synthetic tree, a probe line citing an impossible
+# qualified line gave OUT_OF_RANGE, while the next line citing the same number bare gave nothing and was not
+# counted.
+# The drift script admitted both limits in its own header, and retired with them: it could not see a bare
+# continuation at all. See lesson 30a,
 # `docs-sam/fibmalloc-phase4-ordering-sam.md`.
 #
 # What it checks and what it does not. Existence only: does some file exist that could hold the cited line.
