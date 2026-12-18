@@ -315,6 +315,21 @@ pub const OOM_ENABLE: bool = false;
 /// struct member: it only discards one branch, so nothing downstream changes layout if it is flipped.
 pub const SUBTREE_RECLAIM: bool = false;
 
+/// Tombstone large runs, `__tombstone_large` (`config_amd64.hpp:173`): true. Together with
+/// [`TOMBSTONE_HUGE`] this is the only pair of the five `__tombstone_*` tiers the arena ever reads -
+/// `arena.hpp:815` is the single consumer across the whole `src/` tree, so unlike the twelve
+/// `hot_enabled` switches these select no specialisation and change no layout. A quarantined run is
+/// one whose memory is held back from reuse rather than returned to the tree, which is how a freed
+/// large block stops being immediately reallocated at the same address.
+pub const TOMBSTONE_LARGE: bool = true;
+
+/// Tombstone huge runs, `__tombstone_huge` (`config_amd64.hpp:174`): true, the same tier test as
+/// [`TOMBSTONE_LARGE`] one rank higher. `__tombstone_precise`, `__tombstone_small` and
+/// `__tombstone_medium` are false at `:170-:172` and are not ported, because no `arena.rs` site
+/// branches on them; the derived `__default_tombstone` (`:175-:176`) is likewise unread outside the
+/// config headers.
+pub const TOMBSTONE_HUGE: bool = true;
+
 /// The single source of truth for `__arena`'s `hot_enabled` (`arena.hpp:79-82`): whether the arena may use the
 /// fast reuse paths at all. Upstream conjoins exactly twelve switches, in this order: `!__fib_doctor`,
 /// `!__default_collect_stats`, `__default_per_class_free_cache`, `!__default_persistent_mode`, `!__default_launder`,

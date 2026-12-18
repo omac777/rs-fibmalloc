@@ -1884,7 +1884,7 @@ fn can_reclaim_blocks_on_each_of_the_four_predicates() {
         (*w).runs[4].live[2].store(0, Ordering::Release);
 
         // Out-of-range `end` is clamped rather than fatal, and the demand arm cannot fire on this
-        // profile (`PROVISIONED` is const-asserted false at `config.rs:469`).
+        // profile (`PROVISIONED` is const-asserted false at `config.rs:484`).
         assert!(st.can_reclaim(&*w, 0, FIB_UNITS + 50), "end is clamped to the run array");
         assert!(st.can_reclaim(&*w, FIB_UNITS + 50, FIB_UNITS + 60), "first past the end is empty");
     }
@@ -2664,7 +2664,7 @@ fn evict_whole_purges_the_entire_hint_table() {
         let here = NonNull::new(&mut (*w).runs[page]).unwrap();
         let elsewhere = boxed_runs(1);
         let far = NonNull::new(elsewhere[0]).unwrap();
-        // A const block, not a runtime assert: `HOT_ENABLED` is a const (`config.rs:332`) and `config.rs:449`
+        // A const block, not a runtime assert: `HOT_ENABLED` is a const (`config.rs:347`) and `config.rs:464`
         // already refuses to build with it off, so the same reasoning as `arena_test.rs:149` applies - a
         // runtime test on a constant can only ever be dead code, whereas this makes the dependency explicit
         // at the site that needs it (with the hint table compiled out the purge is unreachable and the test
@@ -3390,7 +3390,7 @@ fn evict_takes_the_rank_from_the_node_and_not_the_run() {
 // * Grant placement on a fresh depth-3 tree: rank 10 lands at page 0 (144 units), rank 11 at page 0
 //   (233 units), rank 4 at page ~487-500 (8 units). The two-run extent test uses the page-0 grant
 //   because it is the only large block that fits inside a narrow layout.
-// * `reclaim_subtree` (`:246`-`:273`) is not ported (`SUBTREE_RECLAIM` false, `config.rs:448`), so
+// * `reclaim_subtree` (`:246`-`:273`) is not ported (`SUBTREE_RECLAIM` false, `config.rs:463`), so
 //   the `can_reclaim`-false arm always continues; there is no partial reclaim to reach.
 //
 // Teardown discipline: windows come from `release_setup` (a `Box<Window>`) and are linked into
@@ -8604,5 +8604,632 @@ fn quarantine_run_does_not_release_a_run_it_already_holds() {
             "and it is still the head"
         );
         drain_windows(&mut st);
+    }
+}
+
+// ========================================================================= U6b: release
+//
+// `release` (`arena.hpp:716`-`:822`) is the free path, and these tests drive it through grants the arena
+// actually made rather than hand-built runs, for the reason `dedicated_grants_a_region_of_its_own_and_accounts_the_rounded_length`
+// gives: a synthetic descriptor can be made to agree with whatever the code under test does, while a real
+// one cannot. Every case below starts from `dedicated` or `whole`/`new_small` on a `prepare_window`'d
+// arena, so the region, the owner token, the page markers and the run fields all come from production.
+
+/// Release a pointer that resolves to no reservation at all. This is the `:719` answer, and it is the
+/// only way `free` on a foreign pointer can be observed: there is no region to inspect, so the function
+/// must decide from the lookup alone.
+#[test]
+fn release_refuses_a_pointer_in_no_reservation() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    assert!(!st.release(core::ptr::null_mut(), 0, false, None), "null is not ours");
+    let bogus = 0x1000usize as *mut u8;
+    assert!(!st.release(bogus, 0, false, None), "an unmapped address is not ours either");
+    // Nothing was claimed, so no state moved at all. This is the witness that the early return
+    // precedes the `:738` hot-slot clear rather than following it.
+    st.hot.ptr = bogus;
+    assert!(!st.release(bogus, 0, false, None), "still not ours");
+    assert!(!st.hot.ptr.is_null(), "a refused free must not touch the hot slot");
+}
+
+/// A region owned by another arena is refused, and refused without disturbing the owner. Upstream's
+/// `range->owner != this` (`:719`) is the whole of the cross-arena protection, so this is the case that
+/// pins it: were the test dropped, `b` would be able to move `a`'s descriptor onto its own free cache.
+#[test]
+fn release_refuses_a_region_owned_by_another_arena() {
+    let _s = serialise();
+    let mut a = ArenaState::new();
+    let mut b = ArenaState::new();
+    unsafe {
+        let c = a.dedicated(700_000);
+        assert!(!c.ptr.is_null(), "the owner must have been granted");
+        assert!(!b.release(c.ptr, c.len, false, None), "the other arena must refuse it");
+        let d = &*direct_of(crate::region::lookup(c.ptr).cast_mut());
+        assert!(d.live.load(Ordering::Acquire), "and the refusal must not mark it freed");
+        assert!(b.direct_cache.iter().all(|x| x.is_none()), "no bin of b may name it");
+        assert!(b.retired_direct.is_none(), "nor may its retired slot");
+        assert!(a.release(c.ptr, c.len, false, None), "the owner accepts the same free");
+    }
+}
+
+/// The direct path, end to end: `:725`'s two tests, then `:756`-`:771`.
+///
+/// The interesting half is what a *second* free of the same direct does. The descriptor stays findable
+/// once cached - `drop_direct` unlinks the region but nothing clears `live` but this function - so a
+/// double free has to be stopped by the liveness byte and not by the lookup.
+#[test]
+fn release_on_a_direct_grant_caches_it_and_refuses_a_second_free() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.dedicated(700_000);
+        let bin = (*direct_of(crate::region::lookup(c.ptr).cast_mut())).cache_bin;
+        assert_eq!(bin, 19, "the request rounds to bin 19, which is what the cache index is");
+        assert!(st.release(c.ptr, c.len, false, None), "the owner's free is accepted");
+        let d = &*direct_of(crate::region::lookup(c.ptr).cast_mut());
+        assert!(!d.live.load(Ordering::Acquire), "`:756` cleared liveness");
+        assert!(!d.temporal, "`:758` cleared the temporal flag");
+        // The cached handle is the metadata descriptor, which is a different mapping from the payload
+        // `c.ptr` names, so the comparison has to go through `direct_of` rather than the chunk pointer.
+        assert_eq!(
+            st.direct_cache[bin].map(|p| p.as_ptr()),
+            Some(direct_of(crate::region::lookup(c.ptr).cast_mut()).cast_mut()),
+            "`:771` cached this exact descriptor"
+        );
+        assert!(
+            !st.release(c.ptr, c.len, false, None),
+            "a second free of a dead direct is refused"
+        );
+        // The `:725` base test: an interior pointer resolves to the same region but is not its base.
+        assert!(st.direct_cache[bin].is_some(), "the refusal above left the cache alone");
+    }
+}
+
+/// `:725`'s base equality is the only thing separating a direct grant from an interior pointer into it.
+/// A window run gets this protection from `index`; a direct has one slot at its base and no index to
+/// consult, so the pointer must match exactly or the free is not ours.
+#[test]
+fn release_refuses_an_interior_pointer_into_a_direct() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.dedicated(700_000);
+        assert!(
+            !st.release(c.ptr.add(4096), c.len, false, None),
+            "an interior address is not the grant"
+        );
+        let d = &*direct_of(crate::region::lookup(c.ptr).cast_mut());
+        assert!(d.live.load(Ordering::Acquire), "and the refusal leaves it live");
+        assert!(st.direct_cache.iter().all(|x| x.is_none()), "nothing was cached");
+        assert!(st.release(c.ptr, c.len, false, None), "the real base is accepted");
+    }
+}
+
+/// A retiring direct goes to the single `retired_direct` slot (`:760`-`:764`), not to the size cache, and
+/// a second retirement displaces the first by dropping it. Both halves matter: taking the bin path
+/// instead would make the object immediately reusable, which is exactly what a retire request forbids.
+#[test]
+fn release_retiring_a_direct_parks_it_aside_and_displaces_the_previous_one() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let first = st.dedicated(700_000);
+        assert!(st.release(first.ptr, first.len, true, None), "a retiring free is accepted");
+        assert_eq!(
+            st.retired_direct.map(|p| p.as_ptr()),
+            Some(direct_of(crate::region::lookup(first.ptr).cast_mut()).cast_mut()),
+            "`:763` recorded this descriptor"
+        );
+        assert!(st.direct_cache.iter().all(|x| x.is_none()), "and did not put it in a bin");
+        let second = st.dedicated(3_000_000);
+        let first_d = direct_of(crate::region::lookup(first.ptr).cast_mut()).cast_mut();
+        let second_d = direct_of(crate::region::lookup(second.ptr).cast_mut()).cast_mut();
+        assert!(st.release(second.ptr, second.len, true, None), "second retiring free");
+        assert_eq!(st.retired_direct.map(|p| p.as_ptr()), Some(second_d), "`:763` replaced it");
+        assert!(!(*first_d).live.load(Ordering::Acquire), "the first stayed freed");
+        // The witness that the displaced descriptor really was released, and not merely unlisted from
+        // the retired slot: drop_direct splices it out of the doubly-linked large list and debits
+        // mapped_bytes, as its own doc records; neither of which any other branch of release does.
+        let mut cur = st.large;
+        let mut seen = 0usize;
+        let mut found_first = false;
+        while let Some(q) = cur {
+            seen += 1;
+            if q.as_ptr() == first_d {
+                found_first = true;
+            }
+            cur = q.as_ref().next;
+        }
+        assert_eq!(seen, 1, "only the second direct is still on the large list");
+        assert!(!found_first, "`:762` dropped the displaced descriptor through drop_direct");
+    }
+}
+
+/// `:765`-`:768`: a frozen direct is dropped instead of cached. Upstream reads the flag twice here and
+/// the second read is what decides; the port reads it from the descriptor's own region.
+#[test]
+fn release_drops_a_frozen_direct_instead_of_caching_it() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.dedicated(700_000);
+        let d = &mut *direct_of(crate::region::lookup(c.ptr).cast_mut()).cast_mut();
+        d.region.frozen.store(true, Ordering::Relaxed);
+        let before = st.mapped_bytes.load(Ordering::Relaxed);
+        assert!(st.release(c.ptr, c.len, false, None), "a frozen direct is still accepted");
+        assert!(st.direct_cache.iter().all(|x| x.is_none()), "but it is not cached");
+        assert!(
+            st.mapped_bytes.load(Ordering::Relaxed) < before,
+            "`drop_direct` released the mapping, which is why mapped_bytes fell"
+        );
+    }
+}
+
+/// Deviation 5. Upstream subscripts `direct_cache[d.cache_bin]` unguarded (`:769`); a bin outside the
+/// 64-entry array is an out-of-bounds write in the C++. The port refuses it and drops the descriptor,
+/// so the debug build asserts and the release build still frees correctly.
+#[cfg_attr(debug_assertions, should_panic(expected = "outside the 64-entry cache"))]
+#[test]
+fn release_refuses_a_cache_bin_outside_the_array() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.dedicated(700_000);
+        let d = &mut *direct_of(crate::region::lookup(c.ptr).cast_mut()).cast_mut();
+        d.cache_bin = DIRECT_CACHE_BINS;
+        // In a release build this returns true after dropping the direct; in debug it asserts first.
+        let _ = st.release(c.ptr, c.len, false, None);
+    }
+}
+
+/// The window path, end to end on a whole grant: `:728`-`:733` locate the run, `:738` drops the hot
+/// slot, `:783` clears the only slot, and because the run is unclassed and tier 2 the `:807` park branch
+/// takes it. The second free must fail on `has` rather than silently re-park the same run.
+#[test]
+fn release_of_a_whole_grant_parks_the_run_and_invalidates_the_hot_slot() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let ch = st.whole(0, 8192);
+        assert!(!ch.ptr.is_null(), "rank 0 must grant");
+        let reg = NonNull::new(crate::region::lookup(ch.ptr).cast_mut()).unwrap();
+        let vw = window_of(reg.as_ptr()).cast_mut();
+        let rp = ArenaState::run_at(&mut *vw, ch.ptr).expect("the grant located a run");
+        let rank = usize::from(crate::topology::TOPOLOGY.nodes[usize::from(rp.as_ref().node)].rank);
+        assert_eq!(rp.as_ref().cls, 0, "a whole grant is unclassed");
+        assert_eq!(rp.as_ref().slots, 1, "and has exactly one slot");
+        assert_eq!(rp.as_ref().used, 1, "which is live");
+
+        // `:738`. Park the pointer in the hot slot so the clear is observable, and give the temporal
+        // memo a value that is not ours so the park path cannot be confused with a memo drop.
+        st.hot.ptr = ch.ptr;
+        st.last_temporal[0] = Chunk { ptr: 0x1234 as *mut u8, len: 1 };
+
+        assert!(st.release(ch.ptr, ch.len, false, None), "the arena frees its own grant");
+        assert_eq!(rp.as_ref().used, 0, "`:787` debited the run");
+        assert!(!rp.as_ref().has(0), "`:783` cleared the slot");
+        assert!(st.hot.ptr.is_null(), "`:738` invalidated the hot slot");
+        assert_eq!(
+            st.last_temporal[0].ptr as usize, 0x1234,
+            "the memo did not name this pointer, so `:738`-`:782` must leave it alone"
+        );
+        assert_eq!(
+            st.parked[rank].map(|p| p.as_ptr()),
+            Some(rp.as_ptr()),
+            "`:812` parked the run on its rank"
+        );
+        assert!(st.quarantined[rank].is_none(), "and did not quarantine it");
+        assert!(
+            !st.release(ch.ptr, ch.len, false, None),
+            "a second free is refused: the slot is no longer live, which is the `:732` test doing the work"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+/// `:807` excludes tier 4, so a huge whole grant reaches `:815` and `TOMBSTONE_HUGE` quarantines it
+/// without any retire request. This is the branch that makes the tombstone constants load-bearing, and
+/// it is the reason U6b needed them at all.
+#[test]
+fn release_quarantines_a_huge_whole_grant_without_being_asked_to() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let ch = st.whole(10, 300_000);
+        assert!(!ch.ptr.is_null(), "rank 10 must grant a huge run");
+        let reg = NonNull::new(crate::region::lookup(ch.ptr).cast_mut()).unwrap();
+        let vw = window_of(reg.as_ptr()).cast_mut();
+        let rp = ArenaState::run_at(&mut *vw, ch.ptr).expect("the grant located a run");
+        let rank = usize::from(rp.as_ref().rank);
+        assert!(usize::from(rp.as_ref().tier) >= 3, "the request must land in a tombstone tier");
+
+        assert!(st.release(ch.ptr, ch.len, false, None), "accepted");
+        assert_eq!(
+            st.quarantined[rank].map(|p| p.as_ptr()),
+            Some(rp.as_ptr()),
+            "`:818` quarantined it on `:815`'s tier clause, not on `retire`"
+        );
+        assert!(st.parked[rank].is_none(), "a quarantined run is not also parked");
+        drain_windows(&mut st);
+    }
+}
+
+/// Measured, and the reason the tombstone `tier == 3` clause at `:815` cannot decide anything here: a
+/// tier-3 whole grant is taken by the `:807` park branch first, because `tier <= 3` passes and
+/// `PER_CLASS_FREE_CACHE` holds. The test pins the *actual* outcome rather than the one the constant
+/// appears to ask for, so a future change to either flag shows up here instead of as a silent
+/// behavioural flip.
+#[test]
+fn release_parks_a_large_whole_grant_rather_than_quarantining_it() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let ch = st.whole(8, 40_000);
+        assert!(!ch.ptr.is_null(), "rank 8 must grant");
+        let reg = NonNull::new(crate::region::lookup(ch.ptr).cast_mut()).unwrap();
+        let vw = window_of(reg.as_ptr()).cast_mut();
+        let rp = ArenaState::run_at(&mut *vw, ch.ptr).expect("the grant located a run");
+        let rank = usize::from(rp.as_ref().rank);
+        assert_eq!(rp.as_ref().tier, 3, "this must really be the large tier");
+        const _: () =
+            assert!(crate::config::TOMBSTONE_LARGE, "the profile does ask for large tombstones");
+
+        assert!(st.release(ch.ptr, ch.len, false, None), "accepted");
+        assert_eq!(
+            st.parked[rank].map(|p| p.as_ptr()),
+            Some(rp.as_ptr()),
+            "`:812` won: the run is parked"
+        );
+        assert!(st.quarantined[rank].is_none(), "so `:818` never ran for it");
+        drain_windows(&mut st);
+    }
+}
+
+/// `:808`-`:811`: once a rank's parked list is at `parked_limit` a release stops growing it and goes back
+/// to releasing the run. `release_run_for` returning the pages is what makes this visible, so the test
+/// reads `pages_in_use` rather than trusting a list.
+#[test]
+fn release_releases_instead_of_parking_when_the_rank_is_at_the_limit() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let ch = st.whole(0, 4096);
+        let reg = NonNull::new(crate::region::lookup(ch.ptr).cast_mut()).unwrap();
+        let vw = window_of(reg.as_ptr()).cast_mut();
+        let rp = ArenaState::run_at(&mut *vw, ch.ptr).expect("the grant located a run");
+        let rank = usize::from(crate::topology::TOPOLOGY.nodes[usize::from(rp.as_ref().node)].rank);
+        st.parked_count[rank] = PARKED_LIMIT as u32;
+
+        assert!(st.release(ch.ptr, ch.len, false, None), "accepted");
+        assert!(st.parked[rank].is_none(), "`:812` must not have parked it");
+        assert_eq!((*vw).pages_in_use, 0, "`:810`'s release_run returned the grant's pages");
+        drain_windows(&mut st);
+    }
+}
+
+/// `:816` with `retire` set: a retiring whole grant quarantines at any tombstone tier, including tier 2
+/// where no flag asks for it. The `retire` half of `:815` is what fires, and the run must not be parked.
+#[test]
+fn release_retiring_a_whole_grant_quarantines_it() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let ch = st.whole(1, 8192);
+        let reg = NonNull::new(crate::region::lookup(ch.ptr).cast_mut()).unwrap();
+        let vw = window_of(reg.as_ptr()).cast_mut();
+        let rp = ArenaState::run_at(&mut *vw, ch.ptr).expect("the grant located a run");
+        let rank = usize::from(rp.as_ref().rank);
+        assert!(st.release(ch.ptr, ch.len, true, None), "retiring free accepted");
+        assert_eq!(
+            st.quarantined[rank].map(|p| p.as_ptr()),
+            Some(rp.as_ptr()),
+            "`:815`'s `retire` clause fired"
+        );
+        assert!(st.parked[rank].is_none(), "`:807`'s branch was skipped because retire is set");
+        drain_windows(&mut st);
+    }
+}
+
+/// A classed run whose last user goes, with another run already representing the class, is redundant:
+/// `:798`-`:801` release it rather than keep two idle runs for one size. `runs_in_use` falling is the
+/// witness - it is `release_run_for`'s own debit - and `listed` going false is `unlink_run`'s.
+#[test]
+fn release_releases_a_classed_run_that_duplicates_its_class_vacant_entry() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let mut rp = st.new_small(5).expect("class 5 must be grantable");
+        let cls = usize::from(rp.as_ref().cls);
+        let slots = usize::from(rp.as_ref().slots);
+        let winp = rp.as_ref().window.expect("a granted run names its window");
+        for i in 0..slots {
+            rp.as_mut().live[i].store(1, Ordering::Release);
+        }
+        rp.as_mut().used = 1;
+        rp.as_mut().retired = 0;
+        rp.as_mut().vacant_bits = [0, 0];
+        // A different run already represents the class, which is what makes this one redundant.
+        let mut other = Run::new();
+        other.cls = cls as u8;
+        let otherp: *mut Run = &raw mut other;
+        st.vacant[cls] = Some(NonNull::new(otherp).unwrap());
+        let base = rp.as_ref().address;
+        let stride = usize::from(rp.as_ref().stride);
+
+        assert!(st.release(base.add(stride), 0, false, None), "accepted");
+        assert_eq!(rp.as_ref().used, 0, "`:787` debited the last user");
+        assert_eq!(rp.as_ref().vacant_bits[0], 1 << 1, "`:789` set the freed slot bit");
+        assert!(!rp.as_ref().listed, "and `release_run_for` unlinked it");
+        assert_eq!((*winp.as_ptr()).runs_in_use, 0, "`:799` really returned this run to the tree");
+        // Clear the competitor before its stack slot goes away, so no later step can follow a dangling
+        // `vacant` entry while the arena tears down.
+        st.vacant[cls] = None;
+        drain_windows(&mut st);
+    }
+}
+
+/// `:802`: an idle run that is the first to represent its class becomes the class's vacant entry, and
+/// stays listed. This is the other side of the previous test - same shape, no competitor, different
+/// outcome - so the pair shows the `vacant[cls] != r` disambiguation in `:798` is doing real work.
+#[test]
+fn release_makes_an_idle_classed_run_the_vacant_entry_for_its_class() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let mut rp = st.new_small(9).expect("class 9 must be grantable");
+        let cls = usize::from(rp.as_ref().cls);
+        let slots = usize::from(rp.as_ref().slots);
+        for i in 0..slots {
+            rp.as_mut().live[i].store(1, Ordering::Release);
+        }
+        rp.as_mut().used = 1;
+        rp.as_mut().retired = 0;
+        rp.as_mut().vacant_bits = [0, 0];
+        assert!(st.vacant[cls].is_none(), "the class starts unrepresented");
+        let base = rp.as_ref().address;
+        let stride = usize::from(rp.as_ref().stride);
+
+        assert!(st.release(base.add(stride), 0, false, None), "accepted");
+        assert_eq!(rp.as_ref().used, 0, "`:787` debited the last user");
+        assert_eq!(
+            st.vacant[cls].map(|p| p.as_ptr()),
+            Some(rp.as_ptr()),
+            "`:802` recorded this run as its class's vacant entry"
+        );
+        assert!(rp.as_ref().listed, "`:803` left it listed, since it is still usable");
+        drain_windows(&mut st);
+    }
+}
+
+/// `:803`: a run that still has live work and is not on any list gets re-listed. Unlisting it first is
+/// the only way to reach the branch, and `unlink_run` is the production way to do it.
+#[test]
+fn release_re_lists_a_classed_run_that_still_has_live_slots() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let mut rp = st.new_small(5).expect("class 5 must be grantable");
+        let slots = usize::from(rp.as_ref().slots);
+        for i in 0..slots {
+            rp.as_mut().live[i].store(1, Ordering::Release);
+        }
+        // Two users, so one free leaves the run busy and short of its slot count.
+        rp.as_mut().used = 2;
+        rp.as_mut().retired = 0;
+        rp.as_mut().vacant_bits = [0, 0];
+        assert!(rp.as_ref().listed, "`new_small` lists the run it returns");
+        st.unlink_run(rp.as_mut());
+        assert!(!rp.as_ref().listed, "off-list now, which is the `:803` precondition");
+        let base = rp.as_ref().address;
+        let stride = usize::from(rp.as_ref().stride);
+        let p1 = base.add(stride);
+
+        assert!(st.release(p1, 0, false, None), "first free accepted");
+        assert_eq!(rp.as_ref().used, 1, "`:787` debited one user");
+        assert!(rp.as_ref().listed, "`:803` re-listed it, since it still has work");
+        assert_eq!(rp.as_ref().vacant_bits[0], 1 << 1, "and the freed slot is vacant");
+        assert!(!st.release(p1, 0, false, None), "the same slot cannot be freed twice");
+        assert_eq!(rp.as_ref().used, 1, "and the refusal did not debit again");
+        assert_eq!(rp.as_ref().vacant_bits[0], 1 << 1, "nor set a second bit");
+        drain_windows(&mut st);
+    }
+}
+
+/// `:790`-`:797`: retiring every slot of a classed run marks them dead, counts them, and once the count
+/// reaches `slots` the run is quarantined. The loop is the point - one retirement must not quarantine a
+/// run that still has live allocations.
+#[test]
+fn release_retiring_every_slot_of_a_classed_run_quarantines_it() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let mut rp = st.new_small(7).expect("class 7 must be grantable");
+        let rank = usize::from(rp.as_ref().rank);
+        let slots = usize::from(rp.as_ref().slots);
+        for i in 0..slots {
+            rp.as_mut().live[i].store(1, Ordering::Release);
+        }
+        rp.as_mut().used = slots as u16;
+        rp.as_mut().retired = 0;
+        rp.as_mut().vacant_bits = [0, 0];
+        let base = rp.as_ref().address;
+        let stride = usize::from(rp.as_ref().stride);
+
+        for i in 0..slots {
+            let p = base.add(i * stride);
+            assert!(st.release(p, 0, true, None), "slot {i} accepted for retirement");
+            assert_eq!(usize::from(rp.as_ref().retired), i + 1, "`:792` counted it");
+            if i + 1 < slots {
+                assert!(
+                    st.quarantined[rank].is_none(),
+                    "not yet: {}/{} slots retired",
+                    i + 1,
+                    slots
+                );
+            }
+        }
+        assert_eq!(rp.as_ref().used, 0, "and every user was debited");
+        assert_eq!(rp.as_ref().dead[0], (1u64 << slots) - 1, "`:791` marked all of them dead");
+        assert_eq!(
+            st.quarantined[rank].map(|p| p.as_ptr()),
+            Some(rp.as_ptr()),
+            "`:796` fired once `retired == slots`"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+/// `:783`-`:785`: clearing the slot that empties the window takes the purge branch and returns, so the
+/// run is never debited, never parked and never quarantined. `purge` dropping the window is the visible
+/// consequence, which is why this test reads `window_count` rather than a list head.
+#[test]
+fn release_purges_when_clearing_the_slot_empties_the_window() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let mut rp = st.new_small(3).expect("class 3 must be grantable");
+        let cls = usize::from(rp.as_ref().cls);
+        let rank = usize::from(rp.as_ref().rank);
+        let slots = usize::from(rp.as_ref().slots);
+        let winp = rp.as_ref().window.expect("a granted run names its window");
+        // A window that believes it holds exactly one live object, and a run whose only live slot is the
+        // one being freed: `Run::set` then reports the window empty, which is `:783`'s trigger.
+        for i in 0..slots {
+            rp.as_mut().live[i].store(0, Ordering::Release);
+        }
+        rp.as_mut().live[0].store(1, Ordering::Release);
+        rp.as_mut().used = 1;
+        rp.as_mut().retired = 0;
+        rp.as_mut().trim = true;
+        (*winp.as_ptr()).live_objects.store(1, Ordering::Relaxed);
+        let base = rp.as_ref().address;
+        assert_eq!(st.window_count, 1, "one window before");
+
+        assert!(st.release(base, 0, false, None), "accepted");
+        assert_eq!(st.window_count, 0, "`purge` took the window away");
+        assert_eq!(
+            (*winp.as_ptr()).live_objects.load(Ordering::Relaxed),
+            0,
+            "and the count drained"
+        );
+        assert_eq!(rp.as_ref().used, 1, "the `:784` return skips the `:787` debit entirely");
+        assert!(st.parked[rank].is_none(), "and none of the reuse branches ran");
+        assert!(st.quarantined[rank].is_none(), "not the quarantine either");
+        assert!(st.vacant.get(cls).is_none_or(|v| v.is_none()), "nor the vacant entry");
+    }
+}
+
+/// `:776`-`:782`: a run flagged temporal drops the memo entry only when that entry names *this* pointer,
+/// and clears its own flag when it does. Both halves are tested because the outer `if` and the inner one
+/// are separate conditions, and collapsing them is the plausible wrong port.
+#[test]
+fn release_clears_the_temporal_memo_only_for_the_pointer_it_records() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        // Matching memo: key is the class for a classed run (`:777`).
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let mut rp = st.new_small(5).expect("class 5 must be grantable");
+        let cls = usize::from(rp.as_ref().cls);
+        let slots = usize::from(rp.as_ref().slots);
+        for i in 0..slots {
+            rp.as_mut().live[i].store(1, Ordering::Release);
+        }
+        rp.as_mut().used = 1;
+        rp.as_mut().temporal = true;
+        rp.as_mut().vacant_bits = [0, 0];
+        let base = rp.as_ref().address;
+        let stride = usize::from(rp.as_ref().stride);
+        let p1 = base.add(stride);
+        st.last_temporal[cls] = Chunk { ptr: p1, len: 1 };
+
+        assert!(st.release(p1, 0, false, None), "accepted");
+        assert_eq!(st.last_temporal[cls], Chunk::EMPTY, "`:779` cleared the entry");
+        assert!(!rp.as_ref().temporal, "`:780` cleared the flag with it");
+
+        // Non-matching memo: the pointer is not the recorded one, so neither changes.
+        let mut rp2 = st.new_small(6).expect("class 6 must be grantable");
+        let cls2 = usize::from(rp2.as_ref().cls);
+        let slots2 = usize::from(rp2.as_ref().slots);
+        for i in 0..slots2 {
+            rp2.as_mut().live[i].store(1, Ordering::Release);
+        }
+        rp2.as_mut().used = 1;
+        rp2.as_mut().temporal = true;
+        rp2.as_mut().vacant_bits = [0, 0];
+        let base2 = rp2.as_ref().address;
+        let stride2 = usize::from(rp2.as_ref().stride);
+        let q1 = base2.add(stride2);
+        let decoy = 0x9999usize as *mut u8;
+        st.last_temporal[cls2] = Chunk { ptr: decoy, len: 1 };
+
+        assert!(st.release(q1, 0, false, None), "accepted");
+        assert_eq!(st.last_temporal[cls2].ptr, decoy, "the memo still names the decoy");
+        assert!(rp2.as_ref().temporal, "and the flag survives, since `:778` did not hold");
+        drain_windows(&mut st);
+    }
+}
+
+/// The `range` argument of deviation 1: a caller that already resolved the region hands it straight in
+/// and the function must behave identically. This matters for `__pop_known` (`:1044`), whose whole point
+/// is not repeating a lookup it just did.
+#[test]
+fn release_accepts_a_pre_resolved_region_and_skips_the_lookup() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let c = st.dedicated(700_000);
+    let reg = NonNull::new(crate::region::lookup(c.ptr).cast_mut()).expect("the grant is findable");
+    assert!(st.release(c.ptr, c.len, false, Some(reg)), "the explicit range is accepted");
+    assert!(st.direct_cache[19].is_some(), "and took the same cache path as the lookup form");
+}
+
+/// `claimed` is the parameter this port keeps even though every free-time wipe is compiled out, and a
+/// short claim is otherwise silently dropped. The value itself is invisible in this profile by design,
+/// so what is pinned is that accepting a short claim does not change any other observable: the grant is
+/// freed exactly as a full one would be.
+#[test]
+fn release_of_a_short_claim_frees_the_whole_grant_anyway() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.dedicated(700_000);
+        assert!(st.release(c.ptr, 1, false, None), "a one-byte claim is still a free of the grant");
+        let d = &*direct_of(crate::region::lookup(c.ptr).cast_mut());
+        assert!(
+            !d.live.load(Ordering::Acquire),
+            "`:756` cleared it regardless of the claim length"
+        );
+        assert!(st.direct_cache[19].is_some(), "and the bin path ran");
+    }
+}
+
+/// Deviation 2's nullable-owner half: a region that was declared but never owned must read as foreign,
+/// because upstream's `range->owner != this` is true for a null owner too. A window on `idle_window`
+/// after `discard_window` has had its owner cleared, which is a production way to get there.
+#[test]
+fn release_refuses_a_region_with_no_owner() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let mut head = st.windows.expect("linked");
+        let base = (*head.as_ptr()).region.base;
+        // Production teardown: evict forgets references, discard unbacks, which clears the owner.
+        st.evict(head.as_mut(), true, 0, 0);
+        st.discard_window(head.as_mut(), false);
+        assert!(
+            !st.release(base, FIB_UNITS * FIB_UNIT, false, None),
+            "an unowned region is not ours, whatever the address was"
+        );
     }
 }

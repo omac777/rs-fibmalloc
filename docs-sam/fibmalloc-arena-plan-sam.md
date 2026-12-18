@@ -114,7 +114,7 @@ Re-run it rather than trusting this table; the command is in §11.
 | 207–217 | `unlink_run` | U3 | port |
 | 220–226 | `list_run` | U3 | port |
 | 229–244 | `can_reclaim` | U3 | port |
-| 247–273 | `reclaim_subtree` | U3b | skip: `SUBTREE_RECLAIM` false (`config.rs:316`, asserted `:448`), upstream `if constexpr` no-op |
+| 247–273 | `reclaim_subtree` | U3b | skip: `SUBTREE_RECLAIM` false (`config.rs:316`, asserted `:463`), upstream `if constexpr` no-op |
 | 276–293 | `reclaim_for` | U3 | port |
 | 296–339 | `reserve_run` | U3 | port |
 | 342–348 | `publish_run` | U4 | port; `start[]` release writes |

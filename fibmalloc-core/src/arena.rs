@@ -173,13 +173,13 @@ pub const NEXT_LAYOUT_INITIAL: usize = if PROVISIONED { 3 } else { 0 };
 
 /// `window_limit` (`:83`): `initial_windows + 8 + (hot_enabled ? retain_budget / (fib_units * fib_unit) : 0)`.
 ///
-/// At this profile `INITIAL_WINDOWS` is 1 (`config.rs:352`, from `BYTES_PER_WORKER` = 0 at `config.rs:199`) and
-/// `RETAIN_BUDGET` is 0 (`config.rs:356`, aliasing `RETAIN_BYTES` = 0 at `config.rs:208`, the non-amd64 arm), so
+/// At this profile `INITIAL_WINDOWS` is 1 (`config.rs:367`, from `BYTES_PER_WORKER` = 0 at `config.rs:199`) and
+/// `RETAIN_BUDGET` is 0 (`config.rs:371`, aliasing `RETAIN_BYTES` = 0 at `config.rs:208`, the non-amd64 arm), so
 /// the limit is `1 + 8 = 9`. The eight are
 /// headroom for the spare, the next window, and the growth ladder, and they are *not* conditioned on
 /// `hot_enabled` - only the retention term is. The divisor is the *usable* span `FIB_UNITS * FIB_UNIT`
 /// (2093056), not `SHEET_ALIGN` (2097152), because `__fib_units` excludes the guard page
-/// (`fib_tree.hpp:17`); see `config.rs:357-368` for why a wrong denominator would have passed anyway here.
+/// (`fib_tree.hpp:17`); see `config.rs:372-383` for why a wrong denominator would have passed anyway here.
 ///
 /// The same expression as a value, for the tests and for `prepare_window`'s comparison at `:149` (`window_count
 /// >= initial_windows + 8`), which is the form actually written in the body rather than in terms of
@@ -1917,7 +1917,7 @@ impl ArenaState {
     ///
     /// The demand branch at `:235-236` cannot fire in this build, and for two independent reasons: `__fib_provisioned`
     /// measures **false** on this profile (`config.rs:227`, pinned at compile time by `const _: () =
-    /// assert!(!PROVISIONED, ...)` at `config.rs:469` because `BYTES_PER_WORKER` is 0 and the demand table is
+    /// assert!(!PROVISIONED, ...)` at `config.rs:484` because `BYTES_PER_WORKER` is 0 and the demand table is
     /// zero), *and* [`crate::config::CLASS_DEMAND`] is the all-zero default (`config.rs:220`). Upstream folds the
     /// arm out entirely under `if constexpr`. Ported unconditionally anyway so the predicate still matches the C++
     /// if provisioning is ever enabled, and because it costs one indexed load behind the `node` gate.
@@ -2768,7 +2768,7 @@ impl ArenaState {
     /// releases all of its runs in place. This is the whole-window reclaim path; the partial
     /// path (`reclaim_subtree`, `:246`-`:273`) that reclaims one subtree is not ported because
     /// `SUBTREE_RECLAIM` is `false` in the shipped riscv64 profile and hard-asserted off at
-    /// [`crate::config::SUBTREE_RECLAIM`] (`config.rs:448`). Upstream's `if constexpr
+    /// [`crate::config::SUBTREE_RECLAIM`] (`config.rs:463`). Upstream's `if constexpr
     /// (__fib_subtree_reclaim)` at `:283`-`:284` is therefore a compile-time no-op, so the
     /// `continue` at `:285` is unconditional here. This is represented by the comment at the
     /// call site rather than a dead call, so a later flip of the config constant shows up as a
@@ -5070,6 +5070,456 @@ impl ArenaState {
         }
     }
 
+    /// Return one allocation to the arena, `release` (`arena.hpp:716`-`:822`).
+    ///
+    /// This is the free path. Every public deallocation reaches it: `free(p)` (`:1094`), `free(chunk)`
+    /// (`:1101`), the retiring `release_soon` variants (`:1114`, `:1121`), the known-region fast path
+    /// `__pop_known` hands back through (`:1044`), and `consume` (`:1392`). It returns `false` only
+    /// when the pointer is not ours or is not a live grant; every accepted free returns `true`,
+    /// including the ones that merely move a run between lists.
+    ///
+    /// ```cpp
+    /// release(byte *p, usize claimed, bool retire, bool remote = false,
+    ///         __fib_region *range = nullptr) noexcept
+    /// ```
+    ///
+    /// # Shape
+    ///
+    /// Two disjoint object graphs are walked here, and the whole function is arranged around keeping
+    /// them apart. A run lives inside a `Window`, and the operations that retire or reclaim it
+    /// ([`Self::release_run_for`], [`Self::purge`]) reach *through* that window to the sheet and the
+    /// tree. So `r` is held as a `NonNull` handle rather than a `&mut Run`, and re-borrowed at each
+    /// use, which is the same identity-handle discipline [`Self::release_run`] documents in its
+    /// Shape section and `quarantine_run` relies on above. Holding both a `&mut Run` and the
+    /// `&mut Window` that contains it would be an aliasing error, not a style preference.
+    ///
+    /// The `remote` parameter is *not* ported. Upstream uses it for exactly one thing, the
+    /// `ABC_DOCTOR` block at `:747`-`:752` that suppresses tombstone recording for frees arriving
+    /// from another thread, and it is discarded otherwise (`(void)remote;` at `:753`). This profile
+    /// has `DOCTOR = false` (`config.rs:130`), so the block does not exist and the argument would be
+    /// a parameter nothing can observe. `claimed` is kept because it is load-bearing even with the
+    /// scrub flags off: it selects `size` versus `claimed` for `scrub` at `:739`, and `scrub` is what
+    /// a doctor or sanitizer build would wipe.
+    ///
+    /// # Deviations
+    ///
+    /// 1. **`range` is a parameter, not a default argument.** Upstream takes
+    ///    `__fib_region *range = nullptr` and calls `__fib_lookup` only when it is absent (`:718`).
+    ///    Rust has no default arguments; the port takes `Option<*const Region>`, which preserves the
+    ///    caller's ability to skip a second lookup, and no caller can be written yet so no caller
+    ///    has opinions about ergonomics.
+    /// 2. **The owner test is by token identity, and `Region::owner` is an `Option`.** `:719` compares
+    ///    `range->owner != this`. The port stores the owner as [`crate::region::Owner`], a nullable
+    ///    `NonNull<c_void>` (`region.rs:60`, `region.rs:71`), because a declared-but-unbacked window
+    ///    genuinely has no owner and a non-null type would need a fake address to say so. A null owner
+    ///    is therefore "not mine", which is the answer `:719` wants for a region nobody claimed.
+    ///    [`Self::owner_token`] is the same value the back and publish paths store, and it is derived
+    ///    from `&mut self` rather than from an arena address, so a bare `ArenaState` compares against
+    ///    the token its windows carry. That works because `offset_of!(Arena, state) == 0`, measured and
+    ///    noted on [`Arena`], which makes the state address and the enclosing arena address coincide.
+    /// 3. **`verify_redzone` is not ported, because `REDZONE` is compile-time false.** `:734`-`:736`
+    ///    sit inside `if constexpr ( __default_redzone )`. This profile asserts `!REDZONE` at
+    ///    `config.rs:397`, so the arm is dead in C++ and the port writes no code for a branch that
+    ///    cannot be taken. A future feature that turns redzones on needs `verify_redzone` (`harden.hpp:204`)
+    ///    and `fail_state` together; neither exists yet and neither is stubbed here.
+    /// 4. **The three free-time scrubs are inlined as their compile-time values.** `arena.hpp:741` is the
+    ///    first of the three calls, `poison_on_free(p, scrub)`, and its shape at `harden.hpp:144`-`:150` is
+    ///    an `if constexpr` around the wipe, so a false flag makes it a no-op with no loop and no memset.
+    ///    All three flags are false in this profile: `ZERO_ON_FREE` (`config.rs:276`), `POISON_ON_FREE`
+    ///    (`config.rs:282`), `FULL_ON_FREE` (`config.rs:299`). The port keeps the `!range->frozen` test and
+    ///    the length computation, because both are the observable structure of `:739`-`:744` and a build
+    ///    with the flags on needs them, but writes no wipe. Same reasoning for the two stat calls at
+    ///    `arena.hpp:745`-`:746`, whose switch `COLLECT_STATS` (`config.rs:247`) turns off, and for the
+    ///    doctor block at `arena.hpp:747`-`:752`, which `DOCTOR` (`config.rs:130`) compiles away. The
+    ///    `!range->frozen` test at `:740` is *not* ported: with the wipes gone it is an atomic load whose
+    ///    result feeds nothing, so it would be a real instruction cost on the free path for a dead value.
+    ///    The later frozen reads (`:760`, `:765`, `:816`) are separate, they do change behaviour, and they
+    ///    are ported.
+    /// 5. **The direct-path `cache_bin` index is bounds-checked.** `:769`-`:771` subscript
+    ///    `direct_cache[d.cache_bin]` with no test, while the array is [`DIRECT_CACHE_BINS`] = 64 long
+    ///    (`arena.rs:155`) and `cache_bin` is a `usize` (`runs.rs:565`). `dedicated` only ever stores
+    ///    `bin(size)`, which is at most 63 for a nonzero size - `arena.rs:4183`-`:4189` - so the C++
+    ///    is safe *for its own writers*. The port refuses an out-of-range bin rather than indexing
+    ///    past the array, because `cache_bin` is a plain field a corrupt or hand-built descriptor can
+    ///    set to anything, and this is the same reasoning as [`Self::dedicated`]'s check at
+    ///    `arena.rs:4562`.
+    /// 6. **`128u << 20` is written in full.** `:765` compares against `(128u << 20)`, a 32-bit
+    ///    literal; the port spells the same value as a `usize` constant inline rather than trusting a
+    ///    shift's type, because `size` here is a `usize` and a 128 MiB cap is a policy number worth
+    ///    reading rather than folding.
+    /// 7. **`park` returns `bool` in this port and the result is consumed.** Upstream's `park` at
+    ///    `:551`-`:559` is `void` and cannot report anything; ours returns `false` for an out-of-range rank
+    ///    (`arena.rs:2006`). `:812` ignores the outcome because upstream has none to ignore. The port tests
+    ///    the rank before reaching `park` instead and releases on refusal, so the two agree on behaviour
+    ///    and the `bool` is not silently discarded.
+    ///
+    /// # `remote` and the six gate sites
+    ///
+    /// Upstream opens an owner scope at each caller (`:1093`, `:1100`, `:1113`, `:1120`) and relies on
+    /// that convention inside `release`. The plan's §9(ii) recommends carrying the proof as an unused
+    /// parameter. The port keeps `ArenaState::release` gate-free and takes the proof on the `Arena`
+    /// wrapper instead, for the reason the module doc gives (`arena.rs:66`): the entry points
+    /// are where the `(&mut ArenaState, &Owner<'_>)` pair gets exercised against a real caller, and
+    /// `Arena` is the type that owns the gate. A parameter that exists only to be ignored is also the
+    /// kind of thing a later contributor deletes, which would silently drop the enforcement the plan
+    /// wants. When U7/U8 add `Arena::free`, that is where the token appears.
+    #[must_use]
+    pub fn release(
+        &mut self,
+        p: *mut u8,
+        claimed: usize,
+        retire: bool,
+        range: Option<NonNull<Region>>,
+    ) -> bool {
+        // `:718`. A caller that already resolved the region passes it in; the fast path in
+        // `__pop_known` (`:1044`) exists precisely so the lookup is not repeated.
+        let range = match range {
+            Some(r) => r,
+            None => match NonNull::new(crate::region::lookup(p).cast_mut()) {
+                Some(r) => r,
+                // `:719`. A pointer outside every reservation is not ours, and "not ours" is the only
+                // answer `__size_of_alloc` can report, so it must not be confused with an error.
+                None => return false,
+            },
+        };
+        // SAFETY: `lookup` returns either null or a pointer into the published region directory, and
+        // `NonNull::new` above excluded null. A caller passing `range` explicitly promises it names a
+        // live region, the same contract [`Self::extent`] states at `arena.rs:4806`.
+        //
+        // The borrow is deliberately scoped to this one expression. Everything below reaches the same
+        // memory as `&mut` through `direct_of`/`window_of`, so a `&Region` kept alive across them would
+        // alias the mutable reference. Upstream has no such problem because it passes the raw pointer
+        // around freely; the narrowing helpers are what make the aliasing visible here.
+        let direct = {
+            let region = unsafe { &*range.as_ptr() };
+            // Deviation 2. `:719`, the ownership half. A null owner reads as unowned, hence not ours.
+            if region.owner != self.owner_token() {
+                return false;
+            }
+            region.direct
+        };
+
+        // `:720`-`:722`. `r` is a handle, never a live borrow across the window surgery below
+        // (shape note above); `slot` and `size` are the two facts every later arm needs.
+        // `:720`-`:722`. Both are handles rather than long-lived borrows: every operation below that
+        // takes the window (`purge`, `quarantine_run` through `release_run_for`) also reaches the arena,
+        // so a `&mut Window` alive across those calls would alias the `&mut ArenaState`. Upstream has no
+        // such problem because it keeps raw pointers and a C++ reference to the same window side by side.
+        let mut run: Option<NonNull<Run>> = None;
+        let mut slot = 0usize;
+        let size: usize;
+
+        if direct {
+            // `:723`-`:726`. The narrowing helper is container-of, not a base-class cast, which is why
+            // the `direct` tag has to be read off the region before it. `dp` is the same
+            // address `d` reads through, kept as a handle because the three arms below each hand it to
+            // `drop_direct`, which takes the descriptor by `NonNull` rather than by borrow.
+            let mut dp = NonNull::new(unsafe { direct_of(range.as_ptr()) }.cast_mut())
+                .expect("release: direct_of on a non-null region cannot be null");
+            let d = unsafe { dp.as_mut() };
+            // `:725`. A direct grant is the whole object, so `p` must be its base, and it must be
+            // live: a freed-but-cached descriptor fails the `live` test, which is what stops a double
+            // free of a direct from being mistaken for a second grant.
+            if d.region.base != p || !d.live.load(Ordering::Acquire) {
+                return false;
+            }
+            size = d.capacity;
+        } else {
+            // `:728`-`:729`.
+            let mut vw = NonNull::new(unsafe { window_of(range.as_ptr()).cast_mut() })
+                .expect("release: window_of on a non-null region cannot be null");
+            let Some(rp) = Self::run_at(unsafe { vw.as_mut() }, p) else {
+                return false;
+            };
+            // `:730`-`:732`. `index` returns -1 when `p` matches no slot, and `has` is the liveness
+            // byte, so these two tests together are "this is a live grant from this run".
+            let i = unsafe { rp.as_ref() }.index(p);
+            if i < 0 || !unsafe { rp.as_ref() }.has(i as usize) {
+                return false;
+            }
+            slot = i as usize;
+            // `:733`. A classed run reports its recorded length; a whole-grant run (`cls == 0`) is
+            // exactly its capacity. `Lengths::get` returns `capacity` unconditionally in the erased
+            // form (`runs.rs:221`), which is the `__default_redzone == false` specialisation.
+            let r = unsafe { rp.as_ref() };
+            size = if r.cls != 0 {
+                r.lengths.get(slot, r.capacity as usize)
+            } else {
+                r.capacity as usize
+            };
+            // Deviation 3: the `:734`-`:736` redzone arm is dead in this profile.
+            run = Some(rp);
+        }
+
+        // `:738`. Our hot slot names this exact pointer, so it is no longer a usable hint.
+        // Whole-assignment, the C++ `hot = {}`.
+        if self.hot.ptr == p {
+            self.hot = HotSlot::default();
+        }
+        // `:739`-`:746`. Deviation 4. A short claim scrubs only what the caller says it used; a full or
+        // oversized claim scrubs the whole object. The name is kept with a leading underscore rather than
+        // deleted, because it is the argument all three free-time wipes would take and the value they
+        // would take it at, and because a claim shorter than the grant is otherwise silently dropped on
+        // the floor here. The `!range->frozen` guard at `:740` is deliberately not evaluated here; see
+        // deviation 4, which explains why a dead load is worse on a free path than an absent one.
+        let _scrub = if claimed != 0 && claimed < size { claimed } else { size };
+
+        if direct {
+            let mut dp = NonNull::new(unsafe { direct_of(range.as_ptr()) }.cast_mut())
+                .expect("release: direct_of on a non-null region cannot be null");
+            let d = unsafe { dp.as_mut() };
+            // `:756`. The release store is what publishes the free to a foreign thread that loaded
+            // `live` above; `drop_direct` deliberately does not clear this byte, so this store is the
+            // only thing that makes a freed direct invisible to a later `extent` scan.
+            d.live.store(false, Ordering::Release);
+            // `:757`. The whole-array sentinel is the direct slot: `last_temporal` is
+            // FIB_CLASSES + RANK_COUNT + 1 long (`arena.rs:446`), and the last entry is the one the
+            // direct path writes.
+            let memo = FIB_CLASSES + RANK_COUNT;
+            if d.temporal && self.last_temporal[memo].ptr == p {
+                self.last_temporal[memo] = Chunk::EMPTY;
+            }
+            // `:758`.
+            d.temporal = false;
+            // `:759`. `if constexpr ( __default_persistent_mode ) return true;` - false here, and
+            // asserted off at `config.rs:453`, so the port keeps the shape without the early return.
+            if PERSISTENT_MODE {
+                return true;
+            }
+            // `:760`-`:764`. A retiring direct is parked aside rather than dropped, and only one is
+            // held: the previous one is released now that this one takes its place.
+            if retire && !d.region.frozen.load(Ordering::Relaxed) {
+                // SAFETY: `prev` is a descriptor this arena parked earlier, and it is not `dp` - a run
+                // cannot be retired twice without an intervening grant, which the `live` test at `:725`
+                // above already refused.
+                if let Some(prev) = self.retired_direct {
+                    self.drop_direct(prev);
+                }
+                self.retired_direct = Some(dp);
+                return true;
+            }
+            // `:765`-`:768`. Frozen or enormous directs are not worth caching; the mapping goes back.
+            // Deviation 6: the 128 MiB cap spelled out.
+            if d.region.frozen.load(Ordering::Relaxed) || size > (128 << 20) {
+                self.drop_direct(dp);
+                return true;
+            }
+            // `:769`-`:771`. Deviation 5: the bin is bounds-checked before it is used.
+            let bin = d.cache_bin;
+            if bin >= DIRECT_CACHE_BINS {
+                debug_assert!(
+                    false,
+                    "release: direct descriptor at {p:p} has cache_bin {bin}, outside the \
+                    {DIRECT_CACHE_BINS}-entry cache; dropping it instead of indexing past the array"
+                );
+                self.drop_direct(dp);
+                return true;
+            }
+            if let Some(prev) = self.direct_cache[bin] {
+                self.drop_direct(prev);
+            }
+            self.direct_cache[bin] = Some(dp);
+            return true;
+        }
+
+        // Everything below is the window path. `run` is `Some` exactly when the `:728` arm located a
+        // run, so its absence means the direct path above already returned; both the branch and the
+        // `debug_assert` say so rather than silently yielding `false` from a function that promised to
+        // have released something.
+        let mut rp = match run {
+            Some(r) => r,
+            None => {
+                debug_assert!(false, "release: window region reached without a located run");
+                return false;
+            }
+        };
+        // `:774`. Upstream takes the window from the *run*, not from the region it just resolved, and the
+        // port follows: `Run::window` (`runs.rs:294`) is the link reserve_run establishes at
+        // `arena.rs:3124`. The two name
+        // the same object - `run_at` can only return a run that lives in the window behind `range` - but
+        // reading it from the run is what makes the aliasing visible: `wp` is the same memory the
+        // `&mut Window` above was, so it must not be borrowed across the operations that take the window
+        // themselves.
+        let mut wp = unsafe { rp.as_ref() }
+            .window
+            .expect("release: a run located by run_at must carry its window");
+        // `:774`-`:775`. The node entry the run was carved from. Upstream indexes the static table
+        // unguarded, and the port keeps that: `node` is a `u16` (`runs.rs:313`) over the
+        // [`crate::topology::NODE_COUNT`]-entry array, whose index 0 is permanently [`crate::topology::FibNode::ZERO`],
+        // so every value a run can carry either names a real node or names the zero node, whose rank 0 is a
+        // legitimate key. `node.rank` is also in range for the rank-indexed tables by construction: measured
+        // over the whole built table, the maximum node rank is `MAX_RANK` = 12 against `RANK_COUNT` = 13
+        // entries, which is what lets `:808`'s `parked_count[node.rank]` need no guard here. A `node` past
+        // the end of the table is corruption no earlier check could have missed; it is clamped rather than
+        // indexed, because Rust's answer to that is a panic in a free path.
+        let nodes = &crate::topology::TOPOLOGY.nodes[..];
+        let node_id = usize::from(unsafe { rp.as_ref() }.node);
+        debug_assert!(node_id < nodes.len(), "release: run node {node_id} names no topology entry");
+        let node = nodes[node_id.min(nodes.len() - 1)];
+        let cls = usize::from(unsafe { rp.as_ref() }.cls);
+        let temporal = unsafe { rp.as_ref() }.temporal;
+        let tier = usize::from(unsafe { rp.as_ref() }.tier);
+
+        // `:776`-`:782`. Drop the temporal memo if this very pointer is what it records, and clear the
+        // flag with it. The key is the class for a classed run, and the rank-offset band otherwise -
+        // the same mapping [`Self::temporal_key`] produces from a size (`arena.rs:4236`).
+        if temporal {
+            // `:777`. A classed run is keyed by its class; an unclassed one by its node's rank, offset
+            // past the class band. `node.rank` is `u8` bounded by MAX_RANK (`topology.rs:55`), so the sum
+            // is always inside `last_temporal`, whose length is FIB_CLASSES + RANK_COUNT + 1.
+            let key = if cls != 0 { cls } else { FIB_CLASSES + usize::from(node.rank) };
+            if key < self.last_temporal.len() && self.last_temporal[key].ptr == p {
+                self.last_temporal[key] = Chunk::EMPTY;
+                // SAFETY: `rp` is the run `run_at` located inside this live window, and no other
+                // borrow of it is held: the reads above bound out at `r`, and every later write
+                // re-borrows through `rp`.
+                unsafe { rp.as_mut() }.temporal = false;
+            }
+        }
+
+        // `:783`. Clearing the liveness byte returns whether the window went empty, which is the trim
+        // trigger: an empty window has no reason to keep its backing.
+        // SAFETY: as above; `set` takes `&self` and only bumps the window's atomic counter, and `wp`
+        // names the same live window `run_at` resolved through.
+        if unsafe { rp.as_ref() }.set(slot, false, unsafe { wp.as_ref() }) {
+            // `:784`. `purge(w)` uses upstream's default `recycle = true` (`:1325`).
+            unsafe { self.purge(wp.as_mut(), true) };
+            return true;
+        }
+
+        // `:787`. One fewer live object. `--r->used` on a count that is already 0 is an upstream
+        // double-free symptom, not something this function can distinguish from a legitimate release.
+        let r = unsafe { rp.as_mut() };
+        r.used = r.used.wrapping_sub(1);
+
+        if r.cls != 0 {
+            // `:788`-`:805`. A classed run recycles slot by slot.
+            // `:789`. Not retiring means the slot is genuinely free, so it joins the vacant bitmap.
+            // Upstream writes `r->vacant_bits[slot / 64]` unguarded (`:789`), which is safe because
+            // `index` at `:731` already refused any `slot >= r.slots`, and a run whose slot count
+            // exceeded the fixed `live: [AtomicU8; RUN_SLOTS]` array (`runs.rs:301`) could not have been
+            // granted in the first place - `has` would read past it. The explicit bound is therefore a
+            // restatement of an existing invariant, not a new policy: it says out loud what makes `:789`
+            // safe, and it matches how `vacate_slot` writes the same word.
+            if !retire && !PERSISTENT_MODE && slot < crate::config::RUN_SLOTS {
+                r.vacant_bits[slot / 64] |= 1u64 << (slot % 64);
+            }
+            // `:790`-`:793`. Retiring (or persistent mode, which never frees) marks the slot dead and
+            // counts it; the run is not reusable until every slot has reached that state.
+            if retire || PERSISTENT_MODE {
+                if slot < crate::config::RUN_SLOTS {
+                    r.dead[slot / 64] |= 1u64 << (slot % 64);
+                }
+                r.retired = r.retired.wrapping_add(1);
+            }
+            // `:794`-`:797`. Every slot retired: the run cannot serve anything, so it goes on the
+            // quarantine, which defers its reclaim until `can_reclaim` lets the mapping go.
+            if r.retired == r.slots
+                && !PERSISTENT_MODE
+                && !unsafe { wp.as_ref() }.region.frozen.load(Ordering::Relaxed)
+            {
+                // SAFETY: `rp` names the run in this window, and the borrow ends here; `quarantine_run`
+                // takes `&mut Run` and does not reach this window again except through
+                // `release_run_for`, which re-borrows it deliberately. That re-borrow and the aliasing
+                // reason for it are release_run_for's own concern, set out on its doc at `arena.rs:3175`.
+                self.quarantine_run(unsafe { rp.as_mut() });
+                return true;
+            }
+            let r = unsafe { rp.as_mut() };
+            let frozen = unsafe { wp.as_ref() }.region.frozen.load(Ordering::Relaxed);
+            // `:798`-`:801`. An idle run whose class is already represented elsewhere is redundant, and
+            // a frozen window cannot be reclaimed anyway, so both cases release the run now.
+            if r.used == 0
+                && (frozen
+                    || (r.retired == 0
+                        && cls < FIB_CLASSES
+                        && self.vacant[cls].is_some_and(|v| v != rp)))
+            {
+                // `:799`. `release_run(*r)` again means upstream's default `discard_idle = true`.
+                self.release_run_for(r, true);
+                return true;
+            }
+            // `:802`. Fully idle and unretired, so this run is the one that represents its class.
+            if r.used == 0 && r.retired == 0 && cls < FIB_CLASSES {
+                self.vacant[cls] = Some(rp);
+            }
+            // `:803`. Still has work, or has retired slots keeping it out of the vacant set, and is not
+            // yet reachable by a grant: put it back on its rank list.
+            let r = unsafe { rp.as_mut() };
+            if !r.listed
+                && !frozen
+                && usize::from(r.used) + usize::from(r.retired) < usize::from(r.slots)
+            {
+                self.list_run(r);
+            }
+            return true;
+        }
+
+        // `:806`. Persistent mode keeps whole-grant runs forever; off here, and the shape is kept for
+        // the same reason `scrub` is.
+        if PERSISTENT_MODE {
+            return true;
+        }
+        let r = unsafe { rp.as_mut() };
+        let w = unsafe { wp.as_ref() };
+        let frozen = w.region.frozen.load(Ordering::Relaxed);
+        // `:807`-`:814`. An unclassed run is a whole-grant run: one slot, and the whole thing is
+        // either parked for reuse or released to the tree. Two of the five conjuncts are compile-time
+        // values here, `PER_CLASS_FREE_CACHE` (`config.rs:255`) being `!PERSISTENT_MODE` and `LAUNDER`
+        // (`config.rs:264`) being false; the other three, the retire argument, the window's frozen
+        // flag and `r->tier`, are the runtime part of the test.
+        if !retire
+            && !frozen
+            && crate::config::PER_CLASS_FREE_CACHE
+            && !crate::config::LAUNDER
+            && tier <= 3
+        {
+            // `:808`-`:811`. The parked list is keyed by the *node's* rank here, which is what the C++
+            // writes (`parked_count[node.rank]`), while `park` below indexes by the run's own `rank`
+            // field (`:555`). The two are the same value for every run `reserve_run` grants, because it
+            // copies the node's rank onto the run (`arena.rs:3127`); the test
+            // `release_uses_node_rank_and_run_rank_agree` pins that they cannot diverge in practice,
+            // which is why both spellings are kept rather than one being "corrected" into the other.
+            // The node rank is a `u8` bounded by MAX_RANK against a `parked_count` of RANK_COUNT
+            // entries, so the index is in range by construction and needs no guard.
+            if self.parked_count[usize::from(node.rank)] as usize == PARKED_LIMIT {
+                self.release_run_for(r, true);
+                return true;
+            }
+            // `:812`. Deviation 7: upstream's `park` is `void` and cannot fail; ours returns `false` for
+            // an out-of-range rank, which `node.rank`'s bound excludes. Releasing instead is the
+            // conservative answer and keeps the bool from being silently dropped.
+            if !self.park(r) {
+                debug_assert!(false, "release: park refused a run whose node rank is in range");
+                let r = unsafe { rp.as_mut() };
+                self.release_run_for(r, true);
+            }
+            return true;
+        }
+        // `:815`. The tombstone policy: an explicit retire request always quarantines, and so does a
+        // large or huge run whose tier flag is on (`config_amd64.hpp:173`-`:174`, both true). Only the
+        // huge half of that can fire on this profile. Measured: a tier-3 whole grant reaching here with
+        // `retire` false is taken by the `:807` park branch and never sees this line, while with
+        // `retire` true the first clause already decides it - so `tier == 3 && TOMBSTONE_LARGE` is
+        // dead on arrival whenever `PER_CLASS_FREE_CACHE` holds, which it does here by derivation from
+        // `!PERSISTENT_MODE` (`config.rs:255`). Upstream has the same dead clause for the same reason;
+        // it is kept rather than simplified away because it is what `:815` says, and because turning
+        // `PER_CLASS_FREE_CACHE` off makes it live again. The tier-4 half is not dead: `tier <= 3` at
+        // `:807` excludes huge runs, and the probe confirms a tier-4 whole grant is quarantined without
+        // any retire request.
+        let quarantine = retire
+            || (tier == 3 && crate::config::TOMBSTONE_LARGE)
+            || (tier == 4 && crate::config::TOMBSTONE_HUGE);
+        // `:816`-`:819`.
+        if quarantine && !frozen {
+            self.quarantine_run(r);
+            return true;
+        }
+        // `:820`-`:821`. Nothing else to do with it: back to the tree.
+        self.release_run_for(r, true);
+        true
+    }
+
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
     ///
     /// Upstream's guard is `if ( spare.base )` (`:100`) - a raw-pointer null test, not a length test - and the
@@ -5291,7 +5741,7 @@ impl core::fmt::Debug for Arena {
 // -------------------------------------------------------------------------------------------- layout guards
 //
 // `const` assertions rather than `#[test]`s, so a profile that breaks them does not build at all - the rule
-// `config.rs:370` already applies to upstream's `static_assert`s. Everything asserted here is derivable from
+// `config.rs:385` already applies to upstream's `static_assert`s. Everything asserted here is derivable from
 // this crate's own source or from the vendored header. Two categories are deliberately absent: sizes that
 // could not be measured from this tree (see [`Chunk`]), and identities between our own definitions, which
 // cannot fail and so prove nothing about upstream (`RANK_COUNT == MAX_RANK as usize + 1` is exactly that, since
@@ -5377,7 +5827,7 @@ const _: () = {
     assert!(size_of::<[AtomicUsize; 5]>() == 40, "arena.hpp:38 tier_bytes[5] on a 64-bit target");
 
     // `:83` and friends, re-derived at this profile rather than trusted from config.rs. The *literal* 9 is the
-    // check; the earlier form here compared WINDOW_LIMIT against its own defining expression (`config.rs:367`
+    // check; the earlier form here compared WINDOW_LIMIT against its own defining expression (`config.rs:382`
     // `INITIAL_WINDOWS + 8 + if HOT_ENABLED {...}`), which is true by construction on every profile and so
     // could never fail. `TRIM_THRESHOLD` is a separate definition of that same expression, so this line is
     // retained as a divergence detector between the two definitions, not as a value check. Cited by name rather
@@ -5407,7 +5857,7 @@ const _: () = {
 
     // `:63`-`:69`: hint_index's divisor and mask. 2 MiB / 4 KiB = 512 pages per window, so the mix spans
     // exactly one window per quotient; a wrong `SHEET_ALIGN` would collapse every window into slot 0. The mask
-    // needs a power of two, which config.rs:405 already asserts; restated because `hint_index` is here.
+    // needs a power of two, which config.rs:420 already asserts; restated because `hint_index` is here.
     assert!(SHEET_ALIGN / FIB_UNIT == 512);
     assert!(HINT_COUNT.is_power_of_two());
 

@@ -597,7 +597,7 @@ teardown would index `active` out of bounds and the test would fail for the wron
 guards in `vacate_slot` and `list_run` are load-bearing together.
 
 `reclaim_subtree` remains unported, and not as a deferral: `SUBTREE_RECLAIM` is `false` on the shipped
-riscv64 profile (`config.rs:316`, hard-asserted off at `config.rs:448`), so upstream's
+riscv64 profile (`config.rs:316`, hard-asserted off at `config.rs:463`), so upstream's
 `if constexpr (__fib_subtree_reclaim)` at `:283`-`:284` is a compile-time no-op. It is represented by
 the comment at the `reclaim_for` call site (`arena.rs:2769`) rather than a dead call, so a future flip
 of the constant shows up as a missing symbol. U3b is complete with it absent.
@@ -1575,7 +1575,7 @@ prove nothing.
 
 **`FIB_HEAD = 0` is a property of the shipped profile, not a theorem.** `FIB_DIAGNOSTIC` (`config.rs:120`) is 0
 unless `DOCTOR` (`config.rs:130`) is on, `FIB_RZ` (`config.rs:123`) is 0 unless `REDZONE` is on, and
-`FIB_HEAD` is their sum (`config.rs:126`). `head_is_zero_in_the_shipped_profile` (`config.rs:513`) pins all three
+`FIB_HEAD` is their sum (`config.rs:126`). `head_is_zero_in_the_shipped_profile` (`config.rs:528`) pins all three
 at 0 and separately pins the gated widths (`HDR_OFFSET == 32`) so flipping a switch moves exactly one constant.
 Flipping either switch moves every run's user address and makes the header band real, which is the shape upstream
 wrote this arithmetic for.
@@ -1655,7 +1655,7 @@ three layouts, and makes **two** locator calls per page (shared at `arena_test.r
 `arena_test.rs:7174`), so 511 pages times 3 layouts times 2 forms. The window arrays it walks are
 `[Run; FIB_UNITS]` (`runs.rs:497`) and `[AtomicU16; FIB_UNITS]` (`runs.rs:505`). `FIB_UNITS` is 511 on this profile,
 defined as `(SHEET_ALIGN - FIB_GUARD) / FIB_UNIT` (`config.rs:46`) and pinned by
-`unit_count_is_511_on_this_profile` (`config.rs:485`). Every call is pointer arithmetic Miri interprets against a
+`unit_count_is_511_on_this_profile` (`config.rs:500`). Every call is pointer arithmetic Miri interprets against a
 live allocation; the other 18 tests touch a handful of pages each and the whole 18 finish in under two seconds.
 
 A third attempt at the sweep was started in this session with the two blocking tests skipped, so it ran the sweep
@@ -1899,7 +1899,7 @@ reason cannot witness that code declined to touch it.
 
 ### 23.3 The README edit was not line-neutral, and the drift gate found it
 
-Two README coordinates moved with the 218-line insertion, `arena.rs:5284` to `:5293` and `arena.rs:5409` to
+Two README coordinates moved with the 218-line insertion, `arena.rs:5284` to `:5293` and `arena.rs:5409` to <!-- citation-check:ignore -->
 `:5418`, and both were re-checked against the content they point at rather than trusted from arithmetic: `:5418` is
 the `size_of::<MpscFreeQueue<64>>() == 4224` assertion, `:5293` is the `const`-assertions paragraph that is the 350th
 grep hit for `#[test]` and not a test.
@@ -1921,7 +1921,7 @@ mentions were rewritten to name the file without a line number. The point of tho
 `fib-citation-sam --shift fibmalloc-core/src/arena.rs` was run against this insertion and reported
 "shift +218: 0 coordinate(s) to rewrite, 237 examined and left alone", with `left alone: 2 (no such line at
 baseline)`, while two README coordinates demonstrably needed the shift. Those two are the two. The earlier +209
-repair had already been applied to the working file, so the citations named `arena.rs:5284` and `arena.rs:5409`
+repair had already been applied to the working file, so the citations named `arena.rs:5284` and `arena.rs:5409` <!-- citation-check:ignore -->
 against a HEAD blob that is 5217 lines long. Neither coordinate exists in the baseline, so the tool has no baseline
 content to match and declines to touch them.
 
@@ -1968,3 +1968,152 @@ skipped U6a test; the new `should_panic` deviation tests run in both profiles be
 which is the behaviour the release binary ships. `out_of_range=0`, `drift=0`, `hard=0` from `fib-citation-sam
 --drift`; the range script reports 3083 citations with `quote_mismatch=105`, unchanged from the pre-U6a baseline
 after one adjacency fix; the bare script reports 5729 citations, 0 range failures.
+
+## 24. U6b landed: `release`, and the two things a probe caught that reading the C++ could not
+
+Plan rows `arena.hpp:716`-`:822`, the third of the five units in U6 and by a wide margin the largest single
+function ported so far: 107 upstream lines with seven distinct exit paths. Ported as `ArenaState::release` at
+`arena.rs:5167`, closing at `arena.rs:5521`, inside a 450-line pure insertion at `arena.rs:5073` (`git diff
+--numstat` reports 458 added / 8 removed for the whole file; `git diff -U0` shows the 450-line insertion, and the
+remaining eight added and eight removed are line-neutral citation-shift and doc edits). Twenty-one tests followed
+in a 627-line pure insertion at `arena_test.rs:8609` (630 added / 3 removed overall, same line-neutral shape), and
+two config constants in a 15-line pure insertion at `config.rs:318` (15 added / 0 removed, exact).
+
+`release` is the free path, so this is the unit where the port stops being able to defer the question of who is
+allowed to call it. Sections 20 and 23 could leave that open because nothing outside the arena reached them.
+
+### 24.1 The owner-token decision, and why the internal method does not take one
+
+The plan lists `release` among the methods whose upstream form is unguarded on `this`, and the obvious port is to
+thread `&gate::Owner<'_>` through it the way the module doc describes at `arena.rs:66`. Measured first:
+`Gate::new` and `Owner::new(gate)` are both public, but no existing `ArenaState` method takes an owner token, and
+the tests do not construct one. Adding `owner: &Owner<'_>` to this single method, unused in its body, would give
+the signature the appearance of an enforcement it does not provide.
+
+So `release` takes no token, and the enforcement is deferred to the public `Arena` wrapper where it actually
+belongs (`Arena::free`, U7/U8). An ignored parameter on an internal state method is weaker than a token carried
+by the public entry point, and easier to delete later by accident. This is a semantic API choice, not an
+oversight, and it is written into the function's own doc so the next reader does not "fix" it by adding a
+parameter nobody checks.
+
+### 24.2 What the port does differently, and why each one is load-bearing
+
+1. `remote` is not ported. Upstream's only real use is the `ABC_DOCTOR` block at `:747`-`:752`, and `DOCTOR` is
+   false (`config.rs:130`, hard-asserted off at `config.rs:396`), so the parameter would be dead on arrival.
+2. `range` becomes `Option<NonNull<Region>>` rather than a defaulted pointer, because `__pop_known` (`:1044`)
+   exists precisely to avoid repeating a lookup it just performed. A test (`release_accepts_a_pre_resolved_region_and_skips_the_lookup`)
+   pins that the two forms behave identically.
+3. `claimed` is kept even though every free-time wipe is compiled out here. It feeds the scrub length at `:739`,
+   and `ZERO_ON_FREE`, `POISON_ON_FREE` and `FULL_ON_FREE` are all false, so the value is invisible in this
+   profile. Dropping it would make the port unable to express a profile the upstream header supports, so it
+   stays and a test (`release_of_a_short_claim_frees_the_whole_grant_anyway`) records that a short claim is
+   accepted rather than silently dropped.
+4. `direct_cache[d.cache_bin]` is bounds-checked. Upstream subscripts a 64-entry array with a `u32` at `:769`
+   with nothing between the read and the write. The port asserts in debug and drops the descriptor in release.
+5. The `!range->frozen` guard at `:740` is not evaluated at all. Every wipe it protects is absent from this
+   profile, so reading the atomic would be a dead load on a free path; the three later `frozen` reads that do
+   gate behaviour (`:760`, `:765`, `:816`) are all ported.
+6. `park` returns `bool` here and the result is consumed, where upstream's is `void` at `:551`-`:559`. The port
+   tests the rank before reaching `park` and releases on refusal, so behaviour agrees and the `bool` is not
+   silently discarded.
+
+### 24.3 Probing caught two things reading the C++ could not have told me
+
+**The descriptor is not the payload.** The first draft of `release_on_a_direct_grant_caches_it_and_refuses_a_second_free`
+asserted that `direct_cache[bin]` equalled the chunk pointer `c.ptr`, and it failed: `0x7fffbcfab000` against
+`0x7fbfb7e00000`. Both are correct. A `Direct` lives in the metadata mapping and its `region.base` points into the
+payload mapping, and `region.cast::<Direct>()` is wrong by `offset_of!(Direct, region)` = 88 for exactly that
+reason. This is the same trap section 19 records for the `window_of` direction, now hit from the other side,
+which is the argument for keeping the narrowing accessors as the only way across the boundary. The fix was to
+compare against `direct_of(lookup(c.ptr))`, not to invent a second spelling.
+
+**`mapped_bytes` rises on a displacing retire.** `release_retiring_a_direct_parks_it_aside_and_displaces_the_previous_one`
+asserted `mapped_bytes` fell after the displaced descriptor went through `drop_direct`, and it failed. The
+arithmetic was mine, not the code's: the displacing grant is 3 MB and the displaced one 700 KB, so the counter
+goes up even though a mapping was genuinely torn down. Asserting the direction of a total is a bad witness
+anyway. The test now follows the `large` list instead and asserts the displaced descriptor is no longer on it,
+which is something only `drop_direct` does, and is a stronger claim at the cost of four lines.
+
+Also verified by probe rather than inference: a foreign arena's `release` refuses the pointer and leaves the
+descriptor live; an interior pointer into a direct is refused by the `:725` base test; a double free of a classed
+slot is refused by the liveness byte with no accounting damage (`used` stays, one bit set); and `release_run_for`
+is reached through `vacant[cls]` pointing elsewhere, which is the `:798` disambiguation the tests name.
+
+### 24.4 `node.rank` versus `r.rank`, and the tombstone clause that cannot decide anything
+
+The first draft special-cased node 0 when deriving a rank. That was wrong and the probe showed it: upstream reads
+`__fib_topology.nodes[r->node]` with no special case, and `release` uses `node.rank` for both the temporal key and
+the `parked_count` limit test while `park` itself uses `r.rank`. Measured that the two agree for every run the
+landed paths can produce, because `reserve_run` copies the node rank onto the run (`arena.rs:3127`), and measured
+that `node.rank` is in range by construction (`NODE_COUNT` 1023, max rank 12, `RANK_COUNT` 13). The port clamps
+anyway, as a Rust-side guard against a corrupt node value rather than as a translation of anything upstream does.
+
+The other finding is negative and worth recording so nobody re-derives it: `TOMBSTONE_LARGE` is unreachable as a
+decider on this profile. `:807` takes any tier-3 whole grant when `retire` is false, which is the case where the
+`tier == 3` clause at `:815` would otherwise matter, and when `retire` is true the `retire` half already decided
+it. `TOMBSTONE_HUGE` does fire, because `:807` excludes tier 4. So only one of the two constants I had to add
+for `:815` changes behaviour here, and `release_parks_a_large_whole_grant_rather_than_quarantining_it` pins the
+actual outcome rather than the one the constant appears to ask for.
+
+### 24.5 Gates for U6b
+
+Measured on this board after the final edits:
+
+| check | result |
+|---|---|
+| `mitts +nightly clippy -p fibmalloc-core --all-targets` | 0 errors, 0 warnings |
+| `mitts +nightly test -p fibmalloc-core --lib` | 370 passed, 0 failed |
+| `mitts +nightly test -p fibmalloc-core --release --lib` | 368 passed, 0 failed |
+| `scripts/check-citations-sam.sh` | 3172 citations, `out_of_range=0`, `quote_mismatch=105` (the pre-U6b figure) |
+| `fib-citation-sam` | `hard=0`, exit 0, `out_of_range=0`, `reversed=0`, `unresolved=0`; `--drift` tallies 26, all classified below |
+
+The 2-test release/debug gap is unchanged in kind: the same two `#[cfg(debug_assertions)]` narrowing tests. The
+count went from 347/349 to 368/370 and `README.md` now carries the measured figures, with the prose-hit coordinate
+corrected to `arena.rs:5743` and the grep total to 371 (370 attributes, 1 prose). `cargo fmt` ran after the tests
+were written, grew the `arena.rs` insertion from 449 to 450 lines and the `arena_test.rs` one from 598 to 627, and
+shifted three coordinates by `+1`; the sizes above are the post-format ones, and every gate in the table was
+re-run after it.
+
+### 24.6 What `--drift` printing 26 before a commit actually means
+
+The plain audit exits 0 with `hard=0`. The `--drift HEAD` run tallies 26, and that number is expected, not a
+failure to fix: `drift` compares the baseline blob against the working tree **at the same coordinate**
+(`line_at(base, c.line)` vs `line_at(cur, c.line)`), so a renumbering that has already been applied and is now
+correct necessarily fires, because `cur:463` and `base:463` are different lines. The gate is a pre-commit guard,
+and it goes quiet once the repair is committed, since the baseline then becomes the repaired tree.
+
+Classified mechanically rather than by eyeball, and every one of the 26 lands in one of two buckets. Twenty
+are `config.rs` citations whose target moved by `+15` with the tombstone insertion, and each was tested by
+trimmed-content equality of `current:N` against `HEAD:config.rs:N-15` rather than by trusting the arithmetic:
+eleven cited from `arena.rs`, five from this file, four from `arena_test.rs`. The remaining six are three
+coordinates written in section 24 that name lines existing only inside this unit's own insertions
+(`arena.rs:5073`, `arena.rs:5167`, `config.rs:318`), each cited from two places, which is the gate correctly
+reporting there is no baseline for a brand-new line. Nothing was left unexplained.
+
+The two pre-U6b coordinates in section 23's prose about the earlier U6a repair are a different case again: they
+name the values those citations held *before* the U6a repair, so they describe a past tree and renumbering them
+would falsify the history being recorded. They are exempted with the script's documented line-level exemption
+marker, the mechanism that exists for quoting a citation you are refuting or historicising rather than asserting.
+This section deliberately does not restate those numbers, because writing them again here would create two more
+citations needing exemption. The run reports `ignored=16` lines and keeps `out_of_range=0`, `reversed=0`,
+`unresolved=0`, and the quote gate is unchanged at 105, so the exemptions removed only what they were meant to.
+
+One measurement note about the tool itself, worth a follow-up in the tools repo: the printed `moved to :N`
+suggestion is not the fix for these findings. `relocate` tracks where the *baseline* line's content ended up, so
+for an already-repaired citation it points one shift further on (`config.rs:463` suggests `:478`, which is where
+HEAD's `:463` comment now lives, not what the citation means). Taking the suggestion at face value would move a
+correct citation into a wrong one. That is also why the classification above compared content at the stated
+coordinate against `HEAD:N-15` instead of consuming the tool's numbers.
+
+### 24.7 Process note: never use `git stash` to get a citation baseline
+
+While diffing `quote_mismatch` against the committed tree I ran `git stash`, re-ran the script, and let the pop
+happen on the same command line. The command was backgrounded, the script took longer than expected, and the pop
+had not happened when I moved on. Two consequences, both bad: any edit I made in that window would have gone into
+the stash instead of the tree, and a crash between the two halves would have left the work recoverable only from
+a stash nobody would think to look in. The tree did pass through exactly that state, and `git stash list` was the
+only thing that showed it.
+
+The tool already reads its baseline from git (`--baseline REV`, default `HEAD`), so no stash was ever needed.
+`--shift` plus `--apply` is the whole procedure, and it refuses a target that was not purely inserted into, which
+is a stronger precondition than the stash recipe's implicit one.
