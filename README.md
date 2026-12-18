@@ -54,7 +54,7 @@ tested, and mutation-swept before the next.
 * `mpsc.rs` (596 lines) - `mpsc_free.hpp` in full: the bounded multi-producer / single-consumer free ring,
   `push`/`pop`/`ready_at`/`maybe_nonempty`/`drain`/`drain_snapshot`. Wired into the arena as
   `ArenaState::inbox` (`arena.rs:941`, a `MpscFreeQueue<64>`, size proven to be 4,224 bytes by an
-  assertion at `arena.rs:4808`).
+  assertion at `arena.rs:4908`).
 * The arena state and its window machinery: `ArenaState` with the full declared field set, `prepare_window`,
   `advance_window`, `sync_ranks`, `untrack_window`, `discard_window`, `evict`.
 * Run list and reclaim machinery: `unlink_run`, `list_run`, `can_reclaim`, `reclaim_for`, `reserve_run`,
@@ -100,7 +100,7 @@ The 2-test release/debug difference is not a skip or a failure: `arena_test.rs` 
 `#[cfg(debug_assertions)]` tests (`window_of_rejects_a_direct_region`, `direct_of_rejects_a_window_region`)
 that assert the narrowing guards panic on a mismatched region tag. Those guards compile away in release, so
 the tests cannot pass there. 328 `#[test]` attributes in `fibmalloc-core/src` name real tests (the 329th hit,
-at `arena.rs:4683`, is prose about the convention, not a test) and the release binary runs 326 of them.
+at `arena.rs:4783`, is prose about the convention, not a test) and the release binary runs 326 of them.
 
 The five Rust gate suites live in the workspace repository, not here, and all pass against this commit:
 `citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 33, `disasm_gate_sam` 13, `topology_gate_sam` 12,

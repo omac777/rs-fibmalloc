@@ -4253,6 +4253,106 @@ impl ArenaState {
         }
     }
 
+    /// Put a whole-granted run back on its rank's parked list, `cache_whole` (`:561`-`:573`).
+    ///
+    /// ```cpp
+    /// [[gnu::always_inline]] bool
+    /// cache_whole(__fib_run &r) noexcept
+    /// {
+    ///   const auto rank = r.rank;
+    ///   if ( r.tier > 3 || parked_count[rank] == parked_limit ) return false;
+    ///   if ( r.set(0, false) )
+    ///     purge(*r.window);
+    ///   else {
+    ///     r.used = 0;
+    ///     park(r);
+    ///   }
+    ///   return true;
+    /// }
+    /// ```
+    ///
+    /// A whole grant is one slot at the run's base, so clearing slot 0 empties the run completely.
+    /// That is where the two halves of run retirement part company here: if the run's window was
+    /// being trimmed and slot 0 was its last live object, the emptiness means "unmap this window",
+    /// `purge`, not "reuse this run"; otherwise the run is still worth keeping and goes on `parked`
+    /// for [`Self::take_parked`] to hand out again.
+    ///
+    /// The `tier > 3` test is cache policy, not correctness: tier 4 is the large/direct tier, and a
+    /// run that big is not worth a parked-list slot. The `parked_limit` test stops a rank's list
+    /// growing without bound, which matters because [`Self::take_parked`] walks it linearly.
+    ///
+    /// Deviations:
+    ///
+    /// 1. `rank` is bounds-checked before `parked_count` is indexed and before [`Self::park`] runs.
+    ///    Upstream indexes with the raw `u8` (`:564`), which for a corrupted rank byte reads up to
+    ///    243 bytes past a [`RANK_COUNT`]-entry array (13 entries of `u32`, `topology.rs:218`). `park`
+    ///    does refuse an out-of-range rank (`arena.rs:2005`), but that check runs after `:565` has
+    ///    already read `parked_count[rank]`, so it cannot cover this site. Such a run is refused
+    ///    rather than parked.
+    /// 2. The window is an argument to [`crate::runs::Run::set`] (`runs.rs:415`, anchor
+    ///    `window: &Window`) because Rust has no implicit `window->` member. A whole-granted run
+    ///    always has one: `reserve_run` links it into a window and [`Self::whole`] marks liveness
+    ///    through it. Absent, the run cannot be shown empty, so it is parked with the count
+    ///    unchanged instead of purged - the same choice as deviation 1 of [`Self::cache_slot`], for
+    ///    the same reason: there is no way to purge a window that cannot be identified.
+    /// 3. `parked_count` is `u32` (`arena.rs:775`, anchor `pub parked_count`) where the header uses
+    ///    `unsigned`; it is only ever incremented and compared, so the narrower type cannot change
+    ///    the outcome.
+    /// 4. `r.used = 0` is a plain store of the same `u16` member the C++ writes.
+    /// 5. The `&mut Run` outlives the purge. `r` points into the window this call may unmap, so the borrow
+    ///    the signature carries is not proof the memory survives it. Upstream keeps the runs inside the window
+    ///    (`fib_runs.hpp:288`, `__fib_run runs[__fib_units]`), so `purge` (`:567`) releasing that window frees
+    ///    the storage `r` aliases, and every read of `r` after the call would be a use-after-free. Upstream can
+    ///    spell that because `:567` returns and `:572` reads no member of `r`; this port keeps the same
+    ///    discipline and touches `r` nowhere after the purge, so the aliasing is latent rather than live. The
+    ///    park arm cannot be merged into the purge arm: `park` writes `r`'s list links, and would only be
+    ///    sound if the window had survived.
+    pub fn cache_whole(&mut self, r: &mut Run) -> bool {
+        let rank = usize::from(r.rank);
+        // Deviation 1. Both the count test and `park` index by this value.
+        if rank >= RANK_COUNT {
+            debug_assert!(
+                false,
+                "cache_whole: rank {} is outside the {RANK_COUNT}-entry parked arrays",
+                r.rank
+            );
+            return false;
+        }
+        // `:565`. Tier 4 runs are not worth parking, and a rank at the cap cannot take another.
+        if r.tier > 3 || self.parked_count[rank] as usize == PARKED_LIMIT {
+            return false;
+        }
+        // `:566`. Slot 0 is the whole grant; clearing it reports whether the window went empty.
+        let mut empty = false;
+        if let Some(wp) = r.window {
+            // SAFETY: deviation 2 - a whole-granted run is linked into the window this points at,
+            // and that window outlives the run under the phase-4 invariant.
+            let w = unsafe { wp.as_ref() };
+            empty = r.set(0, false, w);
+        } else {
+            debug_assert!(false, "cache_whole: whole-granted run has no window");
+        }
+        if empty {
+            // `:567`. The window is empty and was being trimmed, so give the pages back. The run
+            // needs no separate unlinking: evicting a window resets its page table, and
+            // `reserve_run` re-initialises a recycled slot before anyone can read it.
+            if let Some(mut wp) = r.window {
+                // SAFETY: same `wp`. `purge`'s contract is a live window linked in `windows`, which
+                // is the invariant above, and it is discharged here because `purge` unmaps memory.
+                // `recycle` (`arena.rs:2721`, anchor `recycle: bool`) matches upstream's default.
+                unsafe { self.purge(wp.as_mut(), true) };
+            }
+        } else {
+            // `:569`-`:570`. Nothing else was live, so the run is clean and reusable.
+            r.used = 0;
+            // `park` cannot fail here: the rank check above removed its only rejection reason.
+            let parked = self.park(r);
+            debug_assert!(parked, "cache_whole: park rejected a rank that was already checked");
+        }
+        // `:572`.
+        true
+    }
+
     /// Locate the run that owns address `p` inside window `w`, `run_at` (`arena.hpp:665`-`:672`).
     ///
     /// ```cpp

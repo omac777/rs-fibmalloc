@@ -7954,3 +7954,175 @@ fn cache_slot_without_a_window_stores_the_slot_rather_than_unmapping() {
     }
     unsafe { free_runs(&runs) };
 }
+
+#[test]
+fn cache_whole_parks_a_clean_run_on_its_rank_list() {
+    // `:566`-`:571`. Slot 0 is the whole grant; clearing it empties the run, and because the window is not
+    // being trimmed (`trim` is false on a fresh grant, measured) `set` reports "not empty" and the run is
+    // worth keeping: used back to 0, and on the parked list for `take_parked` to hand out again.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.whole(1, 8);
+        assert!(!c.ptr.is_null(), "the rank-1 grant must succeed");
+        let w = st.windows.expect("the grant must have provisioned a window");
+        let page =
+            (*w.as_ptr()).runs.iter().position(|r| r.address == c.ptr).expect("the grant's run");
+        let r = &mut (*w.as_ptr()).runs[page];
+        assert_eq!(
+            r.tier, 0,
+            "the tier comes from the requested size, so a small one is under the cap"
+        );
+        assert_eq!(r.used, 1, "the grant used its one slot");
+        assert!(!r.parked, "setup: not parked yet");
+        assert!(st.cache_whole(r), "`:572`");
+        assert_eq!(r.used, 0, "`:569`");
+        assert!(r.parked, "`:570` put it on the list");
+        assert_eq!(st.parked_count[1], 1, "the rank counter rose");
+        assert_eq!(
+            st.parked[1].map(|p| p.as_ptr()),
+            Some(core::ptr::from_mut(r)),
+            "and it is the head of that rank's list"
+        );
+        assert_eq!(st.window_count, 1, "parking is not reclaiming: the window stays");
+        assert!(
+            st.hot.run.is_some(),
+            "and the hot slot is left alone, as upstream `:569`-`:571` does"
+        );
+    }
+}
+
+#[test]
+fn cache_whole_purges_when_clearing_the_slot_empties_a_trim_eligible_window() {
+    // `:566`-`:567`. `Run::set` only reports emptiness when the window is trim eligible, so this is the one
+    // way the purge arm is reachable, and it is the arm the older notes meant when they said `cache_whole`
+    // waited on `purge`. No assertion touches `r` after the call, and that is deliberate: upstream keeps the
+    // runs inside the window (`fib_runs.hpp:288`, `__fib_run runs[__fib_units]`), so once `purge` releases it
+    // this `&mut Run` points at freed memory. Everything asserted afterwards is arena state. That is
+    // deviation 5 of the function, and reading `r` here would be testing freed memory rather than the port.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.whole(1, 8);
+        let w = st.windows.expect("the grant must have provisioned a window");
+        let page =
+            (*w.as_ptr()).runs.iter().position(|r| r.address == c.ptr).expect("the grant's run");
+        let before = st.window_count;
+        // Upstream reaches this state from the reclaim path; nothing in the port sets it yet, so the test
+        // does. `live_objects` 1 is "this slot is the window's last live object", which is what makes
+        // clearing it report emptiness.
+        (*w.as_ptr()).runs[page].trim = true;
+        (*w.as_ptr()).live_objects.store(1, Ordering::Relaxed);
+        let r = &mut (*w.as_ptr()).runs[page];
+        assert_eq!(r.tier, 0, "so the tier test at `:565` cannot be what stops this path");
+        let ret = st.cache_whole(r);
+        assert!(ret, "the purge arm also reports true at `:572`");
+        assert_eq!(st.window_count, before - 1, "purge ran, and discarded the window");
+        assert_eq!(st.window_count, 0, "it was the only one");
+        assert!(st.windows.is_none(), "and the list is empty behind it");
+        assert_eq!(st.parked_count[1], 0, "the run was purged, never parked");
+        assert!(st.parked[1].is_none(), "so the rank list is still empty");
+        assert_eq!(
+            st.tier_bytes[0].load(Ordering::Relaxed),
+            0,
+            "purge debits the tier from the node's span (`:1330`)"
+        );
+        assert!(st.hot.run.is_none(), "evict dropped the reference `whole` armed at `:591`");
+        assert!(!st.hot.available, "and the hot slot is not offered as usable");
+    }
+}
+
+#[test]
+fn cache_whole_refuses_tier_four() {
+    // `:565`, first half. Cache policy, not correctness: a tier 4 run is large enough that a parked-list slot
+    // is not worth it, and `take_parked` would walk a list holding multi-hundred-KB runs. Every `whole` grant
+    // with a size above CLASS_HUGE lands here, because `whole` derives the tier from the *requested size*
+    // (`:584`) rather than from the extent it actually handed out.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.whole(4, 700_000);
+        let w = st.windows.expect("the grant must have provisioned a window");
+        let page =
+            (*w.as_ptr()).runs.iter().position(|r| r.address == c.ptr).expect("the grant's run");
+        let r = &mut (*w.as_ptr()).runs[page];
+        assert_eq!(r.tier, 4, "700_000 is past CLASS_HUGE, so `:584` puts it in the refused tier");
+        assert!(!st.cache_whole(r), "`:565` refuses it");
+        assert_eq!(r.used, 1, "and touches nothing: no clear, no park");
+        assert!(!r.parked, "not parked");
+        assert_eq!(st.parked_count[4], 0, "the rank counter stays down");
+        assert!(st.parked[4].is_none(), "the rank list stays empty");
+        assert_eq!(st.window_count, 1, "and the window is not purged");
+    }
+}
+
+#[test]
+fn cache_whole_refuses_a_rank_list_at_the_cap() {
+    // `:565`, second half. Without this a rank's list grows without bound, which costs `take_parked` a linear
+    // walk of everything parked at that rank.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.whole(1, 8);
+        let w = st.windows.expect("the grant must have provisioned a window");
+        let page =
+            (*w.as_ptr()).runs.iter().position(|r| r.address == c.ptr).expect("the grant's run");
+        let r = &mut (*w.as_ptr()).runs[page];
+        assert_eq!(r.tier, 0, "so the tier test is not what rejects this");
+        st.parked_count[1] = PARKED_LIMIT as u32;
+        assert!(!st.cache_whole(r), "a list at the cap cannot take another");
+        assert!(!r.parked, "refused before any state changed");
+        assert_eq!(r.used, 1, "used stays as granted");
+        assert_eq!(st.parked_count[1] as usize, PARKED_LIMIT, "and the cap is not overrun");
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "outside the 13-entry parked arrays"))]
+fn cache_whole_refuses_a_rank_past_the_tables() {
+    // Deviation 1: upstream indexes `parked_count[rank]` with the raw `u8` (`:564`), which for a corrupted
+    // rank reads up to 243 bytes past a 13-entry array. The bound is checked here rather than left to
+    // `park`'s own test (`arena.rs:2005`), because that one runs after `:565` has already indexed. Debug
+    // builds take the debug_assert path (the loud half, which is why nothing below it runs there); the
+    // assertions are the release half.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let mut r = Run::new();
+    r.rank = RANK_COUNT as u8;
+    r.tier = 0;
+    r.used = 3;
+    assert!(!st.cache_whole(&mut r), "an out-of-range rank is refused");
+    assert!(!r.parked, "and the run is not parked");
+    assert_eq!(r.used, 3, "nothing was written");
+    assert_eq!(st.window_count, 0, "and nothing was purged");
+}
+
+#[cfg_attr(
+    debug_assertions,
+    should_panic(expected = "cache_whole: whole-granted run has no window")
+)]
+#[test]
+fn cache_whole_parks_a_windowless_run_and_reports_success() {
+    // Deviation 2. A run whose window is gone cannot be shown empty, so it is not purgeable - and upstream
+    // has no such run to worry about, because `:566` would dereference a null `r.window` and crash. The
+    // port parks it instead, with `used` cleared, for the same reason `cache_slot` deviation 1 gives: the
+    // caller's free succeeded either way, and a run that cannot be identified must not go back on a list
+    // where `take_parked` would hand it out as reusable. `whole` never produces a windowless run, so
+    // clearing the field is the only way to reach the branch.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let c = st.whole(1, 8);
+    let w = st.windows.expect("the grant must have provisioned a window");
+    let page = unsafe {
+        (*w.as_ptr()).runs.iter().position(|r| r.address == c.ptr).expect("the grant's run")
+    };
+    unsafe {
+        let r = &mut (*w.as_ptr()).runs[page];
+        r.window = None;
+        assert!(st.cache_whole(r), "`:572` still reports the run was taken");
+        assert_eq!(r.used, 0, "parked clean rather than purged");
+        assert!(r.parked, "and on the list");
+        assert_eq!(st.parked_count[1], 1, "the counter rose for the rank");
+        assert_eq!(st.window_count, 1, "and nothing was discarded for want of a window");
+    }
+}
