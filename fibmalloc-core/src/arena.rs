@@ -5722,6 +5722,254 @@ impl Arena {
     pub fn new() -> Self {
         Arena { state: ArenaState::new(), gate: Gate::new() }
     }
+
+    // ------------------------------------------------------------------------------------ U7a: alloc entry
+    //
+    // `allocate` (`:825`-`:856`), `boot` (`:936`-`:952`) and `__release_spare` (`:890`-`:896`) are the three U7
+    // bodies whose every callee has landed, so they go on `Arena` rather than `ArenaState`: all three acquire
+    // the owner (`:938`, `:893`), and the module's shape decision 1 (`arena.rs:66`) puts the `(&mut ArenaState,
+    // &Owner<'_>)` pair on the type that owns the gate. `__arena` (`:860`) needs no body: upstream's is `=
+    // default`. The three remaining U7 bodies are held back because their callees are later units -
+    // `__adopt_worker` (`:899`-`:910`) calls `__maybe_drain` (`:1499`, U8), `__release_worker_cache`
+    // (`:913`-`:933`) calls `sync_remote` (`:1424`, U12), and `~__arena` (`:866`-`:887`) calls
+    // `__remote_drain` (`:1396`, U12). None is declared as a stub, because declaring one would mean
+    // inventing a signature ahead of the unit that has to satisfy it.
+
+    /// Provision the arena on first use, `boot` (`:936`-`:952`).
+    ///
+    /// ```cpp
+    /// bool
+    /// boot() noexcept
+    /// {
+    ///   __fib_gate::owner access{ __gate };
+    ///   if ( provisioned ) return true;
+    ///   while ( window_count < initial_windows )
+    ///     if ( !prepare_window(__fib_units) ) return false;
+    ///   for ( ; hint_class < __fib_classes; ++hint_class ) {
+    ///     while ( hint_filled < __fib_class_demand[hint_class] ) {
+    ///       auto *run = new_small(hint_class);
+    ///       if ( !run ) return false;
+    ///       hint_filled += micron::min(__fib_class_demand[hint_class] - hint_filled, usize(run->slots));
+    ///     }
+    ///     hint_filled = 0;
+    ///   }
+    ///   provisioned = true;
+    ///   return true;
+    /// }
+    /// ```
+    ///
+    /// Idempotent by the `:939` early return, which is what lets [`Self::allocate`] call it on every request.
+    /// The plan's §4(i) table lists `:938` as a genuine *nesting* site: reached from `allocate` (`:830`) and
+    /// from `push` → `allocate` (`:958`/`:985` → `:830`), by which point a token is already held, and from
+    /// `resize` → `push` → `allocate` at depth 3. Re-entry is upstream's behaviour and this port reproduces it
+    /// (`gate.rs:215`), so the acquisition here is free on those paths and is the first acquisition on none of
+    /// them: an already-set flag yields a non-outer token whose drop stores nothing.
+    ///
+    /// On this profile the second loop (`:942`-`:949`) runs zero rounds, and the reason is derived rather than
+    /// assumed: `initial_windows` is 1 (`config.rs:367`, `BYTES_PER_WORKER` is 0 at `config.rs:199`), and
+    /// `PROVISIONED` is const-asserted false (`config.rs:227` is `BYTES_PER_WORKER != 0 ||
+    /// const_any_nonzero(&CLASS_DEMAND)`, asserted at `config.rs:484`), which can only hold if every
+    /// [`crate::config::CLASS_DEMAND`] entry is zero. So `hint_filled < 0` is false at entry for all 129
+    /// classes, `hint_filled` is never incremented, and the loop's only other effect is to leave
+    /// `hint_class` at 129 rather than its `:43` initial 1.
+    ///
+    /// # Deviations
+    ///
+    /// 1. The demand loop is written as the `const`-inert form it is on this profile: the outer loop is kept
+    ///    (its bound is what makes `hint_class`'s post-condition true in every profile) but the body's two
+    ///    arithmetic reads of `CLASS_DEMAND[hint_class]` are hoisted into one local, because a port that
+    ///    indexes a `usize` array with a `u32` loop counter needs a cast on every round and this one needs it
+    ///    twice for the same value.
+    /// 2. `run->slots` is read through the `NonNull<Run>` that [`ArenaState::new_small`] returns rather than
+    ///    unwrapping it first, so the `:945` null check and the field read share one match arm. Upstream's
+    ///    `usize(run->slots)` widens a `u16` (`runs.rs:317`), which `usize::from` states instead of implying.
+    #[must_use]
+    pub fn boot(&mut self) -> bool {
+        // `:938`. Held for the whole body, which is what upstream's scope means: every `prepare_window` and
+        // `new_small` below runs with the owner token alive.
+        let _access = self.gate.acquire();
+        // `:939`. The field is the memo, not the loop bounds: a second call after a *failed* first call
+        // re-enters the loops, which is upstream's behaviour and the correct one.
+        if self.state.provisioned {
+            return true;
+        }
+        // `:940`-`:941`. `__fib_units` is the whole usable window, so this asks for maximal windows, and
+        // `minimum_rank` 0 is the default argument (`arena.hpp:136`), not a value chosen here.
+        while self.state.window_count < INITIAL_WINDOWS {
+            if !self.state.prepare_window(FIB_UNITS, 0) {
+                return false;
+            }
+        }
+        // `:942`-`:949`. Deviation 1: inert here because `CLASS_DEMAND` is all zeros, but the bound is the
+        // profile-independent behaviour, so it is written out rather than commented away.
+        while (self.state.hint_class as usize) < FIB_CLASSES {
+            let demand = crate::config::CLASS_DEMAND[self.state.hint_class as usize];
+            while self.state.hint_filled < demand {
+                // `:944`-`:945`. A class the demand table names always has a capacity (`new_small` refuses
+                // class 0, `arena.rs:3561`, and `hint_class` starts at 1 at `:43`), so None here is the
+                // provisioning failure the caller has to see, not a misuse.
+                let Some(run) = self.state.new_small(self.state.hint_class as u8) else {
+                    return false;
+                };
+                // `:946`. Deviation 2: one match arm covers the null test and the `u16` read.
+                // SAFETY: `new_small` returned it live, so the run is published and dereferenceable.
+                let slots = usize::from(unsafe { run.as_ref() }.slots);
+                self.state.hint_filled += (demand - self.state.hint_filled).min(slots);
+            }
+            // `:948`. Reset per class, so a run that overshot one class's demand does not credit the next.
+            self.state.hint_filled = 0;
+            self.state.hint_class += 1;
+        }
+        // `:950`-`:951`.
+        self.state.provisioned = true;
+        true
+    }
+
+    /// Allocate `n` bytes, `allocate` (`:825`-`:856`).
+    ///
+    /// ```cpp
+    /// chunk
+    /// allocate(usize n) noexcept
+    /// {
+    ///   if ( !n ) return {};
+    ///   if ( check_constraint(n) ) return {};
+    ///   if ( check_oom() ) abort_state();
+    ///   if ( !provisioned && !boot() ) [[unlikely]]
+    ///     return {};
+    ///   if ( standby && !(++cadence & 31) ) prepare_window(8);
+    ///   chunk c;
+    ///   if ( n < __fib_unit )
+    ///     c = small(__fib_classes_by_size.entries[(n - 1) / 32].cls, n);
+    ///   else if ( n <= __fib_direct_limit - __fib_diagnostic )
+    ///     c = whole(__fib_ranks.entries[(n + __fib_diagnostic + __fib_unit - 1) / __fib_unit], n);
+    ///   else
+    ///     c = dedicated(n);
+    ///   ...
+    ///   return c;
+    /// }
+    /// ```
+    ///
+    /// The three-arm dispatch is the whole function on this profile. Everything after the grant (`:842`-`:854`)
+    /// is a harden/doctor/stats hook whose switch is off: `SANITIZE` (`config.rs:303`),
+    /// `ZERO_ON_ALLOC` (`config.rs:269`),
+    /// `REDZONE` (`config.rs:135`),
+    /// `FIB_DIAGNOSTIC != 0` (`config.rs:120`, which is 0 because `DOCTOR` is false at `config.rs:130`),
+    /// `COLLECT_STATS` (`config.rs:247`), and `ABC_DOCTOR` (`config.rs:396` asserts `!DOCTOR`). Each is
+    /// const-asserted off
+    /// (`config.rs:450`, `:455`, `:459`, `:396`, `:397`), so the body cannot drift out of agreement with them
+    /// silently: a profile that turns one on fails to build against this port rather than skipping the step.
+    ///
+    /// Upstream declares this under the class's default `private:` (`public:` starts at `:858`), reached only
+    /// through `push` (`:985`) and `launder` (`:1077`). `pub` here for the same reason every other landed body
+    /// is: the module is externally visible (`lib.rs:28`), so `pub` also keeps the unused-code lint from
+    /// firing on a body whose production callers are still unwritten. See the lane doc's note on visibility.
+    ///
+    /// # Deviations
+    ///
+    /// 1. `check_constraint` (`harden.hpp:63`-`:78`) is inlined rather than ported as a helper, because half of
+    ///    it is inert: the `__alloc_limit` arm is inside `if constexpr ( __is_constrained )` (`:65`) and
+    ///    `__is_constrained` is false on this profile (`config_amd64.hpp:32`), with no other reader anywhere in
+    ///    the tree (`grep -rn "__is_constrained" src/` gives the three profile declarations plus `:65`). What
+    ///    survives is the unconditional half-address-space reject at `:73`. It is kept for fidelity with `:828`
+    ///    rather than because the body below needs it: the rank arm is unreachable for such an `n`, since
+    ///    `:836`'s own bound caps it at `FIB_DIRECT_LIMIT` = 262144 and a larger `n` goes to `dedicated`, which
+    ///    refuses it on its bin index (`arena.rs:4565`) - measured empty for `usize::MAX`, `(MAX>>1)+1`, `MAX`,
+    ///    and `1<<40`. What the guard *does* uniquely decide is whether a fresh arena pays for `boot`, and that
+    ///    is the only observable difference between the two orderings (`:830` runs after `:828`, not before).
+    /// 2. `check_oom`/`abort_state` (`:829`) are dropped to a const-asserted no-op: `check_oom`'s entire body is
+    ///    inside `if constexpr ( __default_oom_enable )` (`oom.hpp:33`, returning `false` at `:47` otherwise)
+    ///    and `OOM_ENABLE` is false (`config.rs:307`, asserted `:460`). `abort_state` (`harden.hpp:17`-`:23`)
+    ///    would terminate the process, so a port that silently invented a Rust equivalent for that would be
+    ///    making a policy decision upstream never delegated; with the caller dead there is nothing to decide.
+    /// 3. The rank-arm index is `div_ceil` rather than the expanded `+ __fib_unit - 1` sum, matching what
+    ///    [`ArenaState::temporal_key`] already does for the identical expression (`arena.rs:4247`). The value is
+    ///    the same on every input including the `FIB_DIAGNOSTIC != 0` case, and clippy flags the open form.
+    /// 4. `prepare_window(8)` at `:832` takes the explicit `minimum_rank` 0 this port's signature requires
+    ///    (`arena.rs:1249`; upstream defaults it at `arena.hpp:136`). The `8` is the page count and is not a
+    ///    rank, which is easy to transpose; the arm is also the reason `standby` is tested before the increment,
+    ///    so `cadence` only advances when a standby exists, exactly as the C++ short-circuit orders it.
+    #[must_use]
+    pub fn allocate(&mut self, n: usize) -> Chunk {
+        // `:827`. A zero request is not an error, it is an empty chunk.
+        if n == 0 {
+            return Chunk::EMPTY;
+        }
+        // `:828` via `harden.hpp:73`. Deviation 1.
+        if n > (usize::MAX >> 1) {
+            return Chunk::EMPTY;
+        }
+        // `:829`. Deviation 2: inert while `OOM_ENABLE` is false.
+        if const { crate::config::OOM_ENABLE } {
+            unreachable!("check_oom is dead on this profile; config.rs:460 asserts !OOM_ENABLE");
+        }
+        // `:830`-`:831`. The `&&` order matters for the same reason it does upstream: `boot` is not called
+        // once provisioning is done, so the steady-state cost of this line is one bool load.
+        if !self.state.provisioned && !self.boot() {
+            return Chunk::EMPTY;
+        }
+        // `:832`. Deviation 4. `& 31` means every 32nd request with a standby alive asks for a small spare
+        // window; the result is discarded upstream too, so `let _ =` records that rather than hiding it.
+        if self.state.standby.is_some() {
+            self.state.cadence = self.state.cadence.wrapping_add(1);
+            if self.state.cadence & 31 == 0 {
+                let _ = self.state.prepare_window(8, 0);
+            }
+        }
+        // `:834`-`:839`. The three tiers are disjoint and exhaustive, which is what makes the returned chunk
+        // always come from exactly one grant path.
+        if n < FIB_UNIT {
+            // `:835`. `(n - 1) / 32` is in range because `n >= 1` (tested at `:827`) and `n < FIB_UNIT` = 4096
+            // bound it to 0..=127, and `CLASS_TABLE_ENTRIES` is 128 (`config.rs:172`).
+            let cls = crate::runs::CLASSES_BY_SIZE[(n - 1) / 32].cls;
+            self.state.small(cls, n)
+        } else if n <= crate::config::FIB_DIRECT_LIMIT - crate::config::FIB_DIAGNOSTIC {
+            // `:837`. Deviation 3. The same guard that bounds the tier also bounds the index, at 64 against a
+            // 512-entry table, which is `topology.rs:268`'s finding about this site and `arena.rs:4229`'s note
+            // about the identical expression in `temporal_key`. No clamp, because there is nothing to clamp.
+            let rank =
+                crate::topology::RANKS[(n + crate::config::FIB_DIAGNOSTIC).div_ceil(FIB_UNIT)];
+            self.state.whole(rank, n)
+        } else {
+            // `:839`.
+            self.state.dedicated(n)
+        }
+        // `:840`-`:855`. Deviation-in-profile: every remaining step is a harden/doctor/stats hook asserted off
+        // above, so `c` is returned as granted. `!c.ptr` at `:840` only guards those hooks - redzone and header
+        // writes, neither of which this profile enables - so it cannot change the result, and the empty chunk a
+        // failed grant produced propagates out unchanged rather than being replaced by a second empty.
+    }
+
+    /// Release the retained spare mapping under the owner gate, `__release_spare` (`:890`-`:896`).
+    ///
+    /// ```cpp
+    /// void
+    /// __release_spare() noexcept
+    /// {
+    ///   if constexpr ( hot_enabled ) {
+    ///     __fib_gate::owner access{ __gate };
+    ///     drop_spare();
+    ///   }
+    /// }
+    /// ```
+    ///
+    /// Two things distinguish this from [`ArenaState::drop_spare`], and both are the whole reason it is a
+    /// separate body: it opens the owner scope (`:893`), and it is compiled out entirely when the hot path is
+    /// off. The name keeps the `release`/`drop` split upstream has, because collapsing the two would move the
+    /// gate onto `ArenaState`, which has no path to it - the trap `:5694`-`:5701` warns about for the
+    /// destructor, and it applies here too.
+    ///
+    /// Upstream's callers are the destructor (`:871`) and the gate-release path (`:931`, inside
+    /// `__release_worker_cache`). Neither is ported yet: the destructor is `impl Drop for Arena` and
+    /// `__release_worker_cache` calls `sync_remote` (U12). So this is the leaf, waiting on its two callers.
+    pub fn release_spare(&mut self) {
+        // `:892`. `HOT_ENABLED` is asserted true (`config.rs:464`), so this arm is live and the const test is
+        // the faithful spelling of upstream's `if constexpr` rather than a runtime branch.
+        if const { HOT_ENABLED } {
+            let _access = self.gate.acquire();
+            // `:894`-`:895`. `:903`'s `if ( last.ptr )` filter belongs to `__adopt_worker`, not here.
+            self.state.drop_spare();
+        }
+    }
 }
 
 impl Default for Arena {
@@ -5741,7 +5989,7 @@ impl core::fmt::Debug for Arena {
 // -------------------------------------------------------------------------------------------- layout guards
 //
 // `const` assertions rather than `#[test]`s, so a profile that breaks them does not build at all - the rule
-// `config.rs:385` already applies to upstream's `static_assert`s. Everything asserted here is derivable from
+// `config.rs:385` already applies to upstream's `static_asserts`. Everything asserted here is derivable from
 // this crate's own source or from the vendored header. Two categories are deliberately absent: sizes that
 // could not be measured from this tree (see [`Chunk`]), and identities between our own definitions, which
 // cannot fail and so prove nothing about upstream (`RANK_COUNT == MAX_RANK as usize + 1` is exactly that, since

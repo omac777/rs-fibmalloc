@@ -932,6 +932,15 @@ Each item was verified this session; disagreement is stated with its evidence, p
    This is the §228–236 warning from the ordering doc ("Every coordinate in this audit is worth
    re-deriving before it is quoted") applying to this plan's own tooling, so it is recorded rather
    than quietly fixed.
+6. **The same defect applies to U7.** The §8 sub-unit table row `U7` gives `825–952` against `U2–U6`, and that
+   dependency claim is FALSE for U7 in the same way item 1 above makes it FALSE for U3: three of the six bodies in
+   that span call a function a later unit ports. `__adopt_worker` calls `__maybe_drain` (U8); `~__arena` and
+   `__release_worker_cache` call `__remote_drain` and `sync_remote` (both U12). Those three cannot be written from
+   `U2–U6` alone without inventing a callee, so U7 was landed in two parts: the alloc entry, `boot` and the spare
+   release first, then the lifecycle bodies with the units that unblock them. The reasoning, the measured evidence
+   and the mutation results are lane §25. Unlike U3, this one cannot be repaired by re-scoping the row, because the
+   missing callees are genuinely later work rather than a misplaced leaf. The §8 table keeps its original scoping
+   for the reason its own preamble states: the table records what was planned, and the lane records what shipped.
 
 ---
 

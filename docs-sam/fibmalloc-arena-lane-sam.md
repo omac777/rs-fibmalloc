@@ -2069,7 +2069,8 @@ Measured on this board after the final edits:
 
 The 2-test release/debug gap is unchanged in kind: the same two `#[cfg(debug_assertions)]` narrowing tests. The
 count went from 347/349 to 368/370 and `README.md` now carries the measured figures, with the prose-hit coordinate
-corrected to `arena.rs:5743` and the grep total to 371 (370 attributes, 1 prose). `cargo fmt` ran after the tests
+corrected to `arena.rs:5743` (that line is `arena.rs:5991` in the tree section 25 describes, after U7a's insertion)
+and the grep total to 371 (370 attributes, 1 prose). `cargo fmt` ran after the tests
 were written, grew the `arena.rs` insertion from 449 to 450 lines and the `arena_test.rs` one from 598 to 627, and
 shifted three coordinates by `+1`; the sizes above are the post-format ones, and every gate in the table was
 re-run after it.
@@ -2117,3 +2118,257 @@ only thing that showed it.
 The tool already reads its baseline from git (`--baseline REV`, default `HEAD`), so no stash was ever needed.
 `--shift` plus `--apply` is the whole procedure, and it refuses a target that was not purely inserted into, which
 is a stronger precondition than the stash recipe's implicit one.
+
+## 25. U7a landed: `allocate`, `boot`, `release_spare`, and the plan dependency that was not true
+
+Section 24 closed U6b and left the plan's U7 as the next unit. Before writing any of it, U7's stated dependency
+was checked rather than trusted, and it is wrong. The plan lists U7 as depending on U2-U6 only. Three of its six
+bodies call functions that have not landed:
+
+| U7 body | upstream | calls | unit that ports the callee |
+|---|---|---|---|
+| `__adopt_worker` | `arena.hpp:899`-`:910` | `__maybe_drain` (`:1499`) | U8 |
+| `__release_worker_cache` | `:913`-`:933` | `sync_remote` (`:1424`) | U12 |
+| `~__arena` | `:866`-`:887` | `__remote_drain` (`:1396`) | U12 |
+
+None of those five names has a definition anywhere in the arena module or its test file: a `grep` for `fn` followed
+by each name returns nothing in either file. They appear only in comments that record the dependency, which is why
+reading the file for absence is not enough and the definition search is. So none of the three bodies can be written
+without inventing a callee or leaving a stub. U7 is therefore split: U7a is `allocate`, `boot` and
+`release_spare`, whose callees are all landed; U7b is the three above, deferred until U8 and U12. A dependency
+edge that only holds for half a unit is a defect in the plan, not in the code. The plan is not edited
+retroactively; this section is the record.
+
+Nothing is declared ahead of the unit that has to satisfy it. The comment above the new block names the three
+bodies held back and the callee that holds each one, so the block records the split rather than hiding it behind
+an empty function.
+
+### Why these three go on `Arena` and not `ArenaState`
+
+The module's shape decision 1 (`arena.rs:55`) is that `Arena` contains a `Gate` and `ArenaState` does not, so any
+body that acquires the gate belongs on the outer type. Two of the three U7a bodies acquire one. The upstream
+owner declarations are at `arena.hpp:938` and `arena.hpp:893`.
+
+The third, `allocate`, reaches the gate through the other two rather than holding one itself, which is what
+section 24 promised about the internal methods: they take no owner token, and the enforcement site is the public
+wrapper. `Arena::allocate` calling `Arena::boot` is the first working example of that arrangement.
+
+`release_spare` is named for the upstream wrapper, not for the ungated leaf, so the wrapper/leaf pair stays split
+the way the C++ splits it. The leaf is already landed at `arena.rs:5534`. Collapsing the two would have moved the
+gate into the state type and broken decision 1.
+
+### What was measured before any assertion was written
+
+Every expected value in the six tests came from a probe run against the Rust, not from reading the C++. The
+probes are not in the file; what they returned:
+
+| probe | result |
+|---|---|
+| fresh arena | `provisioned=false`, `window_count=0`, `hint_class=1`, `cadence=0` |
+| after `boot` | `provisioned=true`, `window_count=1`, `hint_class=129`, `hint_filled=0`, `mapped_bytes=61440` |
+| second `boot` | returns true, no further window, no new backing |
+| tier lengths | 1 and 32 give 32; 4095 gives 4096; 4096 gives 4096; 4097 gives 8192; 262144 gives 364544; 262145 gives 278528; 1<<20 gives 1<<20 |
+| `dedicated` at 262144 | len 262144, so the tier below gives a *different* length at that boundary |
+| `dedicated` on huge sizes | `usize::MAX>>1`, `(MAX>>1)+1`, `MAX`, 1<<40 all return the empty chunk, none panic |
+| `allocate(usize::MAX)` on a fresh arena | `provisioned=false`, `window_count=0`: the guard fired first |
+| `allocate(usize::MAX >> 1)` on a fresh arena | `provisioned=true`, `window_count=1`: the guard passed, so boot ran |
+| cadence with no standby | stays 0 after an allocate |
+| cadence with a standby alive | 5 then 75 after 70 more allocates |
+| the cadence arm, started at 30 | standby touched 1 then 6: the arm did not fire |
+| the cadence arm, started at 31 | standby touched 1 then 13: the arm fired |
+| purge with recycle on a full trimmed window | the spare base is non-null, spare bytes 2093056 |
+| `release_spare` after that | the spare base is null, spare bytes 0 |
+
+Two rows are worth more than the rest.
+
+**The constraint guard is only observable through boot.** Reading `arena.hpp:828` and `:830` in order suggests a
+test that a huge request returns an empty chunk. It does, but it also returns empty with the guard deleted,
+because the dedicated tier refuses the size on its own bin bound. That assertion would therefore pass against a
+port missing the guard entirely. The ordering is visible in side effects instead: the largest representable
+request never provisions, the next one down does. The test `allocate_refuses_zero_and_oversize_before_it_boots`
+asserts those two, which is also what kills the mutant that drops the guard.
+
+**The spare only exists after a recycle discard.** The condition that takes the backing is
+`arena.rs:1756-1761`, and it needs six things at once: the hot path enabled, recycle requested, the window
+marked for trim, the region not frozen, the spare empty, and the byte count exactly one full window. A plain
+prepare-then-recycle-discard was tried first and filled nothing; the measured byte count was 258048 and the trim
+flag was false. Both had to be arranged deliberately. The flag is written by hand in the test for the same reason
+section 24's purge test writes it: the rule that computes it is pinned elsewhere, and re-driving nine windows
+here would retest that rule instead of this wrapper.
+
+### Deviations, and one that was false when first written
+
+The port of `allocate` keeps four deviations, recorded in its doc comment at `arena.rs:5867-5890`. Deviation 1 as
+first written claimed the half-address-space reject was kept because it guards an overflow in the rank arm
+below. That is not true, and the correction matters more than the original claim:
+
+* `div_ceil(n + d)` *is* `(n + d + 4095) / 4096` by definition, since the method adds the divisor minus one and
+  divides. The expanded form and the port's form are the same expression, not an overflow-avoiding rewrite.
+* the rank arm is unreachable for a huge request regardless, because `arena.hpp:836` caps it at 262144 and
+  everything larger goes to the dedicated tier, which refuses it.
+* what the guard uniquely decides is whether a fresh arena pays for a boot. That is the only observable
+  difference between the two orderings, and it is what the test now asserts.
+
+A deviation note that invents a safety property is worse than no note, because the next reader trusts it instead
+of re-deriving it. The claim was caught by checking the arithmetic on the page. The citation gate cannot see
+this class of error: it compares quoted identifiers against the cited line, and every identifier here was
+correctly placed.
+
+Deviation 3, the ceiling-division form of the rank index, and deviation 4, the explicit rank argument to the
+cadence's prepare call, both survived that audit. A fifth deviation written during the same pass asserted that
+the two rank expressions diverge when the diagnostic size is nonzero, with a derivation that did not hold up. It
+was deleted rather than hedged, because it duplicated deviation 3 and got it wrong.
+
+### The off-by-one that was not there
+
+`arena.hpp:832` is `if ( standby && !(++cadence & 31) ) prepare_window(8);`. Porting it as increment-then-test
+looks like a post-increment bug against a C++ pre-increment, and mid-session my own code was flagged as having
+exactly that bug and a fix was queued. The upstream text says otherwise: the increment is pre, its result is what
+gets masked, and that is what the Rust does. **The fix was not applied.** Had it been, the port would fire one
+request late, and the cadence test would have had to be written against the wrong behaviour to pass. Re-reading
+the source before fixing a suspected defect is the cheapest intervention available, and this is the case that
+documents it.
+
+Both directions of the boundary are asserted, at 31 and at 30, precisely because a one-request phase error
+passes a test that only checks the firing side.
+
+### Mutation results
+
+Ten mutants were applied one at a time to `arena.rs`, each reverted before the next. Nine were killed by these
+six tests:
+
+| mutant | killed by |
+|---|---|
+| drop the constraint reject | `allocate_refuses_zero_and_oversize_before_it_boots` |
+| cadence post-increment instead of pre | `cadence_fires_prepare_window_at_the_thirty_two_boundary` |
+| increment cadence outside the standby test | `cadence_advances_only_while_a_standby_exists` |
+| boot skips the class-demand loop | `boot_provisions_one_window_and_leaves_the_demand_loop_at_the_end` |
+| `arena.hpp:836` `<=` becomes `<` | `allocate_tier_boundaries_are_exclusive_then_inclusive` |
+| `arena.hpp:834` `<` becomes `<=` | the tier test and both cadence tests |
+| `release_spare` skips the leaf call | `release_spare_drops_the_retained_mapping` |
+| the cadence arm never prepares a window | `cadence_fires_prepare_window_at_the_thirty_two_boundary` |
+| boot never sets the provisioned flag | the boot test and the ordering test |
+| **`release_spare` skips the gate acquire** | **nothing: it survived** |
+
+Two of those rows needed a second attempt, and both attempts are tooling lessons rather than test lessons.
+
+The `:836` comparison appears twice in the file: at `arena.rs:4243` inside the temporal key and at `arena.rs:5925`
+inside this unit. A replace-first mutation hit the former, the six tests passed, and that would have been recorded
+as a coverage gap that did not exist. Retargeting the later occurrence is what produced a real result.
+
+The `:834` mutant initially survived, and the reason is a genuine alias rather than a weak assertion: at the
+boundary value the small tier and the whole tier both return length 4096, so the returned chunk cannot
+distinguish the paths. The test now settles it with a side effect instead. Taking the small path marks that class
+active and maps a further run; the whole path does neither. Asserting that a fresh arena which allocated the
+boundary value has no active class, where the equivalent direct call does, is what kills it. The verification was
+rerun after the witness was added: the mutant now fails the tier test and both cadence tests.
+
+The survivor is recorded as such in the test comment rather than worked around. With one thread, taking the gate
+and immediately releasing it leaves the same field values as never taking it, so no in-process assertion
+distinguishes the two. The acquisition is kept because upstream has it and because it is the serialisation point
+once U8's callers exist. A threading test that forced the ownership observable would be testing the gate module,
+which already has its own coverage.
+
+### Errors the citation gate caught, and the ones it could not
+
+The insertion first produced 117 rows against a baseline of 105 measured in a detached worktree at the previous
+commit, and every one of the extras was a real disagreement between a new sentence and the line it pointed at.
+They fell into three shapes:
+
+* a chained bare coordinate after a qualified one, where the second coordinate carried the first one's
+  identifiers into its window;
+* several names sharing one coordinate on one line, when only some of them appear within twelve lines of it;
+* a possessive formed by appending an apostrophe to an identifier, which tokenises as the shorter name and then
+  fails to match the target's longer spelling. The fix is to write the name the way the target line spells it.
+  This shape was not new: it was the one `config.rs:385` had been reporting since before this unit, and fixing
+  the phrasing cleared that pre-existing row too.
+
+Both of the first two shapes are the same defect: one line making several claims against one coordinate. The
+repair is to give each claim its own line, or to cite a range, which is what the gate does when a coordinate
+carries a range and which is also the honest citation for a multi-line arm.
+
+Two further errors were not catchable by that gate because they were bare coordinates with no quotation beside
+them, and the gate only checks what a quotation claims:
+
+* a claim that the provisioned flag default-initialises at `arena.hpp:24`. Line 24 is the class's opening brace;
+  the flag is at `:42`.
+* a claim that the spare arm of the discard path sits at `arena.rs:1755`. The function starts at `:1714` and the
+  arm spans `:1756-1761`. The same sentence placed the dedicated tier's rounding at `:4584-:4591`; it is
+  `:4582-:4592`.
+
+A third problem was neither of these: the new test text interpolated the flag name with braces inside an
+assertion message, and the braces made it a positional format argument. That was a compile error and appeared
+immediately.
+
+### Renumberings this insertion causes
+
+`arena.rs` gains one hunk of 248 inserted lines starting at `:5725` plus one modified line, and `arena_test.rs`
+gains a pure insertion of 260 lines starting at `:9236`. Everything at or after the old 5725 in the arena module
+therefore moved by 248, and the test file's tail by 260.
+
+Two citations in other documents pointed into the shifted range: the layout-guard prose and the sheet-granule
+assertion. Each was repaired by searching the current tree for the text the citation describes and taking the line
+it landed on, not by applying +248 to the number. That distinction is the point: arithmetic is only safe when the
+whole change is a pure insertion, and this one is not, since a doc line was also edited. Matching the content costs
+one grep and is correct either way. The queue-size assertion at `arena.rs:6116` and the README coordinates that
+name it moved with the same insertion and were checked the same way.
+
+`README.md` also carried three now-stale figures, refreshed by measurement: 374 release and 376 debug passes, 377
+grep hits for the test attribute, of which 376 are attributes and one is the prose hit the file already
+documented. The 2-test profile gap is unchanged in kind and unchanged at exactly 2, which is the check that the
+six new tests are profile-neutral.
+
+### Tool observations
+
+`--shift` refused both edited files, and the two refusals mean different things:
+
+* for the arena module it reported that the file was not purely inserted into, naming the 20 baseline lines that
+  lie outside the common prefix and suffix. That count is the doc-comment edit plus the prose the insertion
+  pushed past the alignment boundary, and the refusal is correct: no uniform shift exists for a mixed change.
+* for `README.md` it reported that the file did not grow at all, which is true of an in-place edit. The tool
+  repairs insertions, not substitutions.
+
+`--drift HEAD` tallies two rows, both of them coordinates in this document whose target line changed because of
+the insertion rather than because a citation was wrong, and the plain audit for the same tree reports no hard
+findings. The drift rows were printed while the structured field for hard findings stayed empty, and the exit code
+followed the structured field: this is the same counter reuse section 24 noted.
+
+Both rows were then confirmed to be what they looked like, which is the check that distinguishes a shift artifact
+from a wrong citation. One names the arena module's `const` prose line, which section 24 already annotates as
+moving from `:5743` to `:5991`; the other names the deviations block this section cites as `:5867-5890`, and the
+text at those two coordinates is the same block, the row landing on the heading because the insertion moved the
+block's start. Rerunning the drift gate after the commit took the tally to zero
+over 952 coordinates compared, against 946 before, exactly as the mechanism section 24 describes predicts: the
+baseline becomes the repaired tree, so a citation that is correct in the new tree has nothing left to disagree
+with.
+
+A scratch tool was written to make citation rewrites cheap enough to do honestly. The full gate takes about four
+minutes, so the loop "rephrase a sentence, recheck it" costs four minutes per sentence. The tool transcribes the
+gate's own rules, including the candidate-file resolution and the twelve-line window, and reproduces 115 of the
+116 rows the gate reports on this tree; the missing row is a pre-existing one in a document this unit does not
+touch, caused by a span the transcription treats as out of scope. It is a mirror for speed, not a substitute: the
+real gate is what the numbers below come from.
+
+### Final state of the unit
+
+| gate | value |
+|---|---|
+| `cargo fmt --check` | clean |
+| debug `--lib` | 376 passed, 0 failed |
+| release `--lib` | 374 passed, 0 failed |
+| clippy, `--all-targets` | 0 warnings |
+| `check-bare-citations-sam.sh` | 6239 citations, 0 range failures |
+| `check-citations-sam.sh` | 3253 citations, out_of_range 0, unvendored 376, absent 84, quote_spans 444, quote_mismatch 104 |
+| `fib-citation-sam` (plain) | exit 0, hard 0, soft 554 |
+| `fib-citation-sam --drift HEAD` | exit 0, hard 0, drift 2 rows over 946 compared |
+| baseline measured at U6b in a detached worktree | 3172 citations, quote_mismatch 105 |
+
+The final count is one row *below* the baseline, not above it: no row survives from the new text in `arena.rs` or
+`arena_test.rs`, and the possessive fix also cleared a row that had been reported since before this unit. The
+baseline was measured by checking out the previous commit into a second worktree rather than by stashing, which
+is the rule section 24 recorded: a stash moves the working tree, and a gate run against a tree you did not mean
+to test produces a number that describes the wrong thing.
+
+Three clippy warnings were fixed on the way. The allocate method is `#[must_use]` and three test call sites
+discarded the result; those tests are about a counter, not a chunk, so an explicit void binding is the honest
+spelling. Silently dropping the attribute would have hidden that the return value is ignored on purpose.

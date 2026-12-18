@@ -9233,3 +9233,263 @@ fn release_refuses_a_region_with_no_owner() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// U7a: `allocate` (`arena.hpp:825`-`:856`), `boot` (`arena.hpp:936`-`:952`), and `__release_spare`
+// (`arena.hpp:890`-`:896`). Every
+// expected number below came from a probe run against this tree rather than from reading the C++ by eye; the
+// probes are gone from the file but each value names its cause inline.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn boot_provisions_one_window_and_leaves_the_demand_loop_at_the_end() {
+    // Measured: fresh = `provisioned=false wc=0 hint_class=1 hint_filled=0`; after `boot` =
+    // `provisioned=true wc=1 hint_class=129 hint_filled=0 mapped_bytes=61440`.
+    //
+    // `hint_class` landing on `FIB_CLASSES` rather than staying at 1 is the point. The pre-provisioning loop at
+    // `:942` has no other effect on this profile - `CLASS_DEMAND` is all zeros (`config.rs:220`), so the inner
+    // `while` never runs and `new_small` is never called - but it still advances the counter. A `boot` that
+    // skipped the loop because "it does nothing" would leave `hint_class` at 1, and the first real `push` would
+    // then pre-provision classes that are already provisioned. Asserting the end state, not the number of
+    // allocations, is what makes that visible; deleting the loop was confirmed to fail this test.
+    let _s = serialise();
+    let mut a = Arena::new();
+    assert!(
+        !a.state.provisioned,
+        "`:42` `provisioned{{}}` default-initialises it false, so boot has work to do"
+    );
+    assert_eq!(a.state.window_count, 0);
+    assert_eq!(a.state.hint_class, 1, "`:43` starts the hint at 1, not 0");
+    assert_eq!(a.state.hint_filled, 0);
+
+    assert!(a.boot(), "booting an empty arena must succeed");
+    assert!(a.state.provisioned, "`:950`");
+    assert_eq!(a.state.window_count, 1, "`INITIAL_WINDOWS` is 1 (`config.rs:367`)");
+    assert_eq!(a.state.hint_class, FIB_CLASSES as u32, "the `:942` loop runs to `__fib_classes`");
+    assert_eq!(a.state.hint_filled, 0, "`:948` resets it once per class, so the last class is 0");
+    assert_eq!(a.state.mapped_bytes.load(Ordering::Relaxed), 61440, "one layout-0 window");
+
+    // `:939` is a memo on `provisioned` alone, so a second call must return without re-running anything.
+    let mapped = a.state.mapped_bytes.load(Ordering::Relaxed);
+    assert!(a.boot(), "a second boot is true, not a failure");
+    assert_eq!(a.state.window_count, 1, "and it provisions nothing further");
+    assert_eq!(a.state.mapped_bytes.load(Ordering::Relaxed), mapped, "no new backing either");
+    unsafe { drain_windows(&mut a.state) };
+}
+
+#[test]
+fn allocate_refuses_zero_and_oversize_before_it_boots() {
+    // The order of `:827`-`:830` is load-bearing and this is its only witness. Measured:
+    //   `allocate(usize::MAX)`   -> `provisioned=false window_count=0`
+    //   `allocate(usize::MAX/2)` -> `provisioned=true  window_count=1`
+    // so the constraint at `:828` is evaluated *before* the `!provisioned && !boot()` test at `:830`: an
+    // impossible request cannot make a fresh arena pay for provisioning. Asserting only "returns empty" would
+    // pass with the guard deleted, because `dedicated` refuses the size anyway (`arena.rs:4565`), which is what
+    // the probe showed - the side effect is the only thing that distinguishes the two orderings.
+    let _s = serialise();
+    for n in [0usize, usize::MAX] {
+        let mut a = Arena::new();
+        let c = a.allocate(n);
+        assert!(c.ptr.is_null() && c.len == 0, "`:827`/`:828` must give the empty chunk for n={n}");
+        assert!(!a.state.provisioned, "and must not boot the arena for n={n}");
+        assert_eq!(a.state.window_count, 0, "nor provision a window for n={n}");
+    }
+    // The comparison is `>`, not `>=` (`harden.hpp:73`), so exactly half the address space gets through the
+    // guard and boots the arena before `dedicated` refuses it.
+    let mut a = Arena::new();
+    let c = a.allocate(usize::MAX >> 1);
+    assert!(c.ptr.is_null() && c.len == 0, "`dedicated` still refuses it");
+    assert!(a.state.provisioned, "but the guard let it through, so `boot` ran");
+    assert_eq!(a.state.window_count, 1);
+    unsafe { drain_windows(&mut a.state) };
+}
+
+#[test]
+fn allocate_tier_boundaries_are_exclusive_then_inclusive() {
+    // `:834` is `< __fib_unit` and `:836` is `<= __fib_direct_limit - __fib_diagnostic`. Measured lengths:
+    //   1 -> 32      (class 0)          32 -> 32
+    //   4095 -> 4096 (last `small`)     4096 -> 4096 (first `whole`)
+    //   4097 -> 8192 262144 -> 364544 (last `whole`)
+    //   262145 -> 278528 (first `dedicated`)  1<<20 -> 1<<20
+    // The adjacent pairs straddle each boundary, which is the reason for testing 4095/4096 and 262144/262145
+    // rather than three round numbers: an off-by-one moves a chunk to another grant path while still returning
+    // non-null, so only the length distinguishes it. At the top boundary the paths really do disagree: `whole`
+    // gives 364544 but `dedicated(262144)` gives 262144 exactly (both measured), because the size rounds to the
+    // bin step unchanged at `arena.rs:4582`-`:4592`. That disagreement is what catches `<` where `:836` has `<=`,
+    // and it is the reason the pair below is 262144/262145 rather than two round numbers.
+    let _s = serialise();
+    let mut a = Arena::new();
+    assert!(a.boot());
+    let expected: &[(usize, usize)] = &[
+        (1, 32),
+        (32, 32),
+        (FIB_UNIT - 1, 4096),
+        (FIB_UNIT, 4096),
+        (FIB_UNIT + 1, 8192),
+        (crate::config::FIB_DIRECT_LIMIT, 364544),
+        (crate::config::FIB_DIRECT_LIMIT + 1, 278528),
+        (1 << 20, 1 << 20),
+    ];
+    for &(n, len) in expected {
+        let c = a.allocate(n);
+        assert!(!c.ptr.is_null(), "a legitimate request must not fail in an idle arena (n={n})");
+        assert_eq!(c.len, len, "rounded length for n={n}");
+        assert!(c.len >= n, "`:834`-`:839` must never under-provision (n={n})");
+    }
+    // `FIB_UNIT` needs a witness the other sizes do not: `small(128, 4096)` and `whole(0, 4096)` both return
+    // `len == 4096` (measured), so no length distinguishes the two paths at that boundary and flipping `:834`
+    // to `<=` passes every assertion above. The grant *state* does differ. Measured on three freshly booted
+    // arenas, `small` alone: `active[128]` set and `mapped_bytes` 319488; `whole` alone: `active[128]` clear and
+    // `mapped_bytes` 61440; `allocate(FIB_UNIT)`: identical to `whole` in both fields. So the pair below is the
+    // differential, taken on its own arena so the loop above cannot have moved either field first.
+    let cls = usize::from(crate::runs::CLASSES_BY_SIZE[(FIB_UNIT - 1) / 32].cls);
+    assert_eq!(cls, 128, "the class `:835` would use for n = FIB_UNIT");
+    let mut w = Arena::new();
+    assert!(w.boot());
+    let _ = w.state.small(cls as u8, FIB_UNIT);
+    assert!(w.state.active[cls].is_some(), "`small` takes a class slot, which is the witness");
+    let mut x = Arena::new();
+    assert!(x.boot());
+    let c = x.allocate(FIB_UNIT);
+    assert_eq!(c.len, FIB_UNIT, "and it is the same length either way");
+    assert!(
+        x.state.active[cls].is_none(),
+        "so `n == FIB_UNIT` must have gone to `whole` (`:834` is `<`), not `small`"
+    );
+    // The same size through the path it must NOT take, to prove the boundary value above is discriminating and
+    // not a coincidence of two paths agreeing.
+    let mut b = Arena::new();
+    assert!(b.boot());
+    let d = b.state.dedicated(crate::config::FIB_DIRECT_LIMIT);
+    assert!(
+        !d.ptr.is_null(),
+        "dedicated can serve this size, so a wrong comparison would still return non-null"
+    );
+    assert_eq!(d.len, crate::config::FIB_DIRECT_LIMIT, "the wrong path's length at the boundary");
+    unsafe {
+        drain_windows(&mut a.state);
+        drain_windows(&mut b.state);
+        // `w` and `x` exist only for the `:834` differential. `w` is the one that matters: `small` had to
+        // provision a run, so leaving its window mapped would bias a later test's `mapped_bytes` baseline.
+        drain_windows(&mut w.state);
+        drain_windows(&mut x.state);
+    }
+}
+
+#[test]
+fn cadence_advances_only_while_a_standby_exists() {
+    // `:832` is `standby && !(++cadence & 31)`, so the short-circuit makes `cadence` a count of *requests made
+    // while a standby was alive*, not of allocations. Measured: a booted arena with no standby stays at
+    // `cadence=0` after an `allocate`; with a standby, `cadence` went 5 -> 75 over 70 `allocate` calls. A port
+    // that incremented outside the `standby` test returns identical chunks and nothing else would notice; this is
+    // what pins the C++'s short-circuit order. Confirmed by mutation: hoisting the increment fails here.
+    let _s = serialise();
+    let mut a = Arena::new();
+    assert!(a.boot());
+    // The chunk is not the subject here, the counter is, so the return value is deliberately discarded.
+    let _ = a.allocate(FIB_UNIT);
+    assert_eq!(a.state.cadence, 0, "no standby, so no increment (`:832` short-circuits)");
+    assert!(a.state.standby.is_none(), "and a successful full window closes the seam (`:202`)");
+
+    // `prepare_window(8, 0)` is the production way to hold a standby: a partial request returns at `:181` with
+    // the window left on `standby` and no counter moved (measured `touched=1`).
+    assert!(a.state.prepare_window(8, 0), "partial progress still reports success");
+    assert!(a.state.standby.is_some(), "the partial leaves a standby");
+    let before = a.state.cadence;
+    for _ in 0..3 {
+        let _ = a.allocate(FIB_UNIT);
+    }
+    assert_eq!(a.state.cadence, before + 3, "one increment per request with a standby alive");
+    unsafe { drain_windows(&mut a.state) };
+}
+
+#[test]
+fn cadence_fires_prepare_window_at_the_thirty_two_boundary() {
+    // The differential the `& 31` needs. `prepare_window(8, 0)` on a standby at `touched=1` extends it, so the
+    // arm's effect is observable without reaching into internals. Measured:
+    //   cadence 30 -> 31: `touched` 1 -> 6   (the request's own `whole` pass only)
+    //   cadence 31 -> 32: `touched` 1 -> 13  (6 plus 7 from `:832`'s `prepare_window(8)`)
+    // The increment is a *pre*increment (`!(++cadence & 31)`), so it is the post-increment value that is masked.
+    // Both directions are asserted, because a post-increment port fires one request later and would pass a test
+    // that checked only the firing case. Confirmed by mutation: moving the increment after the test fails here.
+    let _s = serialise();
+    for (start, expect_extended) in [(30u32, false), (31u32, true)] {
+        let mut a = Arena::new();
+        assert!(a.boot());
+        assert!(
+            a.state.prepare_window(1, 0),
+            "a one-unit standby, so the cadence arm has work to do"
+        );
+        // SAFETY: the standby `prepare_window` created and has not yet published.
+        let before = unsafe { a.state.standby.unwrap().as_mut() }.touched;
+        assert_eq!(before, 1, "the standby must start below 8 or the arm has nothing to add");
+        a.state.cadence = start;
+        let _ = a.allocate(FIB_UNIT);
+        // SAFETY: same standby, still unpublished, same owner thread.
+        let after = unsafe { a.state.standby.unwrap().as_mut() }.touched;
+        assert_eq!(a.state.cadence, start + 1, "pre-incremented to the masked value");
+        if expect_extended {
+            assert!(
+                after > before + 5,
+                "cadence {start}->{} must reach `prepare_window(8)`, touched={after}",
+                start + 1
+            );
+        } else {
+            assert!(
+                after < 8,
+                "cadence {start}->{} must NOT reach `prepare_window(8)`, touched={after}",
+                start + 1
+            );
+        }
+        unsafe { drain_windows(&mut a.state) };
+    }
+}
+
+#[test]
+fn release_spare_drops_the_retained_mapping() {
+    // `:890`-`:896`: take the owner gate, then `drop_spare()`. Measured: after `purge(w, true)` on a full trimmed
+    // window, `spare.base` is non-null with `bytes=2093056` (`FIB_UNITS * FIB_UNIT`); after `release_spare`,
+    // `spare.base` is null with `bytes=0`.
+    //
+    // The fill has to come from `purge(w, recycle: true)`, because `discard_window` (`arena.rs:1714`) only takes
+    // the backing at `:1756`-`:1761`, which demands `HOT_ENABLED && recycle && w.trim && !frozen && spare empty
+    // && bytes == FIB_UNITS * FIB_UNIT`. Merely a
+    // bare `prepare_window(FIB_UNITS, 0)` gives `bytes=258048` with `trim=false` (both measured) - the arm is
+    // simply not reachable that way. `trim` is set by hand for the same reason `purge_forwards_recycle_to_the_
+    // discard` sets it: the rule that computes `trim` is pinned there, and re-driving nine windows here would test
+    // that rule again rather than this wrapper.
+    //
+    // What this test does NOT establish: that the `owner` acquisition at `:893` happens. Single-threaded, an
+    // acquire and a no-op leave `is_active()` false once the guard drops and change no field, so no in-process
+    // assertion distinguishes them; deleting the `acquire` was confirmed to leave all U7a tests passing. The gate
+    // is ported for fidelity with `:893` and because it is the serialisation point for the real `Arena::free`
+    // callers in U8, where a competing borrower exists to be excluded.
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        assert!(a.state.prepare_window(FIB_UNITS, MAX_RANK), "a full window");
+        let mut w = a.state.windows.expect("the window must be linked");
+        // SAFETY: head window, live, owner thread.
+        let win = w.as_mut();
+        assert_eq!(win.region.bytes, FIB_UNITS * FIB_UNIT, "the shape `:1761` tests for");
+        assert!(
+            a.state.spare.base.is_null(),
+            "the spare must start empty for the arm to be reachable"
+        );
+        win.trim = true;
+        // SAFETY: live window in `a.state.windows`.
+        a.state.purge(win, true);
+        assert!(
+            !a.state.spare.base.is_null() && a.state.spare.base == (*w.as_ptr()).region.base,
+            "recycle: true must hand the region to the spare"
+        );
+        assert_eq!(a.state.spare.bytes, FIB_UNITS * FIB_UNIT, "measured 2093056");
+    }
+    a.release_spare();
+    assert!(a.state.spare.base.is_null(), "`:894` via `drop_spare`");
+    assert_eq!(a.state.spare.bytes, 0);
+    // An empty spare is the normal steady state, so a second call must be a no-op rather than a double unmap.
+    a.release_spare();
+    assert!(a.state.spare.base.is_null(), "idempotent");
+    unsafe { drain_windows(&mut a.state) };
+}
