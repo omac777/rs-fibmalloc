@@ -109,7 +109,8 @@ fi
 # run --from/--to over it, read the rows. So a range implies showing.
 [ "$ranged" = 1 ] && show=1
 
-declare -A LINES=() BEST=()   # basename -> longest line count, and the path that gave it (parent shell only)
+declare -A LINES=() BEST=()   # name -> longest line count and the path that gave it, keyed both by basename
+                                # and by any directory-qualified path as written (parent shell only)
 
 # Longest line count over EVERY path a citation could mean, upstream first then ours - the candidate order of
 # check-citations-sam.sh:151. Taking only the first match was a bug in an earlier draft: a basename that
@@ -137,13 +138,24 @@ resolve_name() {
     done
     ;;
   esac
+  # A path written with directory segments is an explicit statement about which file is meant, and the
+  # basename lookup below cannot honour that: `Cargo.toml` resolves to whichever `Cargo.toml` is longest,
+  # which is not the one the author named. So an exact-path hit wins outright, and only an unqualified
+  # basename is allowed to fall through to the candidate search.
+  if [[ "$1" == */* ]]; then
+    for p in "$root/$1" "$up/$1" "$1"; do
+      [ -f "$p" ] || continue
+      printf '%s\t%s\t%s\t%s\n' "$f" "$(wc -l < "$p")" "$p" "$1"
+      return 0
+    done
+  fi
   for p in "${cands[@]:-}"; do
     [ -n "$p" ] && [ -f "$p" ] || continue
     l=$(wc -l < "$p")
     if [ "$l" -gt "$m" ]; then m=$l; best=$p; fi
   done
   [ "$m" -gt 0 ] || return 0
-  printf '%s\t%s\t%s\n' "$f" "$m" "$best"
+  printf '%s\t%s\t%s\t%s\n' "$f" "$m" "$best" "$1"
 }
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bare-cite-sam.XXXXXX") || exit 2
@@ -157,7 +169,11 @@ for src in "${files[@]}"; do
                           # let a bad citation in this one be "recovered" against a file that one cites
   # Pass 1: every dotted name the file contains (cited or merely mentioned), resolved once each, in THIS shell
   # so the tables survive. ~40 names per file, so the cost is bounded and the subshell trap is avoided.
-  awk -v exts="$exts" -v tokre='[A-Za-z0-9_+-]*[.][A-Za-z]+(:[0-9]+)?' '
+  # The token may carry directory segments (`fibmalloc-core/Cargo.toml:27`). An earlier version of this
+  # regex had no `/` in its character class, so it matched the tail of such a path as a bare filename and
+  # resolved `fibmalloc-core/Cargo.toml:27` against the 24-line root `Cargo.toml`, reporting a true citation
+  # as RANGE_FAIL. Keying by basename hid the collision because two manifests share one basename.
+  awk -v exts="$exts" -v tokre='[A-Za-z0-9_+/.-]*[.][A-Za-z]+(:[0-9]+)?' '
     { rest = $0
       while (match(rest, tokre)) {
         tok = substr(rest, RSTART, RLENGTH); f = tok; sub(/:.*/, "", f)
@@ -165,16 +181,24 @@ for src in "${files[@]}"; do
         if ((" " exts " ") ~ (" " ext " ")) print f
         rest = substr(rest, RSTART + RLENGTH)
       } }' "$src" | sort -u > "$tmp/names"
-  while IFS=$'\t' read -r f m p; do
+  while IFS=$'\t' read -r f m p written; do
     [ -n "${f:-}" ] || continue
-    LINES[$f]=$m; BEST[$f]=$p
+    # The basename entry keeps the longest candidate, which is what bare `:NNN` resolution needs (unchanged
+    # behaviour). The as-written entry is separate, so `fibmalloc-core/Cargo.toml:27` is checked against the
+    # manifest the author actually named even when another file shares its basename.
+    if [[ "$written" == */* ]] && { [ -z "${LINES[$written]+x}" ] || [ "$m" -gt "${LINES[$written]}" ]; }; then
+      LINES[$written]=$m; BEST[$written]=$p
+    fi
+    if [ -z "${LINES[$f]+x}" ] || [ "$m" -gt "${LINES[$f]}" ]; then
+      LINES[$f]=$m; BEST[$f]=$p
+    fi
     printf '%s\t%s\n' "$f" "$m" >> "$tmp/cited_len"
   done < <(while IFS= read -r f; do resolve_name "$f"; done < "$tmp/names")
 
   # Pass 2: emit every citation-shaped token in document order, one per line, prefixed with its line number.
   # A single awk invocation (rather than a pipeline per line) keeps this fast enough to run before every land.
   # Time-of-day strings are blanked first so `07:36` is not read as a citation for line 36.
-  awk -v lo="$lo" -v hi="$hi" -v tokre='[A-Za-z0-9_+-]*[.][A-Za-z]+(:[0-9]+)?|:[0-9]+' '
+  awk -v lo="$lo" -v hi="$hi" -v tokre='[A-Za-z0-9_+/.-]*[.][A-Za-z]+(:[0-9]+)?|:[0-9]+' '
     /citation-check:ignore/ { next }        # prose *about* a bad citation is not a citation to check
     {
       gsub(/[0-9][0-9]?:[0-9][0-9](:[0-9][0-9])?/, " ")     # HH:MM and HH:MM:SS
@@ -241,7 +265,7 @@ for src in "${files[@]}"; do
         continue
         ;;
     esac
-    # Dotted: a filename, optionally qualified with :NNN.
+    # Dotted: a filename (possibly with directory segments), optionally qualified with :NNN.
     f=${tok%%:*}
     ext=" ${f##*.} "
     # An unrecognised extension is C++ member syntax (`r.capacity`, `w.tree`), not a file. Treating it as one
