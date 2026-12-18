@@ -91,7 +91,7 @@ All counts measured on this board, not quoted from a log.
 
 | Target | release | debug |
 |---|---|---|
-| `fibmalloc-core` unit tests | 326 passed, 0 failed | 328 passed, 0 failed |
+| `fibmalloc-core` unit tests | 340 passed, 0 failed | 342 passed, 0 failed |
 | `tests/gate_test.rs` | 11 passed, 0 failed | 11 passed, 0 failed |
 | `tests/mpsc_test.rs` | 11 passed, 0 failed | 11 passed, 0 failed |
 | doc tests | 0 | 0 |
@@ -99,12 +99,12 @@ All counts measured on this board, not quoted from a log.
 The 2-test release/debug difference is not a skip or a failure: `arena_test.rs` has exactly two
 `#[cfg(debug_assertions)]` tests (`window_of_rejects_a_direct_region`, `direct_of_rejects_a_window_region`)
 that assert the narrowing guards panic on a mismatched region tag. Those guards compile away in release, so
-the tests cannot pass there. 328 `#[test]` attributes in `fibmalloc-core/src` name real tests (the 329th hit,
-at `arena.rs:5075`, is prose about the convention, not a test) and the release binary runs 326 of them.
+the tests cannot pass there. 342 `#[test]` attributes in `fibmalloc-core/src` name real tests; a 343rd grep
+hit at `arena.rs:5075` is prose about the convention, not a test, and the release binary runs 340 of them.
 
 The five Rust gate suites live in the workspace repository, not here, and all pass against this commit:
 `citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 33, `disasm_gate_sam` 13, `topology_gate_sam` 12,
-`mutate_gate_sam` 82 - 167 passed, 0 failed, 1 ignored. Full release run including the library above: 515
+`mutate_gate_sam` 82 - 167 passed, 0 failed, 1 ignored. Full release run including the library above: 529
 passed, 0 failed, 1 ignored.
 
 ## Dependencies
