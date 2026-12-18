@@ -59,18 +59,18 @@ tested, and mutation-swept before the next.
   `advance_window`, `sync_ranks`, `untrack_window`, `discard_window`, `evict`.
 * Run list and reclaim machinery: `unlink_run`, `list_run`, `can_reclaim`, `reclaim_for`, `reserve_run`,
   `take_parked`, `park`, `spill_hot`, `store_slot`, `vacate_slot`, `release_run`, `release_run_for`,
-  `publish_run`, `new_small`, `drop_spare`, `purge`, plus `take_slot`, `cache_slot`, `small`.
-* Addressing and classification: `bin`, `whole`, `temporal_key`, `run_at`, `run_at_shared`, `extent`,
-  `hint_index`, `remember_hint`, `window_of`/`direct_of` region narrowing, `account`.
-* `arena_test.rs` (7,956 lines) as a separate module, rather than a `#[cfg(test)] mod tests` inside
+  `publish_run`, `new_small`, `drop_spare`, `purge`, plus `take_slot`, `cache_slot`, `cache_whole`, `small`.
+* Addressing, classification and grants: `bin`, `whole`, `temporal_key`, `run_at`, `run_at_shared`, `extent`,
+  `hint_index`, `remember_hint`, `window_of`/`direct_of` region narrowing, `account`, `dedicated`, `drop_direct`.
+* `arena_test.rs` (8,392 lines) as a separate module, rather than a `#[cfg(test)] mod tests` inside
   `arena.rs`.
 
-**Not landed**, measured by name-matching upstream's member functions against `arena.rs`: **33 of the 74**
+**Not landed**, measured by name-matching upstream's member functions against `arena.rs`: **36 of the 74**
 non-diagnostic functions in `arena.hpp` exist here. (93 two-space-indented top-level lines carry a paren, 6 of
 them data or deleted operators (`:34`, `:39`, `:61`, `:83`, `:862`, `:864`); 87 lines give 78 distinct names once
 the `pop`, `ts_pop` and `freeze` overloads collapse, and 74 after the 4 in `#if defined(ABCMALLOC_DOCTOR_HELP)`.
-The 41 gaps include every allocator entry point: `allocate`, `release`, `boot`, `push`, `pop`, `ts_pop`,
-`resize`, `freeze`, `cache_whole`, `total_usage`, `total_usage_of_class`, `launder`, `present`, `dedicated`,
+The 38 gaps include every allocator entry point: `allocate`, `release`, `boot`, `push`, `pop`, `ts_pop`,
+`resize`, `freeze`, `__hot_pop`, `total_usage`, `total_usage_of_class`, `launder`, `present`, `has_provenance`,
 and the whole remote-drain side (`__remote_push`, `consume`, `drain_inbox`, `drain_remote`, `sync_remote`,
 `pop_overflow`, `__poll_remote`, `__maybe_drain`); one gap, `__arena()`, is already upstream-`= default`.
 
@@ -250,12 +250,12 @@ other module. Where it stands, counted as `unsafe fn` declarations and `unsafe {
 
 | module | `unsafe fn` | `unsafe` blocks | why |
 |---|---|---|---|
-| `region.rs` | 3 | 15 | `mmap`/`munmap`/`mprotect` for address translation |
-| `va.rs` | 2 | 11 | the same syscalls for the VA reservation |
+| `region.rs` | 3 | 12 | `mmap`/`munmap`/`mprotect` for address translation |
+| `va.rs` | 2 | 9 | the same syscalls for the VA reservation |
 | `runs.rs` | 0 | 3 | raw-pointer field access |
 | `gate.rs` | 0 | 2 | `membarrier` |
-| `mpsc.rs` | 8 | 19 | the plain-`usize` consumer cursor, which is the C++ data member |
-| `arena.rs` | 8 | 78 | `NonNull` list surgery |
+| `mpsc.rs` | 6 | 11 | the plain-`usize` consumer cursor, which is the C++ data member |
+| `arena.rs` | 7 | 91 | `NonNull` list surgery |
 
 Every block has a `// SAFETY:` comment. Where a precondition is a property of the caller rather than of the
 function's own arguments, it is stated on the function, because that is where a caller reads it.

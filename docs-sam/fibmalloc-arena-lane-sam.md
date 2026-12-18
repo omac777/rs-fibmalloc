@@ -1784,3 +1784,63 @@ that was skipped.
 The citation repair this required is method, not lane work, and it is recorded in section 12 of the tools workspace
 doc. The short version: adding 102 lines to a file the corpus cites as deep as line 4158 does not require every later
 edit to stay line-neutral, it requires the tool to renumber what it moved, which `fib-citation-sam --shift` now does.
+
+## 22. U5 tail landed, and the `arena.rs:528` claim sections 14 through 18 kept repeating
+
+Sections 16, 17 and 18 each say `cache_whole`, `drop_direct` and `dedicated` are blocked, and section 14 names
+the blocker: `[ValueInitialised]` for `Direct`, with `arena.rs:528`-`:540` quoted as the note that "deliberately
+declines to implement it" and the `runs.rs` `cache_bin` width divergence given as the reason. That is no longer
+what the code says, and part of it was never the reason.
+
+The note at `arena.rs:528`-`:544` on `Direct` was rewritten when the impl landed (`a03e39e`). It no longer
+declines; it explains why the earlier refusal was unfounded: the field set is complete (`region`, `next`, `prev`,
+`capacity`, `cache_bin`, `live`, `temporal`, `deferred`, matching `fib_runs.hpp:308`-`:314` member for member),
+and the only thing the header could be read for that `runs.rs` did not already fix was the `{}` state of each
+member. The impl is at `arena.rs:546` for `ValueInitialised`. The `cache_bin: usize` versus `unsigned` divergence
+is still real and still open: it
+is now recorded as a fidelity gap, not a blocker, because every Rust site uses the Rust size and stays
+self-consistent. It does not gate `dedicated`, and the note says so.
+
+`cache_whole` landed in `e6976f6` (`arena.rs:4310`), and `drop_direct` and `dedicated` in `be96679`
+(`arena.rs:4407` and `:4559`), so all three of the functions the older sections listed as blocked now exist.
+Section 21 already warned that its own framing overstated the blockers, and it was right about `purge`:
+`cache_whole` was not waiting on a function that did not exist, it was waiting on the caller set. Six upstream
+call sites of `purge` were named there, `:487`, `:567`, `:784`, `:921`, `:1000`, `:1321`, and only
+`:567` of those is landed now, inside `cache_whole`.
+
+Four things came out of writing the code that reading the header had not settled.
+
+1. `drop_direct` accounts from `region.bytes`, not from `capacity` and not from `reservation`. Upstream reads
+   `d.bytes` at `arena.hpp:612`-`:613`, and `bytes` is the backed length, the value handed to `__fib_back`.
+   `len`, ported as `Region::reservation`, is the rounded mapping that `__fib_unback` releases; it differs from
+   `bytes` by guard and alignment padding, and `Direct::capacity` differs from both by `FIB_DIAGNOSTIC`. The
+   tests assert `mapped_bytes` and `tier_bytes[4]` move by `region.bytes`, because picking the wrong field
+   skews the totals silently.
+2. `drop_direct` does not clear `live`. `__fib_publish` (`fib_region.hpp:76`-`:89`) writes only the
+   `__fib_regions` directory; the release-store of `live = false` is at `arena.hpp:756`, inside `release`. A
+   descriptor sitting on `idle_direct` is therefore still `live`, and an early test that asserted otherwise was
+   asserting a bug. Reachability comes from the directory and the lists, not from that byte.
+3. `bin(0)` is `u32::MAX`, not a small index. `arena.rs:4183`-`:4189` preserves the C++ signedness deliberately,
+   and `usize::BITS - 0 - 1` wraps through the `i32` intermediate. So `dedicated(0)` is the one input where
+   upstream's own subscript `direct_cache[index]` (`:623`) runs past the 64-entry cache, and the port bounds-checks
+   and refuses instead (`arena.rs:4562`). A draft deviation note had described this as bounding an index that
+   could be at most 63, which made the check look redundant; it is load-bearing.
+4. Two requests in the same bin can come back with different capacities. `bin` is only a power-of-two index:
+   530,000 and 600,000 share bin 19, whose rounding step on this profile is 32,768 bytes, so they round to
+   557,056 and 622,592. That is what makes the `d->capacity >= size` test at `arena.hpp:626` reachable from a
+   cached reuse, and why `dedicated_drops_a_cached_direct_that_is_too_small` is the test that exercises the
+   `:630` path. (700,000 and 715,000 both round to 720,896, so a pair like that would not reach it.)
+
+Reuse behaviour, measured rather than derived: a cached direct of sufficient capacity returns the same chunk
+pointer with no re-accounting; `drop_direct` unpublishes, unlinks from `large`, debits both counters by
+`region.bytes`, unbacks, and pushes the descriptor onto `idle_direct`; and the very next grant tends to pop that
+same descriptor off `idle_direct`, so pointer inequality is not a valid proof of a different object in a test.
+An unmappable request returns an empty chunk, does not touch `mapped_bytes`, does not link into `large`, and
+still parks the descriptor on `idle_direct` via the `:649`-`:655` arm, which is ported as `reclaim_direct`.
+
+Gates for the tail: 340 release and 342 debug library tests, up from 332 and 334 at `cache_whole`; 8 new tests in
+`arena_test.rs` appended after line 8,126, so no existing `arena_test.rs` citation moved. `cargo fmt --check` and
+`cargo clippy --release --all-targets` clean. The shift for the 292-line `arena.rs` insertion moved 12
+coordinates by +292 across the 10 renumbered lines of README and this file, and each renumbered pair was
+re-checked against the moved content with zero mismatches. The drift gate reports 0 changed against the
+baseline.
