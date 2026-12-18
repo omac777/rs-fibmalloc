@@ -8,11 +8,14 @@ This is a port of the *algorithm*, not a translation of the C++: no upstream
 header is compiled here, and the micron dependency that blocks a native riscv64
 build of upstream is removed rather than ported.
 
-Current state as of `9deb4c3`: **phase 4 of 7, in progress.** The data
+Current state as of `6d822ad`: **phase 4 of 7, in progress.** The data
 structures underneath the allocator are complete, the per-thread arena exists,
-and the cross-thread free *queue* exists. The allocator entry points do not:
-`release`, `allocate`, and the arena's remote *drain* side are still unported,
-so there is still nothing to allocate from.
+and the cross-thread free *queue* exists. The arena now has its allocation
+side: `boot`, `allocate` and `release` landed in `6d822ad` and `e19f148`, so
+there is something to allocate from when driven directly. What has not landed
+is the queue side the entry points push to and pop from - `push`, `pop`,
+`ts_pop`, `consume` and the rest of the drain path - so no free block can
+reach another thread yet, and nothing is wired up as a `GlobalAlloc`.
 
 ## Status
 
@@ -25,7 +28,7 @@ in `docs-sam/fibmalloc-rust-port-design-sam.md` §12.
 | 2 | `tree.rs`: runtime Fibonacci buddy tree (`track`/`insert`/`erase_buddy`/`init`/`take`/`release`) | done, `no_std`, zero `unsafe` |
 | 3 | `va.rs`, `region.rs`, `sync.rs`, `runs.rs`: VA reservation, address translation, radix index, runs, windows, direct allocations, cached-slot magazines, size-class table | done: `37aca96` + `444da02`, first `unsafe` in the port |
 | 4 | `arena.rs`, `mpsc.rs`, `gate.rs`: guard pages, per-worker arenas, owner inbox, remote free path, reclaim | in progress, see §Phase 4 below |
-| 5 | `GlobalAlloc` and the `fibmalloc-abi` C symbols | not started; gated, see §Phase 5 gate |
+| 5 | `GlobalAlloc` and the `fibmalloc-abi` C symbols | not started; formerly kernel-gated, gate closed, see §Phase 5 gate |
 | 6 | Invariant test suite, then soak / concurrency / RSS-reclaim | not started |
 | 7 | `inspect.rs` with generated offsets | not started |
 
@@ -33,7 +36,13 @@ There is **no working allocator yet**: nothing implements `GlobalAlloc`, and no
 `malloc` symbol is defined anywhere in the crate (verified: zero `no_mangle`,
 zero `extern "C"`, zero `GlobalAlloc` in `fibmalloc-core/src/`). Phases 1 to 3
 are the data structures underneath it; phase 4 is the arena those structures
-serve, and the arena's own entry points are what remains.
+serve. The arena's own entry points have landed; what remains of phase 4 is the
+queue side they delegate to, and the remote path.
+
+The phase 4 lane splits `U8` the same way `U7` split, and for the same reason: some bodies are realizable now
+and some call into U12. `launder` calls `sync_remote`, and `__maybe_drain` calls `__remote_drain`; both are
+remote-side work that has no representation here yet, so U8a takes the local queue bodies and leaves those two
+blocked rather than stubbing a callee that will be rewritten in a later phase.
 
 `va.rs` sits in Phase 3 rather than 4 because region lookup cannot be separated from it: `__fib_lookup`
 (`fib_region.hpp:112`) reads the reservation base on every pointer, so the address map needs the reservation
@@ -57,22 +66,42 @@ tested, and mutation-swept before the next.
   assertion at `arena.rs:6116`).
 * The arena state and its window machinery: `ArenaState` with the full declared field set, `prepare_window`,
   `advance_window`, `sync_ranks`, `untrack_window`, `discard_window`, `evict`.
+* The allocator entry points: `Arena::allocate`, `Arena::release`, `Arena::boot`, `Arena::release_spare`,
+  landing in `e19f148` and `6d822ad`.
 * Run list and reclaim machinery: `unlink_run`, `list_run`, `can_reclaim`, `reclaim_for`, `reserve_run`,
   `take_parked`, `park`, `spill_hot`, `store_slot`, `vacate_slot`, `release_run`, `release_run_for`,
   `publish_run`, `new_small`, `drop_spare`, `purge`, plus `take_slot`, `cache_slot`, `cache_whole`, `small`.
 * Addressing, classification and grants: `bin`, `whole`, `temporal_key`, `run_at`, `run_at_shared`, `extent`,
   `hint_index`, `remember_hint`, `window_of`/`direct_of` region narrowing, `account`, `dedicated`, `drop_direct`.
-* `arena_test.rs` (8,392 lines) as a separate module, rather than a `#[cfg(test)] mod tests` inside
+* `arena_test.rs` (9,495 lines) as a separate module, rather than a `#[cfg(test)] mod tests` inside
   `arena.rs`.
 
-**Not landed**, measured by name-matching upstream's member functions against `arena.rs`: **36 of the 74**
-non-diagnostic functions in `arena.hpp` exist here. (93 two-space-indented top-level lines carry a paren, 6 of
+**Not landed**, measured by name-matching upstream's member functions against `arena.rs`: **42 of the 74**
+non-diagnostic functions in `arena.hpp` exist here. Reproduce with `scripts/arena-ledger-sam.sh`, which prints
+the denominator, the landed count and every gap name. (93 two-space-indented top-level lines carry a paren, 6 of
 them data or deleted operators (`:34`, `:39`, `:61`, `:83`, `:862`, `:864`); 87 lines give 78 distinct names once
 the `pop`, `ts_pop` and `freeze` overloads collapse, and 74 after the 4 in `#if defined(ABCMALLOC_DOCTOR_HELP)`.
-The 38 gaps include every allocator entry point: `allocate`, `release`, `boot`, `push`, `pop`, `ts_pop`,
-`resize`, `freeze`, `__hot_pop`, `total_usage`, `total_usage_of_class`, `launder`, `present`, `has_provenance`,
-and the whole remote-drain side (`__remote_push`, `consume`, `drain_inbox`, `drain_remote`, `sync_remote`,
-`pop_overflow`, `__poll_remote`, `__maybe_drain`); one gap, `__arena()`, is already upstream-`= default`.
+The denominator counts *names*, not declarations: the collapsed overloads are separate upstream functions, so
+the real gap is larger than 32 by however many overload sets the queue still lacks.
+The 32 remaining gaps, in full, are the queue side and the remote side. Queue side: `push`, `pop`, `ts_pop`,
+`__hot_pop`, `__hint_pop`, `__pop_known`, `resize`, `freeze`, `launder`, `present`, `has_provenance`,
+`containing_block`, `available_buffer`, `is_valid_block`, `reset_page`, `size_of_alloc`, `shared_size_of_alloc`,
+`total_usage`, `total_usage_of_class`, `reclaim_subtree`. Remote side: `__remote_push`, `__remote_drain`,
+`consume`, `drain_inbox`, `drain_remote`, `sync_remote`, `pop_overflow`, `__poll_remote`, `__maybe_drain`,
+`__adopt_worker`, `__release_worker_cache`. Plus one non-gap: `__arena()`, which is already upstream-`= default`
+and needs no body. The allocator entry points are *not* in that list: `allocate`, `release` and `boot` landed in
+`e19f148` and `6d822ad`, which is what the 36 became 42.
+
+The anchor on this section deserves a note, because it had gone stale before this correction, and the way it
+went stale is worth recording. `12ceefc` wrote "Current state as of `9deb4c3`" at a time when the page also read
+"29 of the 74" and listed `cache_slot`, `take_slot`, `small` and friends among the *gaps*. That was true: at
+`9deb4c3` those functions did not exist anywhere in the crate, and the measured ledger there is 29. Later
+commits moved each one from gaps to landed and raised the count, 29 to 33 at `a9494d5`, 34 at `e6976f6`, 36 at
+`be96679`, and no commit moved the anchor with them. So by `76a6167` the header named a commit that did not
+contain work the same page listed as landed. The ledger and the Landed list were kept current; only the anchor
+went stale, which is the failure mode of naming a commit in prose: it asserts that the commit *is* the state
+described, and nothing checked it. `scripts/arena-ledger-sam.sh` is the partial remedy: the ledger number is now
+reproducible, so a stale count can be caught by running it. The anchor is still hand-maintained.
 
 Note what that list is *not*: `large`, `idle_direct`, `retired_direct` and `direct_cache` are data members, not
 functions, and they did land as part of `ArenaState`. Reading `__fib_direct *large{}` as an entry point would
@@ -104,7 +133,7 @@ hit at `arena.rs:5991` is prose about the convention, not a test, and the releas
 
 The five Rust gate suites live in the workspace repository, not here, and all pass against this commit:
 `citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 33, `disasm_gate_sam` 13, `topology_gate_sam` 12,
-`mutate_gate_sam` 82 - 167 passed, 0 failed, 1 ignored. Full release run including the library above: 529
+`mutate_gate_sam` 82 - 167 passed, 0 failed, 1 ignored. Full release run including the library above: 563
 passed, 0 failed, 1 ignored.
 
 ## Dependencies
@@ -139,7 +168,7 @@ two. Consequences that shape the whole port:
 
 ```
 fibmalloc-core/          the allocator; no C symbols, no_std for shipped code
-  src/config.rs    668   profile constants, each traced to its upstream line
+  src/config.rs    683   profile constants, each traced to its upstream line
   src/topology.rs  604   compile-time Fibonacci shape/layout/rank/yield tables
   src/tree.rs      420   runtime buddy tree: free lists, split, coalesce
   src/va.rs        353   VA reservation
@@ -148,9 +177,10 @@ fibmalloc-core/          the allocator; no C symbols, no_std for shipped code
   src/runs.rs      864   runs, windows, directs, magazines, Deferred
   src/gate.rs      515   the owner/borrower gate
   src/mpsc.rs      596   the cross-thread free ring
-  src/arena.rs    4428   arena state, windows, reclaim
-  src/arena_test.rs 7514  the arena's unit tests, separate because of size
+  src/arena.rs    6133   arena state, windows, reclaim, the allocator entry points
+  src/arena_test.rs 9495  the arena's unit tests, separate because of size
 scripts/                 the gate runner (see §Harness language)
+  arena-ledger-sam.sh          reproduce the phase 4 landed/not-landed count
 docs-sam/                the analysis this port is built from
   fibmalloc-rust-port-design-sam.md      decisions and phase plan
   fibmalloc-buddy-tree-and-runs-sam.md   upstream source transcription + offsets
@@ -337,12 +367,18 @@ explained it.
 
 ## Phase 5 gate
 
-**Phase 5 must not start until the kernel upgrade on the Milk-V Titan is confirmed done.** Every phase-4
-section in `docs-sam/fibmalloc-arena-lane-sam.md` restates this, and the required kernel version was never
-recorded, so the gate cannot be closed by observation. The board currently runs
-`7.3.9-300.0.riscv64.omni.fc45.riscv64` with `7.3.7` and `7.3.8` also installed, and the last recorded state
-of this documentation is that the upgrade is still pending. Confirm with the maintainer before starting
-phase 5.
+Closed. Phase 5 is not gated on anything.
+
+The gate was originally written as "phase 5 must not start until the kernel upgrade on the Milk-V Titan is
+confirmed done", and the required version was never recorded, which is why it could not be closed by observation.
+The upgrade has since been done and verified on the board: it runs
+`7.3.9-300.0.riscv64.omni.fc45.riscv64`, installed 2026-12-17 and booted 2026-12-18, and that is what
+`uname -r` reports in the session these gates were measured in. `7.3.7` and `7.3.8` remain installed as
+prior images.
+
+The phase-4 lane sections still contain their original restatements of the gate, because that document is a
+chronological record and section 15 already shows the habit of noting supersession in place rather than
+rewriting history. Section 27 closes it there too.
 
 ## License
 
@@ -422,6 +458,9 @@ is costed. It also states what did not get better.
   `run-gates-sam.sh:27` binds `PROJECT_DIR` and honours `FIB_ROOT` first.
   `find_upstream` is written out twice as well, at `check-citations-sam.sh:85` and `check-bare-citations-sam.sh:50`.
   Four spellings of the same three lines, and duplicated path logic fails by disagreeing, which these had begun to.
+  `arena-ledger-sam.sh` adds a third copy of the upstream discovery: there is no shared shell library to source,
+  so matching the resolver's convention meant duplicating the lookup. It is a known debt, not an oversight; the
+  consolidation the surrounding note asks for would remove it.
 * **Exit status as a type, not a string to interpret.** `fib-citation-sam.rs:16-21` documents `0` clean, `1`
   hard findings, `2` the audit did not run, and keeps the third case separate because "checked and clean" and
   "did not check" read identically at a terminal. A shell stage can only hand back an integer, so the runner

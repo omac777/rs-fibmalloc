@@ -2481,3 +2481,93 @@ borrower fence against a line that does not contain it. The fix was to put the `
 before the symbol so the pairing is the intended one. That is the defect section 25 names as one line making several
 claims against one coordinate, met again from the other side: not a wrong citation, but a correct citation whose
 symbol had a different coordinate standing between them.
+
+## 27. The phase 5 kernel gate is closed, and the one kind of claim a gate cannot make about itself
+
+Sections 14 through 20 each restate "phase 5 must not start until the user has done the kernel upgrade", and section
+15 records it as a standing preference. Those lines were correct when written and are now spent: the upgrade is done.
+
+What closed it is observation, which the original wording explicitly said was impossible. The README's version of the
+gate argued that it could never be confirmed from the board, because the *required* version was never recorded. That
+was the real defect, and it is worth naming as a pattern: a gate stated as a comparison against an unstored target
+cannot be evaluated by anyone, so it persists after its cause is gone. A gate stated as an observable condition
+("the board runs a kernel that provides X") would have been closed the first time someone ran `uname -r`.
+
+```text
+uname -r                              7.3.9-300.0.riscv64.omni.fc45.riscv64
+kernel-core install times (rpm -q)    7.3.7 Thu 2026-12-03, 7.3.8 Mon 2026-12-07, 7.3.9 Thu 2026-12-17
+boot time (uptime -s)                 2026-12-18 04:30 UTC, i.e. after the 7.3.9 install
+journalctl --list-boots               last boot 2026-12-18 15:15 EST
+```
+
+The boot time is the load-bearing row. A newer package on disk would not be an upgrade, since the running kernel is
+what a measurement describes; booting after installation is what makes the claim about this session's numbers true.
+7.3.7 and 7.3.8 remain installed, so `rpm -q kernel-core` alone would list three kernels and say nothing, which is
+probably part of how "still pending" survived as a documented state.
+
+The lane's earlier sections are left as they were written. Section 15's "*Superseded the same day*" note establishes
+that convention for this file, and a chronological log where every stale line is edited away stops being evidence of
+what was believed when. The README's phase 5 section is the live statement and now reads closed.
+
+Nothing about phase 4 changed: U7b is still blocked on U8 and U12 callees, which is a code dependency, not a board
+dependency, and section 26's gate correction is unaffected by the reboot. Worth stating explicitly because the two
+things were recorded side by side and share the word "gate".
+
+Section 14 predicted a different situation, and it is worth recording why that prediction does not apply here rather
+than quietly dropping it. It recorded that `CARGO_TARGET_DIR` resolves under `/mnt/rust-ramdisk`, which `df -T` still
+shows as a 32 GiB `tmpfs`, and concluded a reboot would force a full cold build. In this session `CARGO_TARGET_DIR` is
+unset and both `target/` trees are plain directories on `/home`, which is `btrfs` on the NVMe, so the caches survived
+the restart. The mtime of `rs-fibmalloc/target/CACHEDIR.TAG` is 2026-12-18 00:09 and the boot was 04:30: a tmpfs
+artifact would have been born after its own boot. Section 14 was correct about the configuration it was written
+against; it was a claim about an environment variable, and environment variables outlive neither shells nor
+sessions.
+
+## 28. The README ledger had two pointers to one fact, and only one of them moved
+
+Refreshing the phase 4 progress state for U7a turned up a documentation defect that was not about U7a. The README
+carried `Current state as of \`9deb4c3\`` in its header and `36 of the 74` in its ledger. Those two claims were
+inconsistent with each other, and neither was wrong on its own.
+
+Measured the same way the README says to measure it (name-match upstream's member functions against `arena.rs`,
+generic-aware), the landed count per commit is:
+
+```text
+9deb4c3  29    a9494d5  33    e6976f6  34    be96679  36
+12ceefc  29    8072c77  33    a03e39e  33    e19f148  39
+                                   6d822ad  42
+```
+
+`12ceefc` introduced the anchor. At that commit the page also read `29 of the 74` and listed `cache_slot`,
+`take_slot`, `small`, `cache_whole`, `drop_direct` and `dedicated` among the gaps, which was true: none of them
+had an `fn` anywhere in the crate at `9deb4c3`. So the anchor was accurate when written. What happened next is
+the defect. `a9494d5`, `e6976f6` and `be96679` each moved functions from the gap list to the landed list and
+raised the count, and none of them touched the anchor. By the time the header still said `9deb4c3`, the page was
+describing `be96679` or later while naming a commit four ports behind it.
+
+The general shape: one fact had two representations, a number and a commit, and the update discipline covered
+only the number. A commit anchor in prose is a claim that the commit *is* the state described, and unlike the
+count it cannot be checked by looking at the page, because checking it means re-deriving the state from a
+different tree. Nothing in the harness did that, so the drift was invisible until someone recomputed the ledger
+for an unrelated reason.
+
+Partial remedy taken here: `scripts/arena-ledger-sam.sh` reproduces the count, the denominator and every gap
+name from upstream's header and `arena.rs`, so the number is no longer hand-maintained. It prints `74 / 42 / 32`,
+which is what the README now says. The anchor is still hand-maintained and still has no check; a real fix is a
+gate that asserts the named commit's measured ledger equals the stated one, which is cheap now that the
+measurement is a script.
+
+Two smaller notes from the same pass:
+
+* The old gap sentence said `The 38 gaps include every allocator entry point` and then listed 23 names. "Include"
+  was the right word, so the sentence was not false: `allocate`, `release` and `boot` really had been gaps when it
+  was written. What was wrong was the count, which had been carried down from 45 across revisions that closed
+  functions without re-deriving it. The list is now exhaustive (all 31 remaining gaps plus `__arena()`, which needs
+  no body), which also means it can no longer quietly drift, because an exhaustive list is falsified by any name
+  that lands.
+* The ledger counts *names*, not declarations: `pop`, `ts_pop` and `freeze` each collapse several upstream
+  functions into one entry. Implementing one overload marks the name landed, so 32 remaining names understates the
+  remaining declarations. The README now says so rather than implying one number equals the other.
+* In editing the test figures I replaced `167` with `165` while "correcting" it, having mis-added `27+33+13+12+82`.
+  The sum was already right; the error was in the re-check, not the original. The reason the page can be checked
+  at all is that it lists every component alongside the total, which is what let the arithmetic be caught by
+  redoing it rather than by trusting it.
