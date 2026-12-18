@@ -176,8 +176,8 @@ upstream rather than against the assertion: `discard_window` is *not* supposed t
 - Every production teardown evicts first, because the cached references (`hot`, `recent`, the class lists, the
   hint table) live on the arena, not on the window. Upstream `purge` (`arena.hpp:1325`-`:1332`) is literally
   `evict(w)` then `discard_window(w, recycle)`; ours evicts the whole window before releasing its runs
-  (`arena.rs:2834`-`:2843`), and `release_run` clears `hot` on the identity test
-  (`arena.rs:2194`) before its discard arm.
+  (`arena.rs:2859`-`:2868`), and `release_run` clears `hot` on the identity test
+  (`arena.rs:2219`) before its discard arm.
 - The test helper called `discard_window` *without* the evict, which no production path does. So the helper
   diverged from the very teardown it exists to mirror, and left `hot.run` (and the magazines, lists and hints)
   naming pages it had just unmapped.
@@ -320,7 +320,7 @@ run as of the commit this section was written in.
 
 Section 17 of the lane doc records a workaround this crate should never have needed: an `arena.rs` comment edit
 was deliberately kept a 2-for-2 line swap so that `drifted=0` could survive, and the file was described as cited
-"as far down as `arena.rs:4056`". That constraint is a symptom, not a property of the code. Any net insertion
+"as far down as `arena.rs:4081`". That constraint is a symptom, not a property of the code. Any net insertion
 into a cited file invalidates every later coordinate in the corpus, and the corpus cites `arena.rs` well past
 3786 today, so the real options were either to keep making edits line-neutral forever or to give the tool a way
 to renumber itself. It has the second one now.
@@ -355,7 +355,7 @@ looked like correct behaviour:
 - Citing files spread over two repositories. Library sources resolved against the workspace repo, so the
   changed-line rule silently never fired for `arena.rs`, the file being inserted into.
 
-Unicode dashes matter independently of all of this. `arena.rs:918–:929` with an en dash was previously truncated
+Unicode dashes matter independently of all of this. `arena.rs:943–:954` with an en dash was previously truncated
 at the first number, so the second coordinate in that range was invisible to the audit: it could not be reported
 drifted, and it could not be repaired. The Linux corpus this tool reads is UTF-8 throughout, so recognising `–`
 and `—` is parsing the input, not tolerating a stylistic preference.
@@ -384,7 +384,7 @@ A shift is arithmetic and cannot see whether a citation still means what the pro
 `parse_fn_sig` said the range 3846-3852 of `arena.rs` contains the doc comment quoting `temporal_key`'s
 signature; the repair dutifully produced 3948-3954, which is equally wrong, because the range was executable code
 at every baseline this file has had. The anchor check had been reporting that as an `AnchorMiss` all along and the
-number was never the problem: the sentence needed the fence at `arena.rs:4168-4177`, which is the only place
+number was never the problem: the sentence needed the fence at `arena.rs:4193-4202`, which is the only place
 `arena.rs` quotes the signature. Repoint such a citation by reading the prose against the target; the numeric
 repair is the easy half and it is not evidence that the claim is true.
 

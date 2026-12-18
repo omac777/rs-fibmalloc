@@ -169,7 +169,7 @@ Re-run it rather than trusting this table; the command is in §11.
 | 1170–1176 | `total_usage_of_class<Sz>` | U9 | atomics, §3 |
 | 1179–1182 | `__available_buffer` | U9 | atomics, §3 |
 | 1185–1217 | `resize` | U10 | port; owns a gate for the whole body |
-| 1221–1256 | `evict` | U3 | port (pulled forward; `reclaim_for` calls it at `arena.rs:2834`) |
+| 1221–1256 | `evict` | U3 | port (pulled forward; `reclaim_for` calls it at `arena.rs:2859`) |
 | 1259–1282 | `freeze(byte*)` | U11 | port; takes `Exclusive` |
 | 1285–1288 | `freeze(chunk)` | U11 | port |
 | 1291–1294 | `freeze(byte*, usize)` | U11 | port |

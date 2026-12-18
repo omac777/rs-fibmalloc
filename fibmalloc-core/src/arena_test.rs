@@ -762,8 +762,8 @@ fn account_stores_the_value_it_is_given() {
 /// `discard_window` is *not* self-sufficient, though, and neither is it supposed to be: upstream's `purge`
 /// (`:1325`-`:1332`) is `evict(w)` followed by `discard_window(w)`, and `discard_window` itself never touches `hot`.
 /// The cached references live on the arena, not the window, so forgetting them is a separate step that every
-/// production path performs: `reclaim_for` evicts whole before releasing runs (`arena.rs:2832`), and `release_run`
-/// clears `hot` on the identity test (`arena.rs:2194`) before its discard arm. A helper that discarded without
+/// production path performs: `reclaim_for` evicts whole before releasing runs (`arena.rs:2857`), and `release_run`
+/// clears `hot` on the identity test (`arena.rs:2219`) before its discard arm. A helper that discarded without
 /// evicting therefore unmapped pages that `hot.run`, the `recent` magazines, the class lists and the hint table
 /// could still name, and the dangling `hot` then escaped into whatever test ran next. That is the whole of the
 /// `whole_refuses_a_rank_past_the_tables` failure: the guard under test is fine, the *previous* drain left
@@ -771,8 +771,8 @@ fn account_stores_the_value_it_is_given() {
 /// rather than a port bug.
 ///
 /// So each window gets the production `evict(w, true, 0, 0)` first. `whole` is `true` because the window is going
-/// away entirely, which is also what makes the `first`/`end` pair irrelevant (`arena.rs:2390` overrides `end` from
-/// the layout), and it is the same argument `reclaim_for` uses at `arena.rs:2832`. Evicting also clears the hint
+/// away entirely, which is also what makes the `first`/`end` pair irrelevant (`arena.rs:2415` overrides `end` from
+/// the layout), and it is the same argument `reclaim_for` uses at `arena.rs:2857`. Evicting also clears the hint
 /// table, which the helper could not do safely by hand: the table stores a run pointer with nothing naming its
 /// window.
 ///
@@ -3334,7 +3334,7 @@ fn evict_takes_the_rank_from_the_node_and_not_the_run() {
     // `:1241` is `auto rank = __fib_topology.nodes[r.node].rank;`, and this port follows it at `:2497`, even
     // though `Run::rank` carries the same value for any run `reserve_run` built (`:331`). The two tests
     // below are what makes that a real choice rather than a comment: a run whose `rank` field disagrees
-    // with its node is handled under the *node's* rank. `park` reads `r.rank` (`arena.rs:1980`), so the
+    // with its node is handled under the *node's* rank. `park` reads `r.rank` (`arena.rs:2005`), so the
     // disagreement is reachable through the public API and is not a hand-fabricated state.
     // SAFETY: one live window; every pointer addresses an element of its inline array.
     unsafe {
@@ -3816,7 +3816,7 @@ fn reclaim_for_does_not_discard_the_window_it_releases() {
     // `:289` is `release_run(r, false)`. Upstream reclaims a whole sheet and *keeps* it: the next
     // `prepare_window` can grant from it again, and discarding mid-reclaim would also unlink the very
     // window whose `runs[]` the loop is still indexing. The flag is only observable past
-    // `WINDOW_LIMIT` (`arena.rs:2288`), because `discard_idle` ANDs the count test - which is why the
+    // `WINDOW_LIMIT` (`arena.rs:2313`), because `discard_idle` ANDs the count test - which is why the
     // release test above can leave `window_count` at 0 without hiding a flipped flag. Force the count
     // over the limit (same technique `release_run_discards_the_window_only_past_a_strict_count_limit`
     // uses for the `:430` comparison, and for the same reason: a hand-set count tests the comparison
@@ -4248,7 +4248,7 @@ fn reserve_run_rejects_a_rank_no_window_can_satisfy_in_debug() {
     // both profiles must reject, with different messages, and neither passes vacuously.
     // Without `should_panic` an earlier draft of this test ran the debug assert *and*
     // survived because the caller ignored the panic. Here the panic is the point: it is the
-    // proof that `debug_assert` at arena.rs:2911 actually fires for the grant entry too.
+    // proof that `debug_assert` at arena.rs:2936 actually fires for the grant entry too.
     let _ = st.reserve_run(MAX_RANK + 1);
     // Unreachable in both profiles; the drain keeps a hypothetical non-panicking profile
     // from leaking the mapped window into the next test's `mapped_bytes` baseline.
@@ -4811,7 +4811,7 @@ fn vacate_slot_leaves_an_already_listed_run_on_the_list_once() {
         assert_eq!((*r.as_ptr()).used, 1, "used 2 -> 1");
         assert!(st.vacant[1].is_none(), "not emptied, so no representative was filed");
         // `:480` is gated on `!listed`. Re-listing a run that is already linked would make it its
-        // own successor and predecessor (`list_run` is unconditional by design, `arena.rs:1854`),
+        // own successor and predecessor (`list_run` is unconditional by design, `arena.rs:1879`),
         // dropping the old head's prefix - so the self-loop is the exact signature of the gate
         // being gone, and the null neighbours here are what prove the gate held.
         assert!((*r.as_ptr()).next.is_none(), "not re-listed: no self-loop");
@@ -4835,7 +4835,7 @@ fn vacate_slot_skips_an_out_of_range_class() {
         (*r.as_ptr()).cls = FIB_CLASSES as u8;
         (*r.as_ptr()).used = 1;
         (*r.as_ptr()).retired = 0;
-        // Unlisted, so the `:480` branch reaches `list_run`, which has its own bound (`arena.rs:1857`)
+        // Unlisted, so the `:480` branch reaches `list_run`, which has its own bound (`arena.rs:1882`)
         // and returns without touching `active[129]`. A listed run would instead make the teardown
         // helper index `active` by the same out-of-range class.
         (*r.as_ptr()).listed = false;
@@ -5247,7 +5247,7 @@ fn publish_run_clamps_a_span_that_would_leave_the_window() {
 #[test]
 fn publish_run_is_idempotent_and_release_run_retracts_it() {
     // The publish/retract pair. `release_run` stores 0 across the *same* span computed the same way
-    // (`arena.rs:2215`-`:2219`), so the two must agree on which pages they own or a release would leave
+    // (`arena.rs:2240`-`:2244`), so the two must agree on which pages they own or a release would leave
     // markers behind. Publishing twice is what the upstream code never does but this pair must survive.
     let _s = serialise();
     let mut st = ArenaState::new();
@@ -5527,7 +5527,7 @@ fn new_small_credits_tier_bytes_by_the_whole_extent() {
         assert_eq!(bytes, 12288, "setup: 3 units");
         assert_eq!(st.tier_bytes[1].load(Ordering::Relaxed), bytes, "charged to the run's tier");
         assert_eq!(st.tier_bytes[0].load(Ordering::Relaxed), 0, "no other tier moved");
-        // `reserve_run` debits `free_pages` by the same extent (`arena.rs:3106`-`:3112`).
+        // `reserve_run` debits `free_pages` by the same extent (`arena.rs:3131`-`:3137`).
         let free = st.free_pages.load(Ordering::Relaxed);
         let win_pages = (*w).region.bytes / FIB_UNIT;
         assert_eq!(free, win_pages - units, "free_pages = window pages minus this grant's units");
@@ -5622,7 +5622,7 @@ fn new_small_records_one_hint_per_page_of_the_grant() {
 #[test]
 fn new_small_leaves_the_run_unmarked_for_any_other_state() {
     // What `new_small` must *not* do. Upstream initialises exactly the twelve fields at `:442`-`:451`
-    // and nothing else; the run arrives from `reserve_run`, which value-initialises it (`arena.rs:3098`).
+    // and nothing else; the run arrives from `reserve_run`, which value-initialises it (`arena.rs:3123`).
     // So `used`, `retired`, `dead`, `live`, `parked`, `trim` and the list back-links other than
     // `list_run`'s own must all still be at their grant-time values. A stray write here would make a
     // fresh run look partly consumed to the reclaim paths.
@@ -5732,7 +5732,7 @@ fn publish_run_refuses_the_nil_node_zero() {
     // node 0 would publish sizes[0] = 1 page at `at = 0` with marker 1. That
     // is a *valid-looking* publish: it would claim a run begins at page 0 when the run begins
     // somewhere else entirely, which is exactly the corruption `release_run` refuses node 0 for at
-    // `arena.rs:2158`-`:2162`.
+    // `arena.rs:2183`-`:2187`.
     let _s = serialise();
     let mut st = ArenaState::new();
     unsafe {
@@ -6726,7 +6726,7 @@ impl BackedWindow {
     }
 
     /// Write the publish marker for a run starting at page `at` and spanning `units` pages, exactly as
-    /// `publish_run` (`arena.rs:3445`) does: the value `at + 1` across `[at, at + units)`.
+    /// `publish_run` (`arena.rs:3470`) does: the value `at + 1` across `[at, at + units)`.
     fn mark(&mut self, at: usize, units: usize) {
         for slot in &mut self.w.start[at..at + units] {
             slot.store((at + 1) as u16, Ordering::Relaxed);
@@ -7009,9 +7009,9 @@ fn window_of_walks_back_to_the_enclosing_window() {
     );
 }
 
-/// `Direct` is the other half. The type has no constructor (`runs.rs:555` has no `impl Direct`, and the
-/// `ValueInitialised for Direct` blocker at `arena.rs:528` is open), so this test builds one from a field
-/// literal, which needs no change to `runs.rs` and is not a claim about what a production constructor should do.
+/// `Direct` is the other half. `runs.rs:555` still has no `impl Direct`, so this test builds its value from
+/// a field literal, which needs no change to `runs.rs` and claims nothing about a production constructor.
+/// The `{}` state itself is settled by `impl ValueInitialised for Direct` at `arena.rs:546`, not here.
 /// A literal is used instead of casting raw bytes because Miri rejected that: the earlier draft leaked a
 /// `vec![0u8; size_of::<Direct>()]` and cast it, and Miri reported "accessing memory based on pointer with
 /// alignment 4, but alignment 8 is required" - byte storage cannot carry `Direct`'s alignment, so the very first
@@ -7128,8 +7128,8 @@ fn lookup_then_narrow_reaches_the_published_window() {
 // `lookup_then_narrow_reaches_the_published_window` is: Miri refuses the `PROT_NONE` arena mapping.
 
 /// A `Direct` with its region tagged and based, for the extent tests that need a live large grant without
-/// going through `dedicated` (still blocked on `ValueInitialised for Direct`). A literal rather than a cast of
-/// byte storage, for the alignment reason recorded in `direct_of_walks_back_to_the_enclosing_direct`.
+/// `dedicated`, which would need a real mapping for each one. A literal rather than a cast of byte storage,
+/// for the alignment reason recorded in `direct_of_walks_back_to_the_enclosing_direct`.
 fn direct_fixture(base: *mut u8, capacity: usize, live: bool) -> Box<Direct> {
     let mut d = Box::new(Direct {
         region: Region::new(),
@@ -7522,7 +7522,7 @@ fn extent_matches_a_published_small_grant() {
 //
 // The tests below drive real grants rather than hand-built windows. `release_setup` cannot be used: it constructs a
 // `Window` with `Box::new` and never links it into `st.windows`, and `discard_window` debug-asserts list membership
-// (`arena.rs:1693`) because it unlinks and unmaps. So every purge test goes through `whole`, which calls
+// (`arena.rs:1718`) because it unlinks and unmaps. So every purge test goes through `whole`, which calls
 // `reserve_run`, which calls `prepare_window`, and lands on a genuinely linked window.
 //
 // Measured facts these tests rely on, from `whole` on a fresh arena (not assumed, probed):
@@ -7927,7 +7927,7 @@ fn cache_slot_purges_a_trimming_window_the_free_empties() {
         // Deliberately *not* asserted: the run's own vacancy bits. `purge` does not clear them, and the
         // C++ does not either. That is safe rather than sloppy, because a page handed back to the tree is
         // fully re-initialised before it can be granted again - `reserve_run` writes `*r = Run::new()`
-        // (`arena.rs:3098`, `Run::new()`), which erases a recycled run's vacant_bits, used, listed and parked
+        // (`arena.rs:3123`, `Run::new()`), which erases a recycled run's vacant_bits, used, listed and parked
         // together. A run that is no longer in a live window has no reachable stale state.
     }
 }
