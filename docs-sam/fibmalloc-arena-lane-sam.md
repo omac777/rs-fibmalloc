@@ -2372,3 +2372,112 @@ to test produces a number that describes the wrong thing.
 Three clippy warnings were fixed on the way. The allocate method is `#[must_use]` and three test call sites
 discarded the result; those tests are about a counter, not a chunk, so an explicit void binding is the honest
 spelling. Silently dropping the attribute would have hidden that the return value is ignored on purpose.
+
+## 26. The U7a gate that U7a broke: an emitted count was being called a source count
+
+Section 25's numbers were all correct and nothing it claimed was false. What it did not cover was the workspace gate
+suite, because it lists only the gates that run inside the repository: fmt, the two test profiles, clippy, and the
+three citation tools. `citation_gate_sam`, `bare_gate_sam`, `topology_gate_sam` and `mutate_gate_sam` all passed
+against the U7a submodule when the workspace suite was run. `disasm_gate_sam` failed three tests, so the parent
+pointer was not bumped. It stays at U6b until the correction below is committed, so that no recorded state claims a
+green workspace that was never green.
+
+The failure was not in the allocator. U7a changes nothing about fences. It added three gated entry points, and the
+gate read that as a change in the fence design.
+
+```text
+U6b build   fence rw,rw = 3   sections: Gate::acquire, Gate::try_acquire_exclusive, Gate::exclusive_with_barrier_result
+U7a build   fence rw,rw = 6   the same three, plus Arena::boot, Arena::allocate, Arena::release_spare
+```
+
+Each of those arena sections holds exactly one `fence rw,rw`, which is the body of `Gate::acquire` copied in by the
+inliner, and the U7a build's total is therefore two source expressions and four copies of them. The source has
+always had exactly two: `gate.rs:303` in `owner_barrier`, and `gate.rs:440` on the borrower path. The gate asserted
+the emitted total and its comment described that total as a claim about the source rather than about inlining, which
+is the one thing the measurement showed it was not. The count had been 3 across every build tried before U7a, so the
+claim survived on evidence too thin to support it.
+
+Two details made the mistake easy to make and are worth recording.
+
+First, 3 is not twice 2 by accident but also not 2 plus a barrier site. `gate.rs:303` sits in `owner_barrier` and
+`gate.rs:440` in `Exclusive::new`, and both are unconditionally compiled: the const block at `gate.rs:52` asserts
+`MULTITHREAD_SAFE`, so a profile without it fails to build rather than dropping either fence. The emitted 3 was
+therefore a coincidence of inlining, not a count of three source expressions as the failure text claimed.
+
+Second, a source scan has to look past prose to count. `gate.rs:286` is a comment that quotes `fence(Ordering::SeqCst)`
+verbatim in the act of explaining the barrier, so counting that spelling without excluding comments returns 3 for the
+source as well and appears to confirm the very claim under test. The scan stops at the first column-0 `#[cfg(test)]`,
+skips comment lines, and matches `fence(` and `Ordering::SeqCst` separately so an added `use` does not change the
+result. No production source in this crate opens a `/* */` block comment, and lines starting with `*` are real code
+(`arena.rs:360` dereferences a slot), so the comment rule is line comments only.
+
+The assertion was replaced with what is actually known, splitting the two quantities that had been conflated:
+
+| claim | how it is checked now |
+|---|---|
+| the source declares two `fence(Ordering::SeqCst)` expressions | read from the tree, not the binary; adding a third fails with its coordinates |
+| each emitted `fence rw,rw` is a copy of one of them | provenance: the section's mangled module is gate or arena, nothing else |
+| a body holds its barrier once | exactly one `fence rw,rw` per owning section |
+| no barrier is lost between builds | live total must not fall below the recorded total |
+| the emitted total itself | printed, not pinned |
+
+The recorded artifact keeps its pinned 3, because that is a fact about a checked-in file naming a specific pre-U7a
+rlib, and changing it should be a deliberate act someone notices. The live build no longer has to match it. One row of
+the final gate table should not be read as a weakening: `absent` is 84 in section 25's table and 85 here. The extra
+row is the workspace test path named in the gate-strength correction note further down, which resolves in the
+workspace and not inside this submodule. Naming a sibling crate that way is not new, since section 23 already cites a
+file under `fibmalloc-sam-tools` and that row is one of the 84; it is reported rather than hidden, which is the point.
+
+The provenance anchor is `14fibmalloc_core4gate` rather than a bare `gate`, and the reason is a real section name
+that a loose match accepts: a `runs` function whose signature mentions an arena type contains the substring `5arena`
+without being arena code, so it would be licensed to carry a fence it did not earn.
+
+The fix was then checked against the failure it is supposed to catch, by adding a third `fence(Ordering::SeqCst)` to
+`region.rs` in a public function so it survives codegen. The census test failed and quoted the fence's file and line in
+that temporarily modified tree, which is the behaviour the pinned total used to approximate by accident and now states
+directly. The line number it printed is deliberately not cited as a coordinate here: it belonged to the edited file,
+and the probe was reverted in the same session, so `region.rs` is byte-identical to HEAD and that line now holds
+something else. Citing it would have been a bare coordinate that is in range, passes the gate, and points a reader at
+the wrong text, which is the exact shape section 25 warns about.
+
+Gate-strength doc §4 had the same conflation, in a table that maps each source site to the sections holding it. That
+mapping is correct for the build it measured and wrong as a general claim, so a dated correction was appended rather
+than the table rewritten: the section records that U7a moved the emitted count to 6 with no change to fence code, and
+names the three new owning sections.
+
+The README's docs index said this lane holds "sections 1-20". It had 24 sections when U6b committed, 25 after U7a, and
+26 now, so the range was already wrong at U6b and would have gone wrong again every unit however often it was
+refreshed. It now says append-only, which cannot go stale.
+
+```text
+workspace gate suite against U7a, after the correction
+  citation_gate_sam   27 passed, 0 failed, 1 ignored
+  bare_gate_sam       33 passed, 0 failed
+  disasm_gate_sam     13 passed, 0 failed
+  topology_gate_sam   12 passed, 0 failed
+  mutate_gate_sam     82 passed, 0 failed
+```
+
+The repository's own gates were rerun on the corrected tree. They are unchanged where the correction should not reach
+them, and moved only by the citations this section and the gate-strength note added. The four citation rows below are
+self-referential, since the tools count citations in this file too, so they were written last, after the prose was
+final; a further edit that adds or removes a coordinate moves them again.
+
+```text
+cargo fmt --check            clean
+debug --lib                  376 passed, 0 failed
+release --lib                374 passed, 0 failed
+clippy --all-targets         0 warnings
+check-bare-citations-sam.sh  6251 citations, 0 range failures   (was 6239)
+check-citations-sam.sh       3267 citations, out_of_range 0, unvendored 376, absent 85, quote_spans 445,
+                             quote_mismatch 104                 (was 3253, absent 84, quote_spans 444)
+fib-citation-sam             exit 0, hard 0, soft 556           (was soft 554)
+fib-citation-sam --drift     0 changed over 961 compared        (was 946)
+```
+
+`quote_mismatch` landing back on 104 took a rewording. The first draft of the paragraph above put `MULTITHREAD_SAFE`
+after the coordinate `gate.rs:440` in the same sentence, and the quote gate paired them, reading a claim about the
+borrower fence against a line that does not contain it. The fix was to put the `gate.rs:52` coordinate immediately
+before the symbol so the pairing is the intended one. That is the defect section 25 names as one line making several
+claims against one coordinate, met again from the other side: not a wrong citation, but a correct citation whose
+symbol had a different coordinate standing between them.

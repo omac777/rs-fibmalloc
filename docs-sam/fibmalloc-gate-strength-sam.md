@@ -377,6 +377,21 @@ at `gate.rs:460`, so they are production code. The two borrower entry points dif
 that one injects the barrier outcome, which is why the same `Exclusive::new` fence appears
 twice.
 
+> **Corrected after U7a.** This section reported the emitted `fence rw,rw` count of 3 as
+> though it were the source-level count, and `fibmalloc-sam-tools/tests/disasm_gate_sam.rs`
+> asserted it. It is not: the source has two `fence(Ordering::SeqCst)` expressions and the
+> build has however many inlined copies of them land in separate sections. U7a settled the
+> question by adding `Arena::boot`, `Arena::allocate` and `Arena::release_spare`, each of
+> which takes the gate. No fence code changed, and the emitted count went 3 to 6, because
+> `Gate::acquire`'s barrier now also emits into three arena sections
+> (`.text...5arenaNtB5_5Arena4boot`, `...5Arena8allocate`, `...5Arena13release_spare`). The
+> table above is therefore right about instances for *its* build and wrong as a general
+> claim: instance counts are a property of inlining, not of the source. What the gate
+> asserts now is the source expression count (2, read from the text), plus a provenance
+> rule that every emitted `rw,rw` sits in a gate or arena section, exactly one per section.
+> The recorded artifact keeps its 3, because it is a signed record of the pre-U7a rlib
+> named in its header, not a claim about later builds.
+
 The owner side, `Gate::acquire` section, `a0` = `&self`, and the three fields by byte offset:
 `borrowers` (`gate.rs:119`) at byte 0, `active` (`gate.rs:133`) at byte 1, `requested`
 (`gate.rs:135`) at byte 2 - the four 1-byte fields are asserted at `gate.rs:470`. Loads,

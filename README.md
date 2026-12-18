@@ -157,7 +157,7 @@ docs-sam/                the analysis this port is built from
   fibmalloc-micron-dependency-sam.md     what replaces the micron dependency
   fibmalloc-test-invariants-sam.md       the invariant suite to be ported
   fibmalloc-arena-plan-sam.md            phase 4 unit decomposition
-  fibmalloc-arena-lane-sam.md            phase 4 per-unit findings, sections 1-20
+  fibmalloc-arena-lane-sam.md            phase 4 per-unit findings, append-only
   fibmalloc-arena-config-sam.md          the riscv64 profile, field by field
   fibmalloc-phase4-ordering-sam.md       the weak-memory ordering audit
   fibmalloc-gate-lane-sam.md             gate.rs findings
