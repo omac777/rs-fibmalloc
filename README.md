@@ -59,20 +59,20 @@ tested, and mutation-swept before the next.
   `advance_window`, `sync_ranks`, `untrack_window`, `discard_window`, `evict`.
 * Run list and reclaim machinery: `unlink_run`, `list_run`, `can_reclaim`, `reclaim_for`, `reserve_run`,
   `take_parked`, `park`, `spill_hot`, `store_slot`, `vacate_slot`, `release_run`, `release_run_for`,
-  `publish_run`, `new_small`, `drop_spare`, `purge`.
+  `publish_run`, `new_small`, `drop_spare`, `purge`, plus `take_slot`, `cache_slot`, `small`.
 * Addressing and classification: `bin`, `whole`, `temporal_key`, `run_at`, `run_at_shared`, `extent`,
   `hint_index`, `remember_hint`, `window_of`/`direct_of` region narrowing, `account`.
-* `arena_test.rs` (7,750 lines) as a separate module, rather than a `#[cfg(test)] mod tests` inside
+* `arena_test.rs` (7,956 lines) as a separate module, rather than a `#[cfg(test)] mod tests` inside
   `arena.rs`.
 
-**Not landed**, measured by name-matching upstream's member functions against `arena.rs`: **30 of the 74**
-non-diagnostic functions in `arena.hpp` exist here. (93 two-space-indented top-level lines carry a paren, 79
-unique names remain once the one data declaration `alignas(64) run_hint hints[hint_count]` is dropped, and 74
-after the ctor/dtor pair and the three `ABCMALLOC_DOCTOR_HELP` diagnostics the profile does not compile.)
-The 44 gaps include every allocator entry point: `allocate`, `release`, `boot`, `push`, `pop`, `ts_pop`,
-`resize`, `freeze`, `small`, `cache_slot`, `take_slot`, `cache_whole`, `total_usage`, `total_usage_of_class`,
-`launder`, `present`, `dedicated`, and the whole remote-drain side (`__remote_push`, `consume`, `drain_inbox`,
-`drain_remote`, `sync_remote`, `pop_overflow`, `__poll_remote`, `__maybe_drain`).
+**Not landed**, measured by name-matching upstream's member functions against `arena.rs`: **33 of the 74**
+non-diagnostic functions in `arena.hpp` exist here. (93 two-space-indented top-level lines carry a paren, 6 of
+them data or deleted operators (`:34`, `:39`, `:61`, `:83`, `:862`, `:864`); 87 lines give 78 distinct names once
+the `pop`, `ts_pop` and `freeze` overloads collapse, and 74 after the 4 in `#if defined(ABCMALLOC_DOCTOR_HELP)`.
+The 41 gaps include every allocator entry point: `allocate`, `release`, `boot`, `push`, `pop`, `ts_pop`,
+`resize`, `freeze`, `cache_whole`, `total_usage`, `total_usage_of_class`, `launder`, `present`, `dedicated`,
+and the whole remote-drain side (`__remote_push`, `consume`, `drain_inbox`, `drain_remote`, `sync_remote`,
+`pop_overflow`, `__poll_remote`, `__maybe_drain`); one gap, `__arena()`, is already upstream-`= default`.
 
 Note what that list is *not*: `large`, `idle_direct`, `retired_direct` and `direct_cache` are data members, not
 functions, and they did land as part of `ArenaState`. Reading `__fib_direct *large{}` as an entry point would
@@ -91,7 +91,7 @@ All counts measured on this board, not quoted from a log.
 
 | Target | release | debug |
 |---|---|---|
-| `fibmalloc-core` unit tests | 319 passed, 0 failed | 321 passed, 0 failed |
+| `fibmalloc-core` unit tests | 326 passed, 0 failed | 328 passed, 0 failed |
 | `tests/gate_test.rs` | 11 passed, 0 failed | 11 passed, 0 failed |
 | `tests/mpsc_test.rs` | 11 passed, 0 failed | 11 passed, 0 failed |
 | doc tests | 0 | 0 |
@@ -99,12 +99,12 @@ All counts measured on this board, not quoted from a log.
 The 2-test release/debug difference is not a skip or a failure: `arena_test.rs` has exactly two
 `#[cfg(debug_assertions)]` tests (`window_of_rejects_a_direct_region`, `direct_of_rejects_a_window_region`)
 that assert the narrowing guards panic on a mismatched region tag. Those guards compile away in release, so
-the tests cannot pass there. 321 `#[test]` attributes in `fibmalloc-core/src` name real tests (the 322nd hit,
-at `arena.rs:4658`, is prose about the convention, not a test) and the release binary runs 319 of them.
+the tests cannot pass there. 328 `#[test]` attributes in `fibmalloc-core/src` name real tests (the 329th hit,
+at `arena.rs:4658`, is prose about the convention, not a test) and the release binary runs 326 of them.
 
 The five Rust gate suites live in the workspace repository, not here, and all pass against this commit:
 `citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 33, `disasm_gate_sam` 13, `topology_gate_sam` 12,
-`mutate_gate_sam` 82 - 167 passed, 0 failed, 1 ignored. Full release run including the library above: 508
+`mutate_gate_sam` 82 - 167 passed, 0 failed, 1 ignored. Full release run including the library above: 515
 passed, 0 failed, 1 ignored.
 
 ## Dependencies
