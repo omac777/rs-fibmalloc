@@ -7748,3 +7748,209 @@ fn purge_forwards_recycle_to_the_discard() {
         drain_windows(&mut st);
     }
 }
+
+// ========================================================================= U4 tail: cache_slot / take_slot / small
+//
+// The three close the small grant path: `small` picks the run, `take_slot` cuts a slot out of it, `cache_slot`
+// returns one. They are driven through real grants, for the reason the purge tests above give - `cache_slot`
+// can reach `purge`, which unmaps, so a hand-built window would fail `discard_window`'s list-membership
+// assertion instead of testing anything.
+//
+// Measured on this board before being asserted (probed, not reasoned, because two of these three numbers are
+// not what the arithmetic in `arena.hpp` suggests at a glance):
+//   - class 41 grants capacity 1312, **stride 1312**, slots **24**, magazine 20, tier 1.
+//   - class 3  grants capacity 96,   stride 96,    slots **42**.
+//   The stride equals the capacity rather than capacity-plus-header because `FIB_HEAD` and `FIB_RZ` are both 0
+//   on this profile (`config.rs`), so `stride_for` rounds `cls * 32` up from a zero header. The slot count is
+//   then `bytes / stride` of the granted run, which is why it is *not* 128 or the obvious `pages * unit / stride`.
+//   - a run granted on a fresh arena has `trim == false` and its window has `live_objects == 0`, because
+//     `prepare_window` sets trim only after eight windows over the initial count (`arena_test.rs:1017`). So
+//     `Run::set` reports "not empty" for every free and `cache_slot` takes the caching arm by construction
+//     unless a test forces the state.
+
+#[test]
+fn small_grants_the_first_slot_of_a_new_run_and_lists_it() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.small(41, 40);
+        assert!(!c.ptr.is_null(), "a fresh class is served by a new grant");
+        assert_eq!(c.len, 1312, "the length is the run capacity, not the 40 bytes requested");
+        let r = st.active[41].expect(":515 leaves a run with free slots on the list");
+        assert_eq!((*r.as_ptr()).address.cast_const(), c.ptr, "slot 0 is the payload base");
+        assert_eq!((*r.as_ptr()).used, 1, ":514 counted the one live slot");
+        assert!((*r.as_ptr()).has(0), ":513 marked slot 0 live");
+        assert!(!(*r.as_ptr()).has(1), "and only slot 0");
+        // allowed(0) for 24 slots is the 24 low bits (`runs.rs:381`, `allowed(&self, word: usize)`), and taking
+        // Kernighan's `bits & (bits - 1)`. The run is not batch-cached here because RUN_BATCH is off on
+        // this profile (`config.rs:141`, `RUN_BATCH: bool`), so refill takes the plain write-back arm.
+        assert_eq!((*r.as_ptr()).vacant_bits[0], 0x00ff_fffe, "24 slots minus the one granted");
+        assert_eq!((*r.as_ptr()).vacant_bits[1], 0, "24 slots never reach word 1");
+        assert_eq!(st.vacant[41], None, ":501 had no representative to clear on a brand-new run");
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn take_slot_hands_out_every_slot_and_unlinks_the_run_when_none_remain() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let mut r = st.new_small(41).expect("a class-41 grant");
+        let total = usize::from((*r.as_ptr()).slots);
+        assert_eq!(total, 24, "setup: the measured slot count for this class");
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..total {
+            let c = st.take_slot(r.as_mut(), 0);
+            assert!(!c.ptr.is_null(), "slot {i} of {total} must be grantable");
+            assert!(seen.insert(c.ptr), "take {i} repeated an address");
+            assert_eq!(usize::from((*r.as_ptr()).used), i + 1, "one unit counted per take");
+        }
+        assert_eq!(seen.len(), total, "every grant was distinct");
+        assert_eq!(
+            (*r.as_ptr()).vacant_bits[0] | (*r.as_ptr()).vacant_bits[1],
+            0,
+            "nothing left free"
+        );
+        assert_ne!(st.active[41], Some(r), ":515 unlinked a run with no vacancy");
+        assert!(!(*r.as_ptr()).listed, "and its own flag went with it");
+        drain_windows(&mut st);
+    }
+}
+
+/// Fill a granted run completely, then ask for one slot too many. Split out so `catch_unwind` covers only the
+/// call that is supposed to complain, and the window teardown still runs in the release profile.
+unsafe fn take_one_slot_too_many(st: &mut ArenaState) {
+    let mut r = st.new_small(3).expect("a class-3 grant");
+    // SAFETY: `r` came from `new_small` and is not otherwise borrowed here.
+    unsafe {
+        let r = r.as_mut();
+        for _ in 0..usize::from(r.slots) {
+            assert!(!st.take_slot(r, 0).ptr.is_null(), "setup: a fresh slot per take");
+        }
+        let c = st.take_slot(r, 0);
+        assert!(c.ptr.is_null(), "release profile: refused rather than indexed past the bitmap");
+        assert_eq!(c.len, 0, "and no length was invented either");
+    }
+}
+
+#[test]
+fn take_slot_refuses_a_run_that_has_no_vacancy() {
+    // Deviation 1: upstream reads `countr_zero(0)` as 64 and produces slot 128, which is past both the
+    // two-word bitmap and the 128-entry `live` array. Debug builds must say so out loud.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    #[cfg(debug_assertions)]
+    let complained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        take_one_slot_too_many(&mut st);
+    }))
+    .is_err();
+    #[cfg(not(debug_assertions))]
+    let complained = {
+        unsafe { take_one_slot_too_many(&mut st) };
+        true
+    };
+    assert!(complained, "an exhausted run must not hand out slot 128");
+    unsafe { drain_windows(&mut st) };
+}
+
+#[cfg_attr(debug_assertions, should_panic(expected = "outside the 129-entry active array"))]
+#[test]
+fn small_refuses_a_class_the_active_array_does_not_have() {
+    // Deviation 1 of `small`: `cls` is a raw u8 against a 129-entry array. The release profile must refuse
+    // without indexing, and without granting a run for a class that cannot exist.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let c = st.small(200, 64);
+    assert!(c.ptr.is_null(), "release profile: refused, not indexed past");
+    assert_eq!(c.len, 0);
+    assert_eq!(st.window_count, 0, "a refused class must not map a window");
+}
+
+#[test]
+fn cache_slot_returns_a_slot_to_its_run_without_touching_the_window() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let a = st.small(41, 40);
+        let b = st.small(41, 40);
+        let mut r = st.active[41].expect("two takes leave the run listed");
+        assert_ne!(a.ptr, b.ptr, "setup: two distinct slots");
+        assert_eq!((*r.as_ptr()).used, 2, "setup: both counted live");
+        let mag = usize::from((*r.as_ptr()).magazine);
+        assert!(st.recent[mag].empty(), "setup: that magazine is untouched");
+        let bits_before = (*r.as_ptr()).vacant_bits;
+        assert!(st.cache_slot(b.ptr, r.as_mut(), 1), ":490 is an unconditional true");
+        assert!(!(*r.as_ptr()).has(1), "the liveness byte cleared");
+        assert!(!st.recent[mag].empty(), "the slot went to its magazine");
+        assert_eq!((*r.as_ptr()).used, 2, "a cached slot is not vacated, so used stands");
+        assert_eq!(st.window_count, 1, "no purge: the window was not emptied");
+        assert_eq!(
+            (*r.as_ptr()).vacant_bits,
+            bits_before,
+            "the bitmap is unchanged, which is what distinguishes a cache from a vacate"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+#[test]
+fn cache_slot_purges_a_trimming_window_the_free_empties() {
+    // Deviation 2 is the whole point of this test: `purge` is reached only when `Run::set` says the window
+    // became empty, and `set` says that only when `r.trim` is set. A fresh arena is not trim-marked
+    // (`prepare_window` sets it eight windows past the initial count, `arena_test.rs:1017`), so the state
+    // this test needs is the one a *mature* arena is in, and it is forced rather than waited for.
+    //
+    // `live_objects` is then maintained by hand on both sides of the free, because `Run::set` is the only
+    // writer and this is the sole callsite in the file that needs the counter to mean something. That makes
+    // the purge arm observable while leaving `cache_slot`'s own decision (`set`'s return value) untouched:
+    // the function still computes emptiness for itself, and the assertion below is about what it *did* with it.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.small(41, 40);
+        let mut r = st.active[41].expect("listed after one take");
+        let w = (*r.as_ptr()).window.expect("reserve_run fills .window");
+        let base = (*w.as_ptr()).region.base;
+        assert!(!(*r.as_ptr()).trim, "setup: a fresh window does not trim");
+        (*r.as_ptr()).trim = true;
+        (*w.as_ptr()).live_objects.store(1, Ordering::Relaxed);
+        // The window has exactly one live object, which is the slot about to be freed.
+        assert!(st.cache_slot(c.ptr, r.as_mut(), 0), "the free succeeds either way");
+        assert_eq!(st.window_count, 0, ":487 purged the emptied window whole");
+        assert!(crate::region::lookup(base).is_null(), "and the purged region no longer resolves");
+        let mag = usize::from((*r.as_ptr()).magazine);
+        assert!(
+            st.recent[mag].empty(),
+            "nothing was cached on the purge arm, so the pile stays empty"
+        );
+        // Deliberately *not* asserted: the run's own vacancy bits. `purge` does not clear them, and the
+        // C++ does not either. That is safe rather than sloppy, because a page handed back to the tree is
+        // fully re-initialised before it can be granted again - `reserve_run` writes `*r = Run::new()`
+        // (`arena.rs:3098`, `Run::new()`), which erases a recycled run's vacant_bits, used, listed and parked
+        // together. A run that is no longer in a live window has no reachable stale state.
+    }
+}
+
+#[cfg_attr(debug_assertions, should_panic(expected = "has no window"))]
+#[test]
+fn cache_slot_without_a_window_stores_the_slot_rather_than_unmapping() {
+    // Deviation 1 of `cache_slot`: upstream would dereference a null `r.window`. Unreachable for a run this
+    // arena granted, so a hand-built run is the only way to reach the branch at all, and it is the branch
+    // that decides whether a lost window becomes a wild unmap or an ordinary cache.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let runs = boxed_runs(1);
+    let p = runs[0];
+    unsafe {
+        shape_run(&mut *p, p.cast::<u8>().wrapping_add(64), 1, 4);
+        (*p).magazine = 0;
+        (*p).window = None;
+        (*p).used = 1;
+        (*p).vacant_bits[0] = 0;
+        assert!(st.cache_slot((*p).address, &mut *p, 0), "still reports success");
+        assert!(!st.recent[0].empty(), "the slot went to store_slot, which needs no window");
+        assert_eq!((*p).vacant_bits[0], 0, "and nothing was vacated behind it");
+    }
+    unsafe { free_runs(&runs) };
+}

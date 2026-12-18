@@ -805,7 +805,7 @@ against a mutant sweep rather than declaring coverage after the tests go green:
    Passing `0xFF` proves nothing there: it is refused by a guard bounded either way. The argument has to be
    exactly `RANK_COUNT`, because a guard widened by one indexes `parked[13]` and aborts with a different
    message. My first draft of that test said only "refuses a rank past the tables" and passed `0xFF`, which
-   is the version that cannot distinguish the two bounds; `arena.rs:3692`-`:3695` names both arrays in one
+   is the version that cannot distinguish the two bounds; `arena.rs:3962`-`:3965` names both arrays in one
    clause, which is where the habit of treating them as one bound came from.
 3. **A hint *count* is blind to hint *position*.** `whole_arms_hot_with_the_grant_and_one_hint` asserts
    exactly one table slot names the run, which kills "write one hint per page" but not "write the one hint
@@ -858,7 +858,7 @@ section 16. The phase-5 gate sentence above still holds.
 ## 16. U5 `bin` landed, and the MSRV trap that a bare `rustc` probe cannot see
 
 Three commits: `1539b15` (the port), `a21762f` (eleven tests), and `0f166f8` (the harness). `bin` now sits at
-`arena.rs:3888`-`:3894` after the doc corrections in this commit; the first version of this section said
+`arena.rs:4158`-`:4164` after the doc corrections in this commit; the first version of this section said
 `:3779`-`:3787` and was stale before it landed, which is the same self-inflicted drift the citation checkers
 exist to catch. Gates at `0f166f8`: `cargo test -p fibmalloc-core --lib` 279 passed, `--all-features` 278
 (the one-test gap is the pre-existing feature-gated batching test, not this battery), `cargo fmt --check`
@@ -1461,7 +1461,7 @@ two disagree the function names are the claim, not the numbers.
 ### 20.1 What the port wrote, and where it differs
 
 Upstream's `extent` is `arena.hpp:674`-`:685`, one branch on `range->direct` and a three-step fall-through. The
-port (`arena.rs:4126`-`:4166`) keeps that shape and takes four deliberate departures, which its own doc comment
+port (`arena.rs:4396`-`:4436`) keeps that shape and takes four deliberate departures, which its own doc comment
 lists:
 
 1. `static_cast` becomes `window_of` / `direct_of`. This unit is U8's first real consumer; grepping `arena.rs` for
@@ -1488,13 +1488,13 @@ arena.
 
 Section 19 left this open with three options. The port took the first: a second function.
 
-`ArenaState::run_at` (`arena.rs:3996`) takes `&mut Window`, because U7 needed the signature to license handing out
+`ArenaState::run_at` (`arena.rs:4266`) takes `&mut Window`, because U7 needed the signature to license handing out
 a writable run. `extent` cannot use it. `__size_of_alloc` (`arena.hpp:1131`-`:1135`) is `const noexcept` and takes
 no gate, and `malloc.hpp:501` and `doctor.hpp:762` call it on an address the calling thread was never granted
 exclusive access to. Fabricating `&mut Window` there would be a mutable reference to an object another thread may
 be in, which is UB regardless of whether anything writes through it.
 
-So `run_at_shared` (`arena.rs:4037`-`:4050`) is `arena.hpp:665`-`:672` read-only: identical body, `&Window` in,
+So `run_at_shared` (`arena.rs:4307`-`:4320`) is `arena.hpp:665`-`:672` read-only: identical body, `&Window` in,
 `Option<&Run>` out. Upstream can express that with one function because a C++ pointer does not record write
 permission; the port has to say it twice.
 
@@ -1583,7 +1583,7 @@ wrote this arithmetic for.
 ### 20.5 The sweep: 52 entries, 43 killed, 9 labelled, measured again in this session
 
 `scripts/mutate-extent-sam.py` sweeps two spans, found by exact signature text rather than by hardcoded line ranges:
-`extent` at `arena.rs:4126`-`:4166` and `run_at_shared` at `arena.rs:4037`-`:4050`. Parsing the `MUTANTS` list gives
+`extent` at `arena.rs:4396`-`:4436` and `run_at_shared` at `arena.rs:4307`-`:4320`. Parsing the `MUTANTS` list gives
 **52** entries, tagged 41 plain, 9 `[equiv]`, 2 `[compile]`. The harness does not print a total anywhere - its
 summary lines are `killed=/survived=/bad=` and "equivalences asserted" - so the 52 has to be derived from the file.
 
@@ -1600,18 +1600,18 @@ splits. The two compile-kills are the narrowing swap in each arm: `window_of` re
 
 The nine survivors, each labelled `[equiv]` in the harness list, with the line the log reports for the edit:
 
-- `arena.rs:4138`, two - `ex: direct live read relaxed`, `ex: direct live read seqcst`. No single-threaded test can
+- `arena.rs:4408`, two - `ex: direct live read relaxed`, `ex: direct live read seqcst`. No single-threaded test can
   see a memory ordering; the harness docstring says so outright, and names `publish_run`'s release store and
   `release`'s store to `Direct::live` as the counterparts that would need a concurrency harness.
-- `arena.rs:4047`, two - `rs: marker read relaxed` (same reason) and `rs: clamp shadowed by assert`. The second
+- `arena.rs:4317`, two - `rs: marker read relaxed` (same reason) and `rs: clamp shadowed by assert`. The second
   replaces `page` with `page.min(FIB_UNITS - 1)`; it survives because any input that reaches the index has already
   tripped the `debug_assert` above it, and the sweep runs a debug binary. The harness comment calls this "a property
   of the test profile, not of the code".
-- `arena.rs:4157`, three, and `arena.rs:4158`, one - `ex: cls test inverted`, `ex: cls test always true`,
+- `arena.rs:4427`, three, and `arena.rs:4428`, one - `ex: cls test inverted`, `ex: cls test always true`,
   `ex: cls test always false`, `ex: lengths slot wrong`. They survive for one measured reason: `Lengths` is the
   redzones-erased zero-sized form (`runs.rs:217`) whose `get` returns its capacity argument (`runs.rs:221`, upstream
   `fib_runs.hpp:108`-`:112`), so both arms of the length expression evaluate to the same number today.
-- `arena.rs:4049`, one - `rs: zero test as le`, because `first` is a `u16` and `<= 0` is `== 0`.
+- `arena.rs:4319`, one - `rs: zero test as le`, because `first` is a `u16` and `<= 0` is `== 0`.
 
 The survivors are a statement about what a debug-profile single-threaded sweep can see, not about the code being
 untested. The `cls` branch survives on value but its *shape* is pinned by

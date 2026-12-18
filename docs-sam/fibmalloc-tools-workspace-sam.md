@@ -320,7 +320,7 @@ run as of the commit this section was written in.
 
 Section 17 of the lane doc records a workaround this crate should never have needed: an `arena.rs` comment edit
 was deliberately kept a 2-for-2 line swap so that `drifted=0` could survive, and the file was described as cited
-"as far down as `arena.rs:3786`". That constraint is a symptom, not a property of the code. Any net insertion
+"as far down as `arena.rs:4056`". That constraint is a symptom, not a property of the code. Any net insertion
 into a cited file invalidates every later coordinate in the corpus, and the corpus cites `arena.rs` well past
 3786 today, so the real options were either to keep making edits line-neutral forever or to give the tool a way
 to renumber itself. It has the second one now.
@@ -384,7 +384,7 @@ A shift is arithmetic and cannot see whether a citation still means what the pro
 `parse_fn_sig` said the range 3846-3852 of `arena.rs` contains the doc comment quoting `temporal_key`'s
 signature; the repair dutifully produced 3948-3954, which is equally wrong, because the range was executable code
 at every baseline this file has had. The anchor check had been reporting that as an `AnchorMiss` all along and the
-number was never the problem: the sentence needed the fence at `arena.rs:3898-3907`, which is the only place
+number was never the problem: the sentence needed the fence at `arena.rs:4168-4177`, which is the only place
 `arena.rs` quotes the signature. Repoint such a citation by reading the prose against the target; the numeric
 repair is the easy half and it is not evidence that the claim is true.
 

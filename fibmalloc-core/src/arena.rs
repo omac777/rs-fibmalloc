@@ -3650,7 +3650,7 @@ impl ArenaState {
             let mut offset = 0usize;
             while offset < bytes {
                 // SAFETY: `rp` is the live run `reserve_run` handed back and `addr` is inside its
-                // grant, so `p` satisfies `remember_hint`'s precondition (`arena.rs:348`-`:351`);
+                // grant, so `p` satisfies the `dereferenceable pointer` precondition (`arena.rs:348`-`:351`);
                 // `self.hints` is owned by the state and cannot alias window memory.
                 unsafe { remember_hint(&mut self.hints, addr.wrapping_add(offset), rp) };
                 offset += FIB_UNIT;
@@ -3658,6 +3658,276 @@ impl ArenaState {
         }
         // `:457`.
         Some(rp)
+    }
+
+    /// Return one slot to its run, marking it free, `cache_slot` (`:483`-`:491`).
+    ///
+    /// ```cpp
+    /// if ( r.set(slot, false) ) purge(*r.window);
+    /// else store_slot(p, r, slot);
+    /// return true;
+    /// ```
+    ///
+    /// The branch is not "did the mark succeed". [`crate::runs::Run::set`] (`runs.rs:415`, `window: &Window`) returns
+    /// whether the run's *window* became empty: it only tests anything when `!self.trim` fails
+    /// (`runs.rs:417`), and then clearing a slot decrements live_objects and asks whether that
+    /// decrement reached zero. Two frees go to very different places on the strength of that one bit:
+    /// an emptied window is unmapped whole by [`Self::purge`], a non-empty one just gets its slot
+    /// cached by [`Self::store_slot`].
+    ///
+    /// That is why this function is the one [`Self::purge`]'s caller table was waiting for. `purge`
+    /// unmaps, so its `NonNull<Window>` has to be a window still linked in [`Self::windows`], and the
+    /// only guarantee upstream offers is the one in `Run`'s own invariant: `window` is set by
+    /// [`Self::reserve_run`] (`arena.rs:3099`, `r.window`) and never cleared while the run is live. A run that can
+    /// be named by a freed pointer is therefore a live run in a tracked window. The six other purge
+    /// callsites listed at `arena.rs:2667` are still unported; this is the first of them.
+    ///
+    /// # Deviations
+    ///
+    /// 1. A run whose `window` is null cannot reach `set`, because [`crate::runs::Run::set`] takes the
+    ///    window as an argument rather than reading a raw member. Upstream would dereference null
+    ///    here. That is not a reachable state for a run this arena produced, so it is debug-asserted
+    ///    and then handled the only safe way: the slot is still returned to its run's vacancy bitmap
+    ///    via [`Self::store_slot`], which needs no window, and the window is *not* purged. Losing a
+    ///    trim on a run with no window is strictly better than unmapping an unidentified region.
+    ///    [`Self::take_parked`] handles the mirror-image write the same way (`arena.rs:3393`, `debug_assert!`).
+    /// 2. `purge` is called with `recycle = true`, which is what upstream's defaulted second argument
+    ///    (`:1325`) evaluates to at this callsite. [`Self::purge`] makes it explicit because two of
+    ///    its six callers pass `false`; this one is not among them.
+    /// 3. The C++ returns `bool` and every caller forwards it (`:1020`, `:1040`). The value is
+    ///    unconditionally `true`: this function has no failure path, since neither `set` nor
+    ///    `store_slot` nor `purge` can refuse. Kept as `bool` so the free path downstream mirrors
+    ///    upstream rather than inventing an `Option` to describe an impossible absence.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "production callers are pop/ts_pop in U8; reachable from arena tests until then"
+        )
+    )]
+    fn cache_slot(&mut self, p: *mut u8, r: &mut Run, slot: usize) -> bool {
+        // `:486`, which needs the window that `r` belongs to.
+        let Some(mut wp) = r.window else {
+            debug_assert!(false, "cache_slot: run at rank {} has no window", r.rank);
+            self.store_slot(p, r, slot);
+            return true;
+        };
+        // SAFETY: `wp` is `r.window`, a live tracked window per the invariant above. The shared
+        // `&Window` cannot alias `&mut self` for the standing reason that window memory is separately
+        // mapped from `ArenaState`; `release_run` and `take_parked` use the same argument for the same
+        // field. It is also dropped before the `&mut Window` for `purge` below, which is what the
+        // C++'s two separate calls amount to.
+        //
+        // `:486` `r.set(slot, false)`: clear the liveness byte, and on a trim-marked run find out
+        // whether that emptied the window. The order inside `set` matters and is `set`'s to keep.
+        let became_empty = {
+            let w = unsafe { wp.as_ref() };
+            r.set(slot, false, w)
+        };
+        if became_empty {
+            // `:487`. Unmap the emptied window, recycling it as upstream's default does.
+            // SAFETY: same `wp`; `purge`'s own contract ("a live window currently linked in
+            // `windows`") is the invariant above, and it is discharged here rather than assumed,
+            // because `purge` unmaps memory.
+            unsafe { self.purge(wp.as_mut(), true) };
+        } else {
+            // `:489`. The ordinary free: the window still has other live objects (or does not trim).
+            self.store_slot(p, r, slot);
+        }
+        // `:490`.
+        true
+    }
+
+    /// Hand out one slot of a run, `take_slot` (`:500`-`:527`).
+    ///
+    /// ```cpp
+    /// const auto cls = r->cls;
+    /// if ( vacant[cls] == r ) vacant[cls] = nullptr;
+    /// unsigned word = 0; auto bits = r->unused(0);
+    /// if ( !bits ) { word = 1; bits = r->unused(1); }
+    /// const unsigned slot = countr_zero(bits) + 64 * word;
+    /// const auto rest = bits & (bits - 1);
+    /// if constexpr ( hot_enabled ) recent[r->magazine].refill(*r, word, rest);
+    /// else r->vacant_bits[word] = rest;
+    /// r->lengths.put(slot, requested); r->set(slot, true);
+    /// if ( ++r->used + r->retired == r->slots ) unlink_run(*r);
+    /// auto *p = r->address + usize(slot) * r->stride;
+    /// if constexpr ( hot_enabled ) { if ( hot.available ) spill_hot(); hot = { p, r, slot, false }; }
+    /// return { p, r->lengths.get(slot, r->capacity) };
+    /// ```
+    ///
+    /// The single most consequential line is `:519`: the run is unlinked from `active[cls]` at the
+    /// exact moment it stops having any slot available, and [`Self::vacate_slot`] (`arena.rs:3262`, `vacate_slot(&mut self`) is
+    /// the inverse that re-lists it. Between those two points the run is invisible to allocation, which
+    /// is what keeps `new_small` from being asked for a second run per request.
+    ///
+    /// # Deviations
+    ///
+    /// 1. **A run with no unused bit returns [`Chunk::EMPTY`] instead of taking slot 64.** Upstream
+    ///    reads `countr_zero(0)`, which is 64 on the supported ABIs, so a fully-used run yields
+    ///    `slot = 64 + 64*1 = 128`: an index past both the `[u64; 2]` bitmap and the 128-entry `live`
+    ///    array, and a pointer one slot beyond the grant. That is only unreachable because every
+    ///    caller tests vacancy first, which is precisely why it cannot stay invisible in Rust:
+    ///    debug-asserted, and refused at runtime by returning the empty chunk. `small`'s only caller
+    ///    will be the allocator entry point, where an empty chunk means "try the next class", the same
+    ///    meaning `new_small` already gives it (`arena.rs:3544`).
+    /// 2. `cls` is bounds-checked against [`FIB_CLASSES`] before it indexes `vacant`, where the C++
+    ///    indexes `vacant[cls]` (`:502`) directly. `r.cls` is a raw `u8` (`runs.rs:323`, `pub cls: u8`); a run with a
+    ///    class the array does not have cannot have a vacancy entry to clear, so the clear is skipped.
+    ///    Skipping is also what a `cls == 0` whole-grant run wants: `vacant[0]` is never maintained
+    ///    (`arena.rs:759`-`:761`), and 0 is in range, so the array test below passes and the identity
+    ///    test decides.
+    /// 3. `magazine` is bounds-checked against `self.recent.len()` before [`Self::store_slot`] would
+    ///    check it again, because `refill` is reached here instead. Out of range means no magazine to
+    ///    refill, so the write falls to the `else` arm - which is upstream's own non-`hot_enabled`
+    ///    form at `:510`, doing the same thing with less machinery.
+    /// 4. `++r->used` is a `u16` pre-increment, kept wrapping and widened to `usize` for the
+    ///    comparison with `r->slots` (`:519`), because the C++ promotes both operands to `unsigned`
+    ///    there. A debug build that paniced on the increment would hide a bitmap bug behind a different
+    ///    failure; the same choice as `vacate_slot`'s decrement (`arena.rs:3270`, `wrapping_sub(1)`).
+    /// 5. `requested` is an argument defaulting to 0 at the C++'s callsites (`usize requested = 0`,
+    ///    `:500`). Rust has no default arguments, so callers pass it explicitly. `Lengths::put` is a
+    ///    no-op and `Lengths::get` returns `capacity` on this profile (`runs.rs:216`-`:227`), because
+    ///    redzones are off; both calls are kept anyway so the port does not silently diverge if a
+    ///    profile turns them on.
+    fn take_slot(&mut self, r: &mut Run, requested: usize) -> Chunk {
+        let cls = usize::from(r.cls);
+        // `:501`-`:502`, deviation 2. Clearing `vacant[cls]` is what stops the reclaim machinery
+        // reusing a run that is about to be full.
+        if cls < FIB_CLASSES && self.vacant[cls] == Some(NonNull::from(&mut *r)) {
+            self.vacant[cls] = None;
+        }
+        // `:503`-`:506`: find the first word with a vacancy, preferring word 0. `unused` reads the
+        // bitmap without touching it (`runs.rs:393`).
+        let mut word = 0usize;
+        let mut bits = r.unused(0);
+        if bits == 0 {
+            word = 1;
+            bits = r.unused(1);
+        }
+        // Deviation 1. `bits == 0` after both reads means the run has nothing to give.
+        if bits == 0 {
+            debug_assert!(
+                false,
+                "take_slot: run at rank {} has no vacant slot in either bitmap word",
+                r.rank
+            );
+            return Chunk::EMPTY;
+        }
+        // `:507`. The low bit is the next slot, so the count of trailing zeros is its number, offset
+        // by the word.
+        let slot = usize::try_from(bits.trailing_zeros()).unwrap_or(0) + 64 * word;
+        // `:508`: clear that bit, leaving the rest of the word's vacancies. Brian Kernighan's trick;
+        // for a nonzero `bits` this cannot underflow.
+        let rest = bits & bits.wrapping_sub(1);
+        // `:509`-`:511`. `refill` writes `rest` back into the run's word (`runs.rs:698`); the else arm
+        // is the same write. Deviation 3 chooses between them on the magazine bound.
+        let mag = usize::from(r.magazine);
+        if HOT_ENABLED && mag < self.recent.len() {
+            self.recent[mag].refill(r, word, rest);
+        } else {
+            r.vacant_bits[word] = rest;
+        }
+        // `:512`, erased to a no-op here, see deviation 5.
+        r.lengths.put(slot, requested);
+        // `:513` `r.set(slot, true)`: mark the slot live and bump `live_objects` if the run trims.
+        // The return value ("window became empty") is what a *free* consults; a grant just made the
+        // window less empty, so upstream ignores it and so does this.
+        if let Some(wp) = r.window {
+            // SAFETY: `r.window` names the live tracked window this run was granted from and was never
+            // cleared from; `set` only touches the `live_objects` counter, an `AtomicUsize`, and cannot
+            // alias `&mut self`. Same field, argument and reasoning as `take_parked` (`arena.rs:3390`, `wp.as_ref()`).
+            let w = unsafe { wp.as_ref() };
+            let _ = r.set(slot, true, w);
+        } else {
+            debug_assert!(false, "take_slot: run at rank {} has no window", r.rank);
+            // The slot is still marked live in the bitmap-less sense below: `r.set` is the only writer
+            // of `live[]`, so without a window the liveness byte does not move. That is upstream's
+            // `window->live_objects` dereference failing, and it cannot happen for a granted run.
+        }
+        // `:514`-`:515`, deviation 4: count this unit used, and if nothing is free or retired any more
+        // the run leaves `active[cls]`. `retired` is the count of slots awaiting reclaim (`runs.rs:321`).
+        r.used = r.used.wrapping_add(1);
+        if usize::from(r.used) + usize::from(r.retired) == usize::from(r.slots) {
+            self.unlink_run(r);
+        }
+        // `:516`. The slot address is the run's payload base plus its pitch. `wrapping_add` because the
+        // product can exceed the grant for a hand-built run, and a panic there would abort a free path
+        // that is otherwise about to behave; `stride` is a `u16` (`runs.rs:315`), `slot < 128`, so the
+        // product fits `usize` and the only question is whether the run's geometry is self-consistent.
+        let p = r.address.wrapping_add(slot * usize::from(r.stride));
+        // `:517`-`:522`. Flush any prior hot owner (a *different* run, back to its own magazine) before
+        // adopting this slot, marked not-available exactly as upstream and `take_parked` do. The run
+        // stored in `hot` is `r` itself, so `hot.run` keeps naming a live run for as long as `r` does.
+        if HOT_ENABLED {
+            if self.hot.available {
+                self.spill_hot();
+            }
+            self.hot = HotSlot {
+                ptr: p,
+                run: Some(NonNull::from(&mut *r)),
+                slot: slot as u32,
+                available: false,
+            };
+        }
+        // `:523`, deviation 5: the length comes back from `Lengths`, which without redzones is
+        // `r.capacity`. Widened with `try_from` rather than `from` because this target is 64-bit, where
+        // `usize: From<u32>` is deliberately not implemented; the same form `take_parked` uses at
+        // `arena.rs:3412`, `usize::try_from(r.capacity)`. A `u32` always fits, so the fallback cannot bind.
+        Chunk {
+            ptr: p,
+            len: r.lengths.get(slot, usize::try_from(r.capacity).unwrap_or(usize::MAX)),
+        }
+    }
+
+    /// Allocate `n` bytes from class `cls`, `small` (`:528`-`:533`).
+    ///
+    /// ```cpp
+    /// auto *r = active[cls];
+    /// if ( !r ) r = new_small(cls);
+    /// return r ? take_slot(r, n) : chunk{};
+    /// ```
+    ///
+    /// Three lines, and the reason this needed `take_slot` first: `active[cls]` is a run that
+    /// [`Self::take_slot`] keeps listed only while it has a free slot. So the head of the list is
+    /// always grantable by construction, and a null head is the only case that has to ask
+    /// [`Self::new_small`] for a fresh grant. The invariant is exactly the one
+    /// [`Self::vacate_slot`] re-lists to preserve.
+    ///
+    /// # Deviations
+    ///
+    /// 1. `cls` is bounds-checked against [`FIB_CLASSES`] before indexing `active`, where the C++
+    ///    indexes it directly (`:529`). `active` has [`FIB_CLASSES`] entries and a class byte can
+    ///    reach 255; an out-of-range class cannot name a run, so it is refused with an empty chunk
+    ///    under a debug assertion, matching `vacate_slot`'s treatment of the same bound (`arena.rs:3288`, `debug_assert!`).
+    /// 2. Returns [`Chunk::EMPTY`] where the C++ returns a value-initialised `chunk`, which is the
+    ///    same thing: both members zero ([`Chunk::EMPTY`], `arena.rs:433`, `pub const EMPTY: Chunk`).
+    pub fn small(&mut self, cls: u8, n: usize) -> Chunk {
+        let ci = usize::from(cls);
+        if ci >= FIB_CLASSES {
+            debug_assert!(
+                false,
+                "small: class {ci} is outside the {FIB_CLASSES}-entry active array"
+            );
+            return Chunk::EMPTY;
+        }
+        // `:529`-`:530`: the head of the class list, granted on demand if the class is exhausted.
+        let mut rp = match self.active[ci] {
+            Some(r) => r,
+            None => match self.new_small(cls) {
+                Some(r) => r,
+                // `:532`, the `r ? ... : chunk{}` false arm.
+                None => return Chunk::EMPTY,
+            },
+        };
+        // SAFETY: `rp` is either the head of `active[ci]` (a live run, listed by `list_run` and
+        // unlisted only by `take_slot`/`vacate_slot` in agreement with its vacancy) or the run
+        // `new_small` just granted. Neither is borrowed by anything else here.
+        let r = unsafe { rp.as_mut() };
+        // `:532`. `take_slot` can still hand back an empty chunk for a run that turns out to have no
+        // vacancy, which is deviation 1 of `take_slot` and the reason the caller of `small` needs to
+        // re-check rather than assume a grant.
+        self.take_slot(r, n)
     }
 
     /// Grant a whole run of a rank as one chunk, `whole` (`:576`-`:595`).
