@@ -27,3 +27,6 @@ __pycache__/
 # A separate target dir for clippy, so a lint run does not invalidate the main build cache. Same
 # disposable-after-each-run nature as /target/, and it shows up as board dirt otherwise.
 /target-clippy-sam/
+# build product of ./sweep-sam.sh: assembler stderr, machine-specific
+probes-sam/riscv-isa-sam/sweep-log-sam.txt
+probes-sam/riscv-isa-sam/.work-sam/

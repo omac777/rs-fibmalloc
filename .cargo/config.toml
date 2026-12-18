@@ -19,7 +19,27 @@ CLANGCXX = "clang++"
 # `rustflags` array here rather than merging with it, and a link-time change carried in RUSTFLAGS would
 # invalidate the fingerprint of every dependency unit.
 linker = "clang"
+#
+# Board ISA. rustc's riscv64gc default is `generic-rv64`, which advertises only
+# a c d f m relax zaamo zalrsc zca zicsr zifencei zmmul. The CP100 cores are
+# RVA22 and implement Zba/Zbb/Zbc/Zbs plus the CMO and Zihintpause extensions, so the
+# default target forbids the very instructions this allocator's bit scans need. Measured on
+# fibmalloc-core release asm: 8,515 instruction lines and 0 Zbb/Zba/Zbs mnemonics by default,
+# vs 7,728 lines and 463 of them with the list below (-9.2% instructions; mul-family fallbacks
+# 45 -> 33, since ctz/cpop/clz replace the multiply-shift sequences).
+#
+# Spelled as an explicit feature list rather than `-C target-cpu=native` even though native enables
+# a superset, because native also drags in zicntr/zihpm (whose `rdcycle`/`rdinstret` trap here despite
+# being advertised) and emits a zicfiss warning, and because the list states the ISA assumption instead
+# of inheriting whatever the build host reports. Not added: ztso (absent from /proc/cpuinfo, so no RVTSO
+# relaxation is permitted, even though the `fence.tso` hint itself executes) and zacas (so AtomicU128
+# stays unavailable; neither assembler here can spell `cas.*`, so the hardware cannot be probed at all,
+# and an unverifiable feature is not enabled). Deliberately excluded: zkn/zknc/zkr. They are real on this
+# silicon (zbkc appears in native's set) but belong to a crypto allocator workload, not to fibmalloc.
+# Measured instruction/encoding evidence for every one of those decisions is in
+# `docs-sam/riscv-isa-capability-sam.md`, reproducible via `probes-sam/riscv-isa-sam/sweep-sam.sh`.
 rustflags = [
     "-C", "link-arg=-B/home/fedora/.cargo/bin",
     "-C", "link-arg=-fuse-ld=wild",
+    "-C", "target-feature=+zba,+zbb,+zbc,+zbs,+zicbom,+zicboz,+zicbop,+zihintpause",
 ]
