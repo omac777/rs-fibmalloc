@@ -239,6 +239,43 @@ existence. Keeping the shell's numbers while promoting `absent` to a failure wou
 tree; keeping them while demoting `out_of_range` would silently lose the one thing the stage was
 built to catch.
 
+### 2.5 Nothing in the gate harness runs the Rust suites, lints their crate, or formats it
+
+`run-gates-sam.sh` sets `PROJECT_DIR` to its own parent and `cd`s there, so `--workspace` on the
+test, clippy and clippy-cold stages resolves the `rs-fibmalloc` workspace. Measured with
+`cargo metadata --no-deps` from that directory: the only path member is `fibmalloc-core`. The tools
+crate lives in the parent workspace, which `rs-fibmalloc/Cargo.toml` does not list.
+
+So for all three quality stages the tools crate is invisible:
+
+| stage | command | reaches |
+|---|---|---|
+| test | `cargo test --workspace --all-targets` | `fibmalloc-core` only: 376 + 11 + 11 = 398. The other 188 across six gate suites never run |
+| clippy | `cargo clippy --workspace --all-targets -- -D warnings` | `fibmalloc-core` only |
+| clippy-cold | same in a fresh target dir | `fibmalloc-core` only |
+| fmt | `cargo fmt -p fibmalloc-core -- --check` | one named package, by design |
+
+A second defect sits in the same stage, independent of scope. The runner extracts its display count
+with `head -1`, so it reports the first test binary only: the baseline prints `test counts: 376
+passed` for a workspace that ran 398. The number is display-only and cannot cause a false green,
+because the stage's verdict comes from the exit code, but it is an undercount stated as fact, and it
+is the same `head -1` habit the `--all-features` stage had before this port began summing across
+binaries. Measured cold from `rs-fibmalloc` on 2026-12-18: three result lines, 376, 11, 11.
+
+That the tools crate is outside every quality stage was confirmed by running the lint it would be
+inside if it were not: `cargo clippy -p fibmalloc-sam-tools --all-targets -- -D warnings` failed on
+`repo.rs` and on the manifest, and passes now only because both were fixed during this work. A stage
+that has never seen a crate is a stage whose silence proves nothing about it.
+
+This is the strongest argument for the port existing. The suites are the only thing that currently
+catches the doc and feature failures in 2.1, and they are a manual habit rather than a gate. The
+Rust runner must therefore run both workspaces, or it inherits a harness that reports green while
+the checks it depends on sit unexecuted.
+
+The corollary for the order in 5.2: adding `fibmalloc-sam-tools` to the lint and test scope is a
+change that can fail a currently-green stage, so it belongs with the runner port, stated openly,
+not smuggled into a script deletion commit.
+
 ## 3. Parity gaps to close, and the test that closes each
 
 Ordered by risk. For each, the acceptance test is a concrete case, because a totals match would
@@ -256,6 +293,9 @@ pass while the checks still differed (see section 2).
 | G8 | footprint shell is buggier than Rust | delete shell outright, keep `topology.rs`, record why |
 | G9 | shell fails on `out_of_range` only; Rust fails on hard kinds | port the severity map explicitly; assert per-kind exit behaviour, not totals |
 | G10 | shell resolution depends on the caller's CWD (4.3) | bind every path to the resolved repo root, and add a Rust test that runs one fixture citation from two directories and requires the same verdict |
+| G11 | the two summary lines disagree on field spelling (4.4) | reproduce the split byte-for-byte, pin it in a test, and unify only as a separate deliberate change |
+| G12 | no gate runs the Rust suites, and none lints or formats their crate (2.5) | the new runner must run `fibmalloc-sam-tools` too, so the suites that currently catch the real failures are actually gating |
+| G13 | the regeneration path for `mutate_rounds.rs` is already broken, and it is the path two places tell you to run (4.5) | port the generator against the real output path, or retarget those two instructions, before deleting the Python |
 
 ## 4. Defects found while investigating
 
@@ -369,6 +409,81 @@ The CWD fallback reintroduces a narrower version of exactly that, bounded to ide
 by walking up, and derives every other path from it. The port must keep that, and a Rust gate should
 assert resolution is CWD-independent rather than trusting it.
 
+### 4.4 The two summary lines spell the same field differently
+
+`run-gates-sam.sh` emits the clippy-cold status under two names:
+
+```sh
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC ..."    # hyphen
+say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC ..."
+```
+
+Verified against a real run's output: the assertions line contains `clippy-cold=0` and the
+PIPELINE line contains `clippy_cold=0`, for one variable. The linker status is spelled a third
+way across the pair (`no-gcc/wild=` versus `linker=`) and `test`, `clippy`, `release` appear only in
+the PIPELINE form.
+
+This matters to the port because PIPELINE_COMPLETE is described as parsed downstream and nothing in
+this tree enumerates the parsers. So the runner reproduces the split exactly, and
+`summary_lines_keep_the_original_field_spelling_split_sam` pins it. Unifying the spelling is a
+real improvement but a deliberate interface change, and it should be made by someone who has
+checked what reads those lines, not smuggled in by a port. The test fails if anyone normalises it
+by accident.
+
+The script also asserts the opposite of what it does, one line above its own two `say` calls:
+
+```sh
+# ... Both lines now carry the identical field set.
+```
+
+They do not. Diffing the field keys emitted by a real run gives 20 on the assertions line and 24 on
+the PIPELINE line, with only 18 in common:
+
+| key | where |
+|---|---|
+| `clippy-cold=` | assertions only; PIPELINE writes `clippy_cold=` for the same value |
+| `no-gcc/wild=` | assertions only; PIPELINE writes `linker=` for the same value |
+| `test=`, `clippy=`, `release=` | PIPELINE only |
+| `assertions=` | PIPELINE only, and only on failure |
+
+So of the six PIPELINE-only keys, two (`clippy_cold=`, `linker=`) are renamings of values the
+assertions line already carries, and four (`test=`, `clippy=`, `release=`, `assertions=`) are
+information the assertions line does not have. The claim probably held for the `fmt`/`banner`
+addition that comment was written for, and stopped being true as PIPELINE grew. Worth correcting
+while this is open, and worth recording that a comment in these scripts is not evidence: the format
+strings are.
+
+### 4.5 The generator for `mutate_rounds.rs` writes to a path that does not exist
+
+`mutate_rounds.rs` is a checked-in catalogue, 377 mutants over 12 rounds, and two places tell the
+reader to regenerate it with the Python. `mutate_gate_sam.rs` panics with "Regenerate with
+scripts/gen-mutate-rounds-sam.py after edits to arena.rs", and the catalogue's own header says it was
+"Generated by `scripts/gen-mutate-rounds-sam.py`".
+
+It can no longer do that. Resolved the way the script resolves it:
+
+```text
+OUT = rs-fibmalloc/fibmalloc-core/src/tools/mutate_rounds.rs
+OUT exists        : False
+parent dir exists : False
+```
+
+The live catalogue is `fibmalloc-sam-tools/src/mutate_rounds.rs`, declared from that crate's
+`lib.rs`. `src/tools/` is a leftover of the same move that produced the `absent` counts discussed in
+2.4, and the generator's `OUT`, `ARENA_REL` and `TEST_REL` were never retargeted. Following the
+instruction would raise `FileNotFoundError` at `OUT.write_text`, near the end of a run that has
+already read everything else. `ARENA` and `TEST` do still resolve, so this is a broken output path
+rather than a wholly dead script, which is why it survived: reading the catalogue works, only
+regenerating it fails. Not executed, because the script rewrites `arena.rs` in place between mutants
+and a half-completed run would leave the tree in a state no gate describes; the missing directory is
+sufficient on its own.
+
+This changes what G13 has to deliver. Running the Python is a trap, and deleting the Python does not
+remove the trap, because the panic message and the header are both in Rust. Either the generator is
+ported against the real path, or those two instructions are retargeted in the commit that removes the
+script. A "run this to fix it" pointer at something that cannot run is worse than no generator,
+because it turns a recoverable stale-catalogue failure into a dead end.
+
 ## 5. The port
 
 ### 5.1 Rule
@@ -378,7 +493,24 @@ produces the same verdict, and only in a commit whose message names the proof. S
 exception clause: where the shell is provably wrong, port the invariant and record the divergence
 here rather than matching the bug.
 
-### 5.2 Order
+### 5.2 Order and progress
+
+Step 1 is landed. `runner.rs` plus `tests/runner_gate_sam.rs` carry the shell runner's decision
+logic, and the gate is built on the runner's own output rather than on invented input:
+
+| piece | state | proof |
+|---|---|---|
+| doc warning count | ported | `count_doc_warnings` returns 10 on the real `fib-doc-sam.log` extract the shell recorded |
+| `--all-features` result batch | ported | parses to 370 passed / 5 failed on the real log, and 3 binaries summing correctly on a multi-binary case |
+| pins manifest, drift, `wc -l` semantics | ported | newline count, not line count, matching `wc -l` on a file with no trailing newline |
+| orphan module detection | ported | catches an undeclared file, accepts `pub(crate)`, scoped and path-attribute declarations |
+| killed versus failed | ported | 137 to SIGKILL, 143 to SIGTERM, and a nonzero exit that is not a signal stays a failure |
+| both summary lines | ported | byte-for-byte against the real `=== assertions: ... ===` and `PIPELINE_COMPLETE ...` |
+| fatal versus reported-only fields | ported | `fmt` drift cannot fail a run, and perturbing each of the 15 fatal fields alone does |
+| subprocess orchestration | not ported | needs the `fib-gates-sam` binary, step 4 |
+| quote screen, locks, arena | not ported | steps 2 and 3, gaps G2, G3, G13 |
+
+21 tests in `runner_gate_sam`, and the crate holds 188 across all six suites.
 
 1. Land the two missing stages first, `doc` and `feature-run-batch`, as Rust, because they are
    the only checks catching three real failures right now. Highest value, lowest risk.
@@ -401,6 +533,13 @@ The durable rule is therefore: **no `.sh` or `.py` file in the harness, and no d
 Subprocess use of build and binutils tools is expected. If the intent is also to stop invoking any
 subprocess, say so, because that removes `cargo` and `git` from the design and changes what a gate
 can do.
+
+The rule also constrains how the port is performed, not only what it leaves behind. An inline
+`python3 - <<'PY'` heredoc creates no file and leaves no artifact, so it satisfies the letter of the
+rule while contradicting its purpose: the point of retiring the interpreter is that no step in this
+project's lifecycle should need one. So the working rule adopted here, stricter than the stated one:
+no shell or Python mutates a repo file, even once, even to move a heading between sections. Edits go
+through structured file-editing tools. Shell stays read-only, for measuring bytes already on disk.
 
 ### 5.4 Citations that deletion will orphan
 
