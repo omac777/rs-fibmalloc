@@ -1,0 +1,437 @@
+# Retiring the harness: run-gates, check-citations, footprint, and the scripts under `scripts/`
+
+This document records the plan to rewrite the gate harness in Rust with **no capability lost**,
+and the measurements that make "no capability lost" checkable rather than a claim.
+
+It is a working document. Sections 1 to 4 are measured facts captured on the commit named below.
+Section 5 is the plan. Each time a stage of the plan lands, a numbered finding is appended here
+rather than an earlier one being edited, in the same style as
+[`fibmalloc-arena-lane-sam.md`](fibmalloc-arena-lane-sam.md).
+
+## 0. Point of this harness
+
+The repository carries prose everywhere: README, `docs-sam/`, module comments, probe comments.
+Prose goes stale silently. A gate that fails when a citation no longer resolves is the only
+mechanism that makes prose trustworthy. So the harness is not a build convenience, it is the
+thing that keeps the documentation honest, and rewriting it must not weaken that.
+
+## 1. What the harness is today
+
+Measured on the tree where `rs-fibmalloc` is at `8c58f81`.
+
+### 1.1 The runner
+
+`scripts/run-gates-sam.sh`, 478 lines. It runs sixteen reported checks. The order below is the
+order they appear in a real run's output, which is not the order of the file's header comment.
+Thirteen get a `--- stage` header; `fmt`, `orphan-modules`, and `pins` are inline verdicts that
+still feed the assertions line. The `quotes` list is check 12's output, not a separate run.
+
+| # | check | what it decides | lives where today |
+|---|---|---|---|
+| 1 | `test` | dev-profile tests | `mitts test -v --workspace --all-targets -j 4 -- --test-threads=1` |
+| 2 | `clippy` | lints | `mitts clippy -v --workspace --all-targets -j 4 -- -D warnings` |
+| 3 | `release` | release build | `mitts build -v --workspace --release -j 4` |
+| 4 | `clippy-cold` | lints provably ran | fresh `CARGO_TARGET_DIR`, counts `Checking` lines |
+| 5 | `doc` | no source doc warnings | `cargo doc --workspace --no-deps`, counts `^warning` |
+| 6 | `fmt` | drift only, never fatal | `cargo fmt -p fibmalloc-core -- --check` |
+| 7 | `linker-evidence` | no gcc driver reached rustc; clang + wild present | cold verbose `cargo build`, greps `-fuse-ld=wild`, `-C linker=clang` |
+| 8 | `linker-banner` | backend identity from the linked binary | `readelf --sections`, `readelf --string-dump .comment` |
+| 9 | `footprint` | static tables emitted once at expected size | `scripts/check-topology-footprint-sam.sh` |
+| 10 | `feature-run-batch` | `--all-features` compiles and passes | `cargo test --all-features` |
+| 11 | `citation selftest` | the quote screen catches a fabrication | `SELFTEST=1 scripts/check-citations-sam.sh` |
+| 12 | `citations` | resolvable, in range, plus the quote screen | `scripts/check-citations-sam.sh` |
+| 13 | `bare citations` | bare names resolve to exactly one file | `scripts/check-bare-citations-sam.sh` |
+| 14 | `orphan-modules` | every file under `src` reachable from `lib.rs` | inline in the runner |
+| 15 | `pins` | 8 cited files match their pinned line counts | inline in the runner |
+| 16 | `coordination` | one file per lane, `collisions`, `stale_lanes` | `scripts/locks-sam.sh board` |
+
+Checks 1 to 5, 7, 8, 10, and 16 are orchestration around a real binary (`cargo`, `readelf`, `git`,
+`ar`, `objdump`). Checks 6, 9, and 11 to 15 carry *logic* a Rust port has to reproduce, and 9, 11,
+12, and 13 currently live in shell scripts.
+
+The runner also does three things a naive port would drop:
+
+* It keeps a per-stage exit code, duration, and log path, so a killed stage is distinguishable
+  from a failing one (exit 137 for OOM, 143 for TERM).
+* It prints one `=== assertions: ... ===` line with every counter, then a
+  `PIPELINE_COMPLETE ...` line in key=value form. Both are consumed downstream.
+* It treats a stage's exit code as insufficient evidence by itself. `cargo doc` exits 0 even
+  when it emits warnings, so stage 5 counts `^warning` lines instead of trusting the code.
+  The comment at the doc stage says this outright, and it is the single most important property
+  to carry over.
+
+### 1.2 The checkers, and how much Rust already exists
+
+| shell / python | lines | Rust engine | lines | state |
+|---|---|---|---|---|
+| `check-citations-sam.sh` | 422 | `citation.rs` | 2552 | Rust has drift + shift, shell has quote screen |
+| `check-bare-citations-sam.sh` | 316 | `bare.rs` | 1596 | both present and live |
+| `check-topology-footprint-sam.sh` | 69 | `topology.rs` | 598 | Rust is a strict superset, see 2.3 |
+| `gen-mutate-rounds-sam.py` | 837 | `mutate_rounds.rs` | 2702 | generated *by* the python today |
+| `mutate-*.py` | 2417 | `mutate.rs` | 2315 | retired already |
+| `locks-sam.sh` | 462 | none | - | needs a port |
+| `gen-rlib-dis-sam.sh` | 96 | none | - | probe aid, not a gate |
+| `arena-ledger-sam.sh` | 97 | none | - | analysis aid, not a gate |
+
+`bare.rs` and `mutate.rs` already describe themselves as Rust replacements for retired shell
+pieces, so this is a continuation of an existing direction, not a new one.
+
+## 2. Measured behaviour, which is the thing to preserve
+
+A baseline run is kept outside the tree at `target/.harness-baseline-sam/` in the parent
+workspace, four files: `bare.txt`, `footprint.txt`, `citations-full.txt`, `runner.txt` (all four
+reproduced on 2026-12-18). The important numbers:
+
+```
+check-citations:     3270 citations; out_of_range=0 unvendored=376 absent=85 quote_spans=445 quote_mismatch=104
+check-bare-citations: 44 files scanned, 6251 citations, 0 range failures
+fib-citation-sam:     files=69 lines=15182 clusters=2061 coords=2858 anchored=1259 unanchored=802
+                      compared=2724 unvendored=80 external=14 anchor_miss=462 soft=556 hard=0 drift=0
+```
+
+These are not one set of numbers expressed twice. The shell counts "citations" as one thing,
+the Rust engine counts clusters and coordinates as two, and the bare checker counts a third
+thing again. **Do not try to make the counts equal.** Parity has to be proven per finding
+for the concrete cases in section 3, not by totals.
+
+### 2.1 The most important fact in this document
+
+The runner's verdict on the committed tree is:
+
+```
+=== assertions: no-gcc/wild=0 clippy-cold=0 doc=1 features=1 fmt=0 footprint=1 banner=0
+    citations=0 citations_checked=3270 cite_selftest=0 cite_selftest_ran=1 bare_citations=0
+    bare_checked=6251 bare_files=44 orphan=0 pins=0 coordination=0 coordination_ran=1
+    collisions=0 stale_lanes=2 ===
+GATES: FAILED
+```
+
+The five Rust gate suites all pass on this same commit:
+
+```
+citation_gate_sam   27 passed, 0 failed, 1 ignored
+bare_gate_sam       33 passed, 0 failed
+disasm_gate_sam     13 passed, 0 failed
+topology_gate_sam   12 passed, 0 failed
+mutate_gate_sam     82 passed, 0 failed
+```
+
+So there are three live failures the Rust suites do not see. This is the reason the rewrite
+must be a port and not a reimplementation from the current Rust API: if we deleted the shell
+first, we would lose the only checks that catch these.
+
+The three, each verified separately against its own log:
+
+1. **`doc=1`** `source_warnings=10`, counted from `^warning` lines. Predominantly
+   `public documentation for <item> links to private item`, at
+   `fibmalloc-core/src/arena.rs:442`, `:3917`, `:3920`, `:4296`, plus one
+   `unresolved link to \`64\``. `cargo doc` exits 0 regardless, which is exactly the trap
+   the runner's comment warns about.
+2. **`features=1`** `cargo test --all-features` gives `370 passed; 5 failed`:
+   `allocate_tier_boundaries_are_exclusive_then_inclusive`,
+   `cache_slot_purges_a_trimming_window_the_free_empties`,
+   `cache_slot_returns_a_slot_to_its_run_without_touching_the_window`,
+   `small_grants_the_first_slot_of_a_new_run_and_lists_it`,
+   `take_slot_hands_out_every_slot_and_unlinks_the_run_when_none_remain`.
+   Default features give 376 passing, so this is specific to the batch-magazine
+   `__fib_magazine<true>` profile that no other stage exercises.
+3. **`footprint=1`** see 2.3; this one is a defect in the shell script, not a code defect.
+
+`pins`, `orphan-modules`, and `coordination` pass. `stale_lanes=2` is reported and not treated
+as a failure.
+
+### 2.2 Capability the shell has and Rust does not: the quote screen
+
+`check-citations-sam.sh` extracts every backticked identifier near a citation and asks whether
+that identifier appears on or near the cited line. It reports 104 misses over 445 checked spans,
+and it is **informational**, never failing the run:
+
+```
+quotes -> 104 backticked identifier(s) not on or near the cited line (informational).
+```
+
+`citation.rs` has `anchors`, `with_anchor`, `without_anchor`, and `Kind::AnchorMiss`, but the
+implementation at the anchor check differs in ways that matter:
+
+| | shell quote screen | Rust `AnchorMiss` |
+|---|---|---|
+| token source | backticks on the line that holds the citation | every balanced backtick span in the file |
+| proximity | cited line *plus the following few* | only within the cited range `lo..=hi` |
+| applies to | single-line citations too | only citations that have a range |
+| severity | informational | counts toward soft findings |
+| current count | 104 | 462 |
+
+Anchor counts differ by 4.4x, so neither is a superset of the other. The Rust engine misses
+single-line citations because a single coordinate has no following-line window to search; the
+shell misses whole-file backtick spans that are not adjacent to a citation.
+
+This gap is load-bearing in a specific way. The shell has a self-test, `scripts/quote-selftest-sam.md`,
+fed by check 11, which asserts that the screen reports fabricated names and stays quiet on correct,
+nearby, and real-macro cases. Two of its six fixture lines exist only to prove the screen
+*widened* correctly after it was found to drop any span containing punctuation, so a fabricated
+macro inside a call went unreported. That self-test is a behavioural specification with a proven
+bug history. Port the screen to match the specification, then keep check 11 as a Rust test. Do not
+declare `AnchorMiss` equivalent to it without running the fixture through both.
+
+### 2.3 Capability the Rust has and the shell lost: the `cgu.0` assumption
+
+`check-topology-footprint-sam.sh` extracts exactly one object and only ever looks for `cgu.0`:
+
+```sh
+OBJ=$(find "$WORK" -name '*-cgu.0.rcgu.o' | head -1)
+```
+
+Current release builds put the topology tables in `cgu.1`. The script therefore finds zero
+copies of each table and reports `footprint=1`. The invariant it was written to protect never
+actually got checked on this build.
+
+`topology.rs` is strictly better here. It scans **every** object in the rlib, and its `Table`
+tracks a `Vec<Found>` so that `copies()` counts, `objects()` distinguishes two copies in one
+object from one copy in two objects, and `sizes_diverge()` catches copies that are not the same
+table. It checks the real invariant:
+
+```
+TOPOLOGY = 10300, LAYOUTS = 280, RANKS = 512, YIELDS = 338, each in exactly one object
+```
+
+Finding: for footprint, preserve the *invariant*, not the script. The script is wrong. This is
+the one stage where "equivalent output" would mean reproducing a bug.
+
+### 2.4 The two tools do not agree on what counts as a failure
+
+This is a parity requirement, not a cosmetic one. The shell checker's last lines are:
+
+```sh
+if [ "${FATAL_QUOTES:-0}" = 1 ] && [ "$quote_mismatch" -ne 0 ]; then ... exit 1; fi
+exit $((oor > 0))
+```
+
+So `check-citations-sam.sh` fails **only** on out-of-range coordinates. `absent` and
+`quote_mismatch` are reported but do not move the exit code unless `FATAL_QUOTES=1` is set, and the
+runner does not set it. `fib-citation-sam` instead documents `exit: 0 clean, 1 hard findings,
+2 audit did not run`, where a hard finding is a different set of kinds. Current state, same tree:
+
+| | shell | rust |
+|---|---|---|
+| exit | 0 | 0 (soft 556, hard 0) |
+| fails on | `out_of_range` only | hard kinds |
+| `absent` / `unresolved` | 102, informational | 0 unresolved, and `unvendored` 80 is soft |
+| quote screen | 104, informational unless `FATAL_QUOTES=1` | `anchor_miss` 462, soft |
+
+The counts differ for a structural reason. `absent` means the cited *file* could not be found at
+all. All 21 lines this document adds name a file that lives in the parent workspace's
+`fibmalloc-sam-tools` crate, and the checker's search bases are `$up` and its subdirectories, then
+`$root/fibmalloc-core/src`, `$root/fibmalloc-core/tests`, `$root/probes-sam`, `$root/scripts`,
+`$root`. Every one is inside `rs-fibmalloc` or inside upstream, and `fibmalloc-sam-tools` is a
+sibling of `rs-fibmalloc`, so a bare name like `citation.rs` cannot resolve from any working
+directory. `citation.rs` resolves fine in `fib-citation-sam`, through `TOOLS_DIR`:
+
+> So the crate is scanned, from here, as a directory outside the root.
+
+Confirmed by running both on the same name: `fib-citation-sam --show citation.rs` resolves to
+`fibmalloc-sam-tools/src/citation.rs` at 2552 lines, unambiguously, where the shell prints
+`ABSENT`. Baseline already had 13 such lines from other documents, so this is established practice,
+not a new mistake, and the Rust engine is strictly more correct here. Path-qualified citations into
+that crate behave differently again, see 4.3.
+
+Port consequence: the new runner must carry the *severity* of each finding across, not just its
+existence. Keeping the shell's numbers while promoting `absent` to a failure would break a green
+tree; keeping them while demoting `out_of_range` would silently lose the one thing the stage was
+built to catch.
+
+## 3. Parity gaps to close, and the test that closes each
+
+Ordered by risk. For each, the acceptance test is a concrete case, because a totals match would
+pass while the checks still differed (see section 2).
+
+| # | gap | close it with |
+|---|---|---|
+| G1 | `--all-features` and doc-warning stages exist only in shell | a Rust stage per section 5.2, asserting the counters, not the exit code |
+| G2 | quote screen vs `AnchorMiss` | run `quote-selftest-sam.md` through the Rust engine; require all six fixture verdicts to match the shell's |
+| G3 | no Rust `locks-sam.sh` equivalent | port `board`, `claim`, `release`, plus the `stale_lanes` rule |
+| G4 | no Rust `pins` stage | port the 8-file cited-line-count check |
+| G5 | no Rust `orphan-modules` stage | port the module-graph reachability check |
+| G6 | `cite_re` and `tokre` are different grammars, `CITE_RE` is a presence check only | adopt `bare.rs`'s nom grammar as the single one, then confirm it accepts every string the corpus currently cites |
+| G7 | `gen-mutate-rounds-sam.py` generates `mutate_rounds.rs` | replace self-generation with a checked-in Rust generator or drop the step |
+| G8 | footprint shell is buggier than Rust | delete shell outright, keep `topology.rs`, record why |
+| G9 | shell fails on `out_of_range` only; Rust fails on hard kinds | port the severity map explicitly; assert per-kind exit behaviour, not totals |
+| G10 | shell resolution depends on the caller's CWD (4.3) | bind every path to the resolved repo root, and add a Rust test that runs one fixture citation from two directories and requires the same verdict |
+
+## 4. Defects found while investigating
+
+### 4.1 A README coordinate that does not exist
+
+README claims:
+
+> The token pattern at `check-bare-citations-sam.sh:160` has no `/` in it
+
+Line 160 is empty (158 is a `printf`, 159 a `}`, 160 blank, 161 the `mktemp` call). The real token
+pattern is awk `tokre`, at `:176` and `:201`, and it does contain `/`. So the sentence contradicts
+the code it points at. The same paragraph describes a qualified-path citation failure as current, but
+`98f6c1b` (*fix(gates): resolve directory-qualified citations by path, not basename*) is an ancestor
+of HEAD and fixed it. Fix the coordinate, the claim about `/`, and the tense together when the shell
+is retired, rather than repointing at `:176` and keeping a sentence that is still wrong.
+
+### 4.2 `CITE_RE` is extracted and then never used for scanning
+
+`check-bare-citations-sam.sh` references `CITE_RE` exactly three times, verified by grep:
+
+| line | role |
+|---|---|
+| 69 | assignment, by extracting `cite_re=` out of `check-citations-sam.sh` |
+| 70 | `[ -n "${CITE_RE:-}" ]` guard, so an empty extraction exits 2 |
+| 311 | a comment |
+
+It never reaches a `grep` or `awk` argument. The scanning uses awk `tokre` at lines 176 and 201. So
+`CITE_RE` is a **presence assertion**, not a shared grammar: the bare script proves the ranged script
+has a pattern, then uses a different one. Concretely, the two are not equivalent:
+
+```sh
+# check-citations-sam.sh:201  cite_re
+cite_re='[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*\.(hpp|h|cpp|cc|cxx|rs|py|toml|txt|sh|md)(:[0-9]+((\+|-|,|–)[0-9]+)*)?'
+# check-bare-citations-sam.sh:176/201  tokre
+tokre='[A-Za-z0-9_+/.-]*[.][A-Za-z]+(:[0-9]+)?'
+```
+
+`cite_re` whitelists 11 extensions and accepts `+`, `,`, and U+2013 span separators; `tokre` accepts
+any extension after a dot and only `:` plus one dash form. That also settles 4.1's technical claim:
+`tokre` **does** contain `/`, so README's "has no `/` in it" is wrong about the pattern it names.
+
+`bare.rs` does not inherit the split, it supersedes both: it parses the structure with nom (`token`,
+`coord_list`, `gap`) and reserves regex for three small screens, because a regex cannot express that a
+dash pair is one range while a second bare `:NNN` is a continuation, or that a descending pair is
+reversed. G6 therefore resolves to a decision, not a port: pick `bare.rs`'s grammar as the single
+citation grammar, then confirm it accepts everything the corpus currently cites, since `cite_re`'s
+broader extension list and `tokre`'s broader shape are not the same set of accepted strings.
+
+`fed by check 11` above refers to the `citation selftest` row of the table in 1.1, and `check 12` to
+the `citations` row; the numbering is the table's, not the shell script's.
+
+### 4.3 The checker's verdict depends on the caller's working directory
+
+`resolve_candidates_uncached` handles a path-qualified citation (`fibmalloc-sam-tools/src/citation.rs`)
+by trying three bases:
+
+```sh
+*/*)
+  [ -f "$root/$file" ] && printf '%s\n' "$root/$file"
+  [ -f "$up/$file" ] && printf '%s\n' "$up/$file"
+  [ -f "$file" ] && printf '%s\n' "$file"
+  return 0;;
+```
+
+The third test has no prefix, so it resolves against the process working directory. Neither
+`check-citations-sam.sh` nor `run-gates-sam.sh` changes into `$root`; the runner cds to
+`PROJECT_DIR` and calls the checker from there, while `$root` is derived independently from
+`dirname $0`. So the *same tree* produces different findings depending on where the operator
+happened to be standing.
+
+Two runs, and they differ in *both* variables, which is worth stating plainly because it is why the
+reconciliation below took an hour rather than a glance: the first was captured before this document
+existed and from `rs-fibmalloc` (what the runner does), the second after it was added and from the
+parent workspace.
+
+| run | tree state | invoked from | `absent` |
+|---|---|---|---|
+| baseline | without this document | `rs-fibmalloc` | 85 |
+| verify | with this document | parent workspace | 104 |
+
+Splitting the delta: this document adds 21 (`85 + 21 = 106`), and CWD removes 2, giving 104. The two
+that vanish are path-qualified, so they hit the unprefixed branch:
+
+```
+ABSENT  docs-sam/fibmalloc-gate-strength-sam.md:381 -> fibmalloc-sam-tools/tests/disasm_gate_sam.rs
+ABSENT  docs-sam/fibmalloc-arena-lane-sam.md:1909   -> fibmalloc-sam-tools/src/citation.rs
+```
+
+Both are reported from `rs-fibmalloc` and absent from the parent workspace run, while the citing
+lines are byte-identical in both (checked with `sed -n '381p'` and `sed -n '1909p'`). Confirmed by
+file existence: `fibmalloc-sam-tools/tests/disasm_gate_sam.rs` exists at that relative path from the
+parent workspace and not from `rs-fibmalloc`.
+
+So the two failure modes are separate and only one is CWD-dependent: a **bare** name in that crate
+can never resolve from anywhere, while a **path-qualified** name resolves only from the parent
+workspace. Reconciling 104 against 85 took this investigation, which is itself evidence the counter
+is not a stable baseline for a parity check.
+
+Second, the exit code is unaffected here because resolution only ever *adds* candidates and the
+range check requires a number to be past the end in **all** of them. That is the safe direction for
+false positives and the unsafe direction for missed ones: if a path resolves to a same-named file
+with more lines than the file the author meant, a fabricated coordinate can pass. The script already
+knows this failure mode, which is why the `*/*` branch exists at all:
+
+> Falling through to the basename search would happily match a same-named file elsewhere and
+> range-check the wrong file, which is precisely how this script once reported a false OUT_OF_RANGE
+
+The CWD fallback reintroduces a narrower version of exactly that, bounded to identical relative paths.
+
+`fib-citation-sam` does not have this problem: it resolves a repo root once, from `FIBMALLOC_REPO` or
+by walking up, and derives every other path from it. The port must keep that, and a Rust gate should
+assert resolution is CWD-independent rather than trusting it.
+
+## 5. The port
+
+### 5.1 Rule
+
+**Port, prove, delete.** A script may be removed only after a Rust test proves the same input
+produces the same verdict, and only in a commit whose message names the proof. Section 2.3 is the
+exception clause: where the shell is provably wrong, port the invariant and record the divergence
+here rather than matching the bug.
+
+### 5.2 Order
+
+1. Land the two missing stages first, `doc` and `feature-run-batch`, as Rust, because they are
+   the only checks catching three real failures right now. Highest value, lowest risk.
+2. Port `locks-sam.sh` board, then `pins`, then `orphan-modules`. Self-contained, no parity debate.
+3. Port the quote screen against the `quote-selftest-sam.md` fixture. Keep check 11's assertions.
+4. Build `fib-gates-sam`, a Rust runner that runs all sixteen checks in the same order, emits the
+   same `=== assertions: ... ===` and `PIPELINE_COMPLETE ...` shapes, keeps per-stage log paths,
+   exit codes and durations, and preserves the killed-versus-failed distinction.
+5. Compare old and new on the same tree. Record both in this document.
+6. Delete the shell and python, and repair the 17 line citations plus 135 filename mentions
+   counted in 5.4.
+
+### 5.3 On "no more shell or python"
+
+`engine_never_shells_out_sam` in `mutate_gate_sam.rs` asserts the engine spawns no `sh` and no
+scripts, justified by the retired shell gates being able to invoke arbitrary things. A runner that
+drives `cargo`, `git`, `readelf`, `ar`, and `objdump` must still spawn real binaries.
+
+The durable rule is therefore: **no `.sh` or `.py` file in the harness, and no dependency on one.**
+Subprocess use of build and binutils tools is expected. If the intent is also to stop invoking any
+subprocess, say so, because that removes `cargo` and `git` from the design and changes what a gate
+can do.
+
+### 5.4 Citations that deletion will orphan
+
+`SCAN_EXTS` in `citation.rs` includes `sh` for a documented reason:
+
+> `.sh` is included because the gate scripts carry citations in their own comments, and retiring one
+> invalidated two of them before this scanner found it.
+
+The same hazard applies in reverse, and it is bigger than it first looks. Measured on this tree:
+
+| reference kind | count | where |
+|---|---|---|
+| `script.sh:NNN` citations | 17 | 13 in README, 2 in `fibmalloc-phase4-ordering-sam.md`, 1 in `fibmalloc-arena-lane-sam.md`, 1 here |
+| plain filename mentions, no line | 135 | docs-sam plus README |
+| citations *inside* the scripts being deleted | 5 | comments in `check-citations-sam.sh` and `check-bare-citations-sam.sh` |
+
+Deleting a file invalidates every line citation that named it, and turns every prose mention into a
+reference to something that does not exist. The 135 is the number to plan around, not the 17, because
+a mention costs a search-and-reread rather than a gate failure. Each deletion commit must retarget
+those references at the Rust engine or record the removal here. This is measured, not speculative:
+the comment above is a scar from exactly this mistake already happening once.
+
+## 6. Out of scope until decided
+
+* `arena-ledger-sam.sh` (97 lines) and `gen-rlib-dis-sam.sh` (96 lines). Neither is run by the
+  runner. They are analysis aids, so they are in the same destination but not on the critical path.
+* The Python under `probes-sam/`. Whether "no more python" covers the probe scripts changes the size
+  of this job substantially.
+* The five gate suites in the parent workspace (`fibmalloc-sam-tools/tests/{citation,bare,disasm,topology,mutate}_gate_sam.rs`),
+  run as `mitts test -p fibmalloc-sam-tools --test <suite> --release`. There is no dispatcher script
+  for them; each is a `cargo test` target. Their replacement is the subcommand surface `fib-gates-sam`
+  should present.
+* Fixing the three failures in section 2.1. Those are code and documentation defects, and they are
+  independent of the harness rewrite. This document only guarantees they stay visible.

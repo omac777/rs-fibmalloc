@@ -195,6 +195,7 @@ docs-sam/                the analysis this port is built from
   fibmalloc-gate-barrier-cost-sam.md     the measured fence/IPI cost
   fibmalloc-mpsc-lane-sam.md             mpsc.rs findings
   fibmalloc-tools-workspace-sam.md       the tooling split
+  fibmalloc-harness-port-sam.md          retiring the shell/python gate harness
   riscv-fence-encodings-sam.md           what each Rust ordering emits on riscv64
   riscv-isa-capability-sam.md            which RISC-V extensions this board actually runs
 ```
