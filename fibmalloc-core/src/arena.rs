@@ -4353,6 +4353,298 @@ impl ArenaState {
         true
     }
 
+    /// Take a large grant off the `large` list and return its storage to the idle pool,
+    /// `drop_direct` (`:603`-`:617`).
+    ///
+    /// ```cpp
+    /// [[gnu::noinline]] void
+    /// drop_direct(__fib_direct &d) noexcept
+    /// {
+    ///   __fib_publish(d, false);
+    ///   if ( d.prev )
+    ///     d.prev->next = d.next;
+    ///   else
+    ///     large = d.next;
+    ///   if ( d.next ) d.next->prev = d.prev;
+    ///   account(mapped_bytes, mapped_bytes - d.bytes);
+    ///   account(tier_bytes[4], tier_bytes[4] - d.bytes);
+    ///   __fib_unback(d);
+    ///   d.next = idle_direct;
+    ///   idle_direct = &d;
+    /// }
+    /// ```
+    ///
+    /// The order is the whole function. Unpublish first, so no finder thread can newly resolve the
+    /// region while it is still mapped, because every later step is invisible to a thread that can
+    /// no longer reach the region at all. List unlinking follows, then the accounting writes, then
+    /// the unmap, and only then is the descriptor recycled: a thread that finds `d` through
+    /// `idle_direct` must not be able to observe a still-published or still-linked region.
+    ///
+    /// The decrement uses `region.bytes`, the count handed to [`crate::region::back`], which is what
+    /// `dedicated` adds at `:660`-`:661` and what the C++ reads through `bytes` (`fib_region.hpp:145`
+    /// stores `{ owner, base, bytes, len, .. }` in that order, so `bytes` is the backed length and
+    /// `len`, ported as `Region::reservation`, is the rounded mapping `__fib_unback` releases). The
+    /// two differ by the guard and alignment padding, and `Direct::capacity` differs from both by
+    /// [`crate::config::FIB_DIAGNOSTIC`], so picking the wrong field would silently skew the totals.
+    ///
+    /// Deviations:
+    ///
+    /// 1. The two `account` writes are saturating subtracts rather than C++ wraparound. Upstream
+    ///    computes `mapped_bytes - d.bytes` in unsigned arithmetic (`:612`-`:613`); if a counter was
+    ///    already short it wraps to a huge value that every later read treats as a live total,
+    ///    whereas saturating to zero leaves the accounting visibly wrong rather than catastrophically
+    ///    wrong. [`Self::account`] stores, so both keep the release ordering the header's plain
+    ///    writes get from `account`'s single store (`arena.rs:1051`, anchor `counter.store`).
+    /// 2. `tier_bytes[4]` goes through `.get_mut` (`:613` uses the same subscript). The array is
+    ///    `[AtomicUsize; 5]` (`arena.rs:861`, anchor `pub tier_bytes`), so the index is in range for
+    ///    every shape in this port; the checked form costs nothing and survives a tier-count change.
+    /// 3. Recycling needs `&mut Direct` for the two writes, taken from the `Option<NonNull>` the
+    ///    list stores. Upstream's reference parameter is the same aliasing assumption, narrowed here
+    ///    to the moment of the write.
+    /// 4. [`crate::region::publish`] and [`crate::region::unback`] are `unsafe` because they unmap
+    ///    live memory. Both calls discharge the same fact: `d` came off `large`, so it is a region
+    ///    this arena backed and published.
+    pub fn drop_direct(&mut self, mut d: NonNull<Direct>) {
+        // SAFETY: `d` is a descriptor this arena allocated and linked into `large`; the caller holds
+        // it because it is on that list or was just taken off it.
+        let dr = unsafe { d.as_mut() };
+        // `:606`. Stop lookup before anything else changes.
+        // SAFETY: deviation 4 - `d` is a live region this arena published when `dedicated` linked it.
+        let published = unsafe { crate::region::publish(&dr.region, false) };
+        debug_assert!(published, "drop_direct: unpublish failed for a region we published");
+        // `:607`-`:611`. Splice out of the doubly-linked `large` list, head or interior.
+        match dr.prev {
+            Some(mut q) => unsafe { q.as_mut() }.next = dr.next,
+            None => self.large = dr.next,
+        }
+        if let Some(mut nx) = dr.next {
+            // SAFETY: `prev`/`next` are only ever linked to live descriptors on this same list.
+            unsafe { nx.as_mut() }.prev = dr.prev;
+        }
+        // `:612`-`:613`. `region.bytes` is the length handed to `back` (the `d.bytes` the C++ reads), not
+        // `reservation`, which is the wider rounded mapping. So this is the inverse of what
+        // `dedicated`'s accounting added at `:660`-`:661`.
+        let bytes = dr.region.bytes;
+        let mapped = self.mapped_bytes.load(Ordering::Relaxed);
+        Self::account(&self.mapped_bytes, mapped.saturating_sub(bytes));
+        if let Some(tier4) = self.tier_bytes.get_mut(4) {
+            let t = tier4.load(Ordering::Relaxed);
+            Self::account(tier4, t.saturating_sub(bytes));
+        }
+        // `:614`. Release the mapping the descriptor described.
+        // SAFETY: deviation 4 - the region is unpublished and unlinked by now, so no reader can
+        // resolve it while these pages go away.
+        unsafe { crate::region::unback(&dr.region) };
+        // `:615`-`:616`. Recycle the descriptor itself, keeping `prev` as it was so a later reuse
+        // that re-links it does not read a stale forward pointer off the idle chain.
+        dr.next = self.idle_direct;
+        self.idle_direct = Some(d);
+    }
+
+    /// Unpublish and release the backing of a region that is being abandoned mid-setup, the
+    /// `:649`-`:652` arm of `dedicated` pulled out so both failure paths can share it.
+    ///
+    /// Only called when `base` is non-null, which is upstream's own guard at `:649`: a region that
+    /// never got a mapping has nothing to unpublish and nothing to release, and running the pair on
+    /// it would hand a null range to the allocator of virtual address space.
+    ///
+    /// # Safety
+    ///
+    /// `d` must describe a region this arena mapped, and it must not be reachable through `large`,
+    /// `direct_cache`, or any sheet entry, which is what makes unpublishing enough to make the unmap
+    /// safe.
+    unsafe fn reclaim_direct(&mut self, d: &mut Direct) {
+        if d.region.base.is_null() {
+            return;
+        }
+        // `:650`-`:651`.
+        unsafe { crate::region::publish(&d.region, false) };
+        // SAFETY: the caller guarantees `d` is a region this arena mapped and that it is not
+        // reachable through any list or sheet entry, which is what makes the unmap safe.
+        unsafe { crate::region::unback(&d.region) };
+    }
+
+    /// Grant a request too large for a window run as its own region, `dedicated` (`:619`-`:663`).
+    ///
+    /// ```cpp
+    /// chunk
+    /// dedicated(usize size) noexcept
+    /// {
+    ///   const auto index = bin(size);
+    ///   auto *d = direct_cache[index];
+    ///   if ( d ) {
+    ///     direct_cache[index] = nullptr;
+    ///     if ( d->capacity >= size ) {
+    ///       micron::atom::store(&d->live, true, micron::atomic_release);
+    ///       return { d->base, d->capacity };
+    ///     }
+    ///     drop_direct(*d);
+    ///   }
+    ///   const usize step = micron::max(__system_pagesize, micron::min(__sheet_align, (usize{ 1 } << index) / 16));
+    ///   const auto padded = micron::math::arith::checked::add(size, step - 1 + __fib_diagnostic);
+    ///   if ( padded.overflow ) [[unlikely]]
+    ///     return {};
+    ///   const usize bytes = padded.value & ~(step - 1);
+    ///   if ( idle_direct ) {
+    ///     d = idle_direct;
+    ///     idle_direct = d->next;
+    ///     *d = {};
+    ///   } else
+    ///     d = metadata<__fib_direct>();
+    ///   if ( !d ) [[unlikely]]
+    ///     return {};
+    ///   d->capacity = bytes - __fib_diagnostic;
+    ///   d->cache_bin = index;
+    ///   d->live = true;
+    ///   if ( !__fib_back(*d, this, bytes, true) || !__fib_publish(*d, true) ) [[unlikely]] {
+    ///     if ( d->base ) {
+    ///       __fib_publish(*d, false);
+    ///       __fib_unback(*d);
+    ///     }
+    ///     d->next = idle_direct;
+    ///     idle_direct = d;
+    ///     return {};
+    ///   }
+    ///   d->next = large;
+    ///   if ( large ) large->prev = d;
+    ///   large = d;
+    ///   account(mapped_bytes, mapped_bytes + bytes);
+    ///   account(tier_bytes[4], tier_bytes[4] + bytes);
+    ///   return { d->base, d->capacity };
+    /// }
+    /// ```
+    ///
+    /// This is the tier-4 path: a request that no rank can hold gets a region of its own, findable
+    /// through the sheet directory exactly as a window is, which is why `direct_of` can walk a
+    /// pointer back to it and why `release` can hand it back later.
+    ///
+    /// The cache step `step` rounds the request up to something both page- and sheet-friendly, and it
+    /// scales with the request rather than always rounding to a whole sheet: a 2 MiB sheet rounding
+    /// applied to a 64 KiB request would waste most of the mapping. `bin(size)` is the power-of-two
+    /// index, so `1 << index / 16` is roughly `size / 16` - a 1/16 over-grant cap, never below one
+    /// page, never above a sheet.
+    ///
+    /// Deviations:
+    ///
+    /// 1. `index` is bounds-checked before `direct_cache[index]`. For a non-zero size that check cannot
+    ///    fire: [`Self::bin`] (`arena.rs:4188`) is [`usize::BITS`] minus leading zeros minus one, so it is
+    ///    at most 63 and the array is [`DIRECT_CACHE_BINS`] = 64 wide (`arena.rs:155`). It exists for
+    ///    `bin(0)`, which returns `u32::MAX` by the signedness documented at `arena.rs:4184`-`:4188` - the
+    ///    C++ would then index a 64-entry array at 4294967295, so upstream has no valid answer there at
+    ///    all. The port refuses, and returns the empty chunk like every other failure here.
+    /// 2. The rounding uses checked shifts and saturating division instead of `1 << index`. Upstream's
+    ///    `(usize{ 1 } << index) / 16` is fine for every reachable index, and this keeps it fine if
+    ///    deviation 1's bound ever widens. The results are identical over the 64 real bins, verified by
+    ///    computing both forms: the step is `PAGE_SIZE` (4096) through index 16, `1 << (index - 4)` from
+    ///    index 17, and capped at [`crate::config::SHEET_ALIGN`] (2097152) from index 26.
+    /// 3. `bytes - FIB_DIAGNOSTIC` saturates. On this profile the constant is 0 and `bytes` is at
+    ///    least one page, so it cannot underflow; the checked form is kept for profiles where it can.
+    /// 4. `d.live` is an `AtomicBool`, so the two writes upstream makes plain become `store` calls.
+    ///    The reuse path keeps the release ordering the header has at `:627`; the fresh path is
+    ///    Relaxed, matching `:647`, because nothing else can see the descriptor until `publish` at
+    ///    `:648` makes the region findable. The ordering map is in `runs.rs:571`-`:575`.
+    /// 5. `*d = {}` becomes an assignment of [`ValueInitialised::value_initialised`], the impl at
+    ///    `arena.rs:546`. A `..Direct::default()` rest pattern is not available: `Direct` derives only
+    ///    `Debug` (`runs.rs:554`). A field-by-field repair of the recycled descriptor would be shorter and
+    ///    is wrong here, because it tends to leave the outgoing grant's `region` in place, so a later
+    ///    `drop_direct` on the recycled descriptor would unmap the range the returned chunk still points
+    ///    into.
+    /// 6. Not a divergence, recorded because the shapes differ. Upstream tests `if ( !d )` at `:643`
+    ///    after `metadata<__fib_direct>()`; this port matches it with a `match` on the [`Option`] that
+    ///    [`metadata`] returns, because that function reports failure as `None` rather than as null. Both
+    ///    refuse the grant. `bin(0)` is what deviation 1 is really for: a size-0 request is the one input
+    ///    where upstream's own index is out of range.
+    /// 7. `checked::add(size, step - 1 + FIB_DIAGNOSTIC)` is a `checked_add` chain in Rust
+    ///    (`:633`), with the same outcome: overflow means no grant.
+    pub fn dedicated(&mut self, size: usize) -> Chunk {
+        // `:622`-`:623`.
+        let index = usize::try_from(Self::bin(size)).unwrap_or(usize::MAX);
+        if index >= DIRECT_CACHE_BINS {
+            // Deviation 1.
+            debug_assert!(false, "dedicated: bin {index} is outside direct_cache");
+            return Chunk::EMPTY;
+        }
+        if let Some(mut dp) = self.direct_cache[index].take() {
+            // `:625`. The bin is cleared before the capacity test, so a too-small descriptor is
+            // dropped rather than left cached for a request that also cannot use it.
+            // SAFETY: `direct_cache` holds descriptors this arena allocated and linked; the
+            // `take()` above removed the only shared reference.
+            let d = unsafe { dp.as_mut() };
+            if d.capacity >= size {
+                // `:626`-`:629`. Deviation 4: release store, as the header specifies at `:627`.
+                d.live.store(true, Ordering::Release);
+                return Chunk { ptr: d.region.base, len: d.capacity };
+            }
+            // `:630`. Wrong size for this bin; retire it and fall through to a fresh grant.
+            self.drop_direct(dp);
+        }
+        // `:632`. Rounding step for this size class. Deviation 2.
+        let scaled = 1usize.checked_shl(index as u32).unwrap_or(usize::MAX).saturating_div(16);
+        let step = usize::max(PAGE_SIZE, usize::min(SHEET_ALIGN, scaled));
+        // `:633`-`:635`. Deviation 7.
+        let Some(extra) = (step - 1).checked_add(crate::config::FIB_DIAGNOSTIC) else {
+            return Chunk::EMPTY;
+        };
+        let Some(padded) = size.checked_add(extra) else {
+            return Chunk::EMPTY;
+        };
+        // `:636`. Round up to the step.
+        let bytes = padded & !(step - 1);
+        // `:637`-`:642`. Reuse an idle descriptor if there is one, else map a fresh one.
+        let mut dp = match self.idle_direct.take() {
+            Some(mut old) => {
+                // SAFETY: `idle_direct` is a chain of descriptors this arena allocated.
+                let od = unsafe { old.as_mut() };
+                self.idle_direct = od.next;
+                // `:640`. Deviation 5: a full overwrite, not a field-by-field repair.
+                *od = Direct::value_initialised();
+                old
+            }
+            None => match metadata::<Direct>() {
+                Some(np) => np,
+                None => return Chunk::EMPTY,
+            },
+        };
+        // SAFETY: `dp` is either popped from `idle_direct` or freshly mapped by `metadata`, and in
+        // both cases nothing else refers to it.
+        let d = unsafe { dp.as_mut() };
+        // `:645`-`:647`. Deviation 3, and Deviation 4's Relaxed fresh-write arm.
+        d.capacity = bytes.saturating_sub(crate::config::FIB_DIAGNOSTIC);
+        d.cache_bin = index;
+        d.live.store(true, Ordering::Relaxed);
+        // `:648`. Back it, then make it findable. Either failure abandons the grant.
+        let ok = crate::region::back(&mut d.region, self.owner_token(), bytes, true)
+            // SAFETY: the region was just mapped by this arena and is not yet linked anywhere, so
+            // publishing it only makes it findable by us.
+            && unsafe { crate::region::publish(&d.region, true) };
+        if !ok {
+            // `:649`-`:655`.
+            // SAFETY: `d` is ours alone and `reclaim_direct` guards on a null base.
+            unsafe { self.reclaim_direct(d) };
+            d.next = self.idle_direct;
+            self.idle_direct = Some(dp);
+            return Chunk::EMPTY;
+        }
+        // `:657`-`:659`. Push onto the `large` list, keeping the backward link.
+        d.next = self.large;
+        if let Some(mut l) = self.large {
+            // SAFETY: `large` is a chain of live published descriptors owned by this arena.
+            unsafe { l.as_mut() }.prev = Some(dp);
+        }
+        self.large = Some(dp);
+        // `:660`-`:661`. The header accounts the *rounded* length, not the granted capacity, which is
+        // the same field `drop_direct` decrements; `region.bytes` holds exactly this value because
+        // `back` stores its `bytes` argument.
+        let mapped = self.mapped_bytes.load(Ordering::Relaxed);
+        Self::account(&self.mapped_bytes, mapped.saturating_add(bytes));
+        if let Some(tier4) = self.tier_bytes.get_mut(4) {
+            let t = tier4.load(Ordering::Relaxed);
+            Self::account(tier4, t.saturating_add(bytes));
+        }
+        // `:662`.
+        Chunk { ptr: d.region.base, len: d.capacity }
+    }
+
     /// Locate the run that owns address `p` inside window `w`, `run_at` (`arena.hpp:665`-`:672`).
     ///
     /// ```cpp

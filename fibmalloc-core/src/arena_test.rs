@@ -8126,3 +8126,267 @@ fn cache_whole_parks_a_windowless_run_and_reports_success() {
         assert_eq!(st.window_count, 1, "and nothing was discarded for want of a window");
     }
 }
+
+#[test]
+fn dedicated_grants_a_region_of_its_own_and_accounts_the_rounded_length() {
+    // `:657`-`:662`. The grant goes on the `large` list and the accounting takes the *rounded* `bytes`,
+    // not the granted capacity. They coincide here only because this profile has `FIB_DIAGNOSTIC` 0; the
+    // descriptor's own `region.bytes` is what `drop_direct` will later subtract, so the pair has to agree.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.dedicated(700_000);
+        assert!(!c.ptr.is_null(), "a tier-4 request must be granted");
+        assert_eq!(c.len, 720_896, "bin 19 rounds to a 32768 step, so 700_000 becomes 720_896");
+        assert_eq!(
+            st.mapped_bytes.load(Ordering::Relaxed),
+            c.len,
+            "mapped_bytes charges the rounded bytes, `:660`"
+        );
+        assert_eq!(
+            st.tier_bytes[4].load(Ordering::Relaxed),
+            c.len,
+            "and the tier-4 counter charges the same amount, `:661`"
+        );
+        let d = st.large.expect("the grant must be linked into large");
+        // The descriptor is metadata in a separate mapping from the range it describes, so the chunk
+        // address is not the descriptor address. The link between them is `region.base`.
+        assert_eq!(
+            (*d.as_ptr()).region.base,
+            c.ptr,
+            "the head of large describes the granted range"
+        );
+        assert_eq!((*d.as_ptr()).capacity, c.len);
+        assert_eq!((*d.as_ptr()).region.bytes, c.len, "the decrement key matches the increment");
+        assert_eq!(
+            (*d.as_ptr()).cache_bin,
+            usize::try_from(ArenaState::bin(700_000)).unwrap(),
+            "`:646` records the bin"
+        );
+        assert!(
+            (*d.as_ptr()).live.load(Ordering::Relaxed),
+            "`:647` marks it live before publishing"
+        );
+        assert!((*d.as_ptr()).prev.is_none(), "the head has no backward link");
+        assert!((*d.as_ptr()).next.is_none(), "and it is the only entry");
+        assert!(st.idle_direct.is_none(), "nothing was recycled");
+    }
+}
+
+#[test]
+fn dedicated_links_successive_grants_head_first() {
+    // `:657`-`:659`: push, back-link the old head, then re-point `large`. A `prev` that is left stale
+    // would make `drop_direct` unlink the wrong node.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let a = st.dedicated(700_000);
+        let da = st.large.expect("first grant links a descriptor");
+        let b = st.dedicated(3_000_000);
+        assert!(!a.ptr.is_null() && !b.ptr.is_null(), "both grants must succeed");
+        let head = st.large.unwrap();
+        assert_ne!(head.as_ptr(), da.as_ptr(), "the second grant re-points large");
+        assert_eq!((*head.as_ptr()).region.base, b.ptr, "the newest grant is the head");
+        let old = (*head.as_ptr()).next.expect("the previous grant is still reachable");
+        assert_eq!(old.as_ptr(), da.as_ptr(), "and it is the first grant's descriptor");
+        assert_eq!((*old.as_ptr()).region.base, a.ptr, "which still describes the first range");
+        assert_eq!(
+            (*old.as_ptr()).prev.map(|p| p.as_ptr()),
+            Some(head.as_ptr()),
+            "and the backward link points back at the head"
+        );
+        assert_eq!(
+            st.mapped_bytes.load(Ordering::Relaxed),
+            (*head.as_ptr()).region.bytes + (*old.as_ptr()).region.bytes,
+            "both grants are charged, and the total is the sum of their own lengths"
+        );
+    }
+}
+
+#[test]
+fn dedicated_reuses_a_cached_direct_of_sufficient_capacity() {
+    // `:624`-`:629`. The cache hit must not touch the mapping: no accounting change, no re-linking into
+    // `large`, and the release store at `:627` is what makes the descriptor visible again to finders.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let first = st.dedicated(700_000);
+        let d = st.large.unwrap();
+        let bin = (*d.as_ptr()).cache_bin;
+        // Hand the descriptor to the cache the way `release` eventually will; nothing populates
+        // `direct_cache` yet, so the test does it directly.
+        st.direct_cache[bin] = Some(d);
+        st.large = None;
+        let mapped = st.mapped_bytes.load(Ordering::Relaxed);
+        let c = st.dedicated(700_000);
+        assert_eq!(c.ptr, first.ptr, "the cached descriptor is handed back, not a fresh one");
+        assert_eq!(c.len, first.len, "with the capacity it already had");
+        assert!(st.direct_cache[bin].is_none(), "`:625` clears the bin before the capacity test");
+        assert!(st.large.is_none(), "a cache hit does not re-link into large");
+        assert_eq!(st.mapped_bytes.load(Ordering::Relaxed), mapped, "and does not re-account");
+        assert!(
+            (*d.as_ptr()).live.load(Ordering::Relaxed),
+            "`:627` stores live=true with release ordering"
+        );
+    }
+}
+
+#[test]
+fn dedicated_drops_a_cached_direct_that_is_too_small() {
+    // `:630`. Same bin is not the same as big enough: bin is only the power-of-two index, so 530_000 and
+    // 600_000 share bin 19 while the first rounds to 557_056. The cached descriptor has to be retired
+    // through `drop_direct` rather than handed out short.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let small = st.dedicated(530_000);
+        assert_eq!(small.len, 557_056, "setup: 530_000 rounds down within bin 19's step");
+        let d = st.large.unwrap();
+        let bin = (*d.as_ptr()).cache_bin;
+        assert_eq!(
+            bin,
+            usize::try_from(ArenaState::bin(600_000)).unwrap(),
+            "both sizes share one bin"
+        );
+        st.direct_cache[bin] = Some(d);
+        st.large = None;
+        let c = st.dedicated(600_000);
+        assert!(!c.ptr.is_null(), "the fresh grant must succeed");
+        assert!(c.len >= 600_000, "the new grant fits, which the cached one could not");
+        assert!(small.len < 600_000, "setup: the cached descriptor really was too small");
+        assert_ne!(c.len, small.len, "so this is a differently sized grant, not the cached one");
+        // Measured, and the reason the assertions below are about identity rather than difference: the drop
+        // puts the descriptor on `idle_direct` (`:616`), and the very next grant pops it back off (`:637`-
+        // `:640`), resets it, and re-backs it. So `d` and the new head are the same object, and its
+        // capacity is the new one. `drop_direct` also unbacks, so the new range can even be the same
+        // virtual address; pointer inequality proves nothing here, but the grant being large enough for
+        // 600_000 while the cached capacity was not does prove the too-small descriptor was retired.
+        assert_eq!((*d.as_ptr()).capacity, c.len, "the recycled descriptor carries the new grant");
+        assert_eq!(c.len, 622_592, "bin 19's 32768 step rounds 600_000 up to 622_592");
+        assert!(small.len < 600_000, "setup: what was cached really was too small");
+        let head = st.large.expect("the fresh grant links into large");
+        assert_eq!(head.as_ptr(), d.as_ptr(), "`:637`-`:640` reused the idle descriptor");
+        assert_eq!((*head.as_ptr()).region.base, c.ptr);
+        assert!(st.idle_direct.is_none(), "the idle list was consumed");
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "is outside direct_cache"))]
+fn dedicated_refuses_size_zero_before_indexing_the_cache() {
+    // Deviation 1. `bin(0)` is `u32::MAX` by the signedness documented at `arena.rs:4184`-`:4188`, which
+    // upstream would use to index a 64-entry array. The port bounds-checks first, so a zero request is a
+    // refusal that leaves every list and counter untouched. Debug builds take the debug_assert path (the
+    // loud half, which is why nothing below runs there); the assertions are the release half.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let c = st.dedicated(0);
+    assert_eq!(c.ptr, core::ptr::null_mut(), "no grant");
+    assert_eq!(c.len, 0);
+    assert_eq!(st.mapped_bytes.load(Ordering::Relaxed), 0, "nothing accounted");
+    assert!(st.large.is_none(), "nothing linked");
+    assert!(st.idle_direct.is_none(), "nothing recycled");
+    assert!(st.direct_cache.iter().all(|b| b.is_none()), "and no bin was read or written");
+}
+
+#[test]
+fn dedicated_refuses_an_unmappable_request_and_parks_the_descriptor() {
+    // `:648`-`:656`. When `back` fails the descriptor is *not* discarded: it goes onto `idle_direct` for
+    // reuse, which is why the failure path has to reset it rather than leak it. `mapped_bytes` must not
+    // move, because nothing was mapped.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    let before = st.mapped_bytes.load(Ordering::Relaxed);
+    let c = st.dedicated(usize::MAX / 4);
+    assert_eq!(c.ptr, core::ptr::null_mut(), "an exabyte-scale request cannot be backed");
+    assert_eq!(
+        st.mapped_bytes.load(Ordering::Relaxed),
+        before,
+        "the failed grant accounts nothing"
+    );
+    assert!(st.large.is_none(), "and links nothing into large");
+    assert!(st.idle_direct.is_some(), "`:653`-`:654` recycled the descriptor");
+}
+
+#[test]
+fn drop_direct_unlinks_accounts_and_recycles() {
+    // `:606`-`:617`, and the order the function documents: unpublish, unlink, account, unback, recycle.
+    // Dropping the head of a two-element list proves the `:610` arm (head reassignment) and the `:611`
+    // arm (fixing the successor's `prev`) at the same time.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let _a = st.dedicated(700_000);
+        let da = st.large.expect("first grant links a descriptor");
+        let b = st.dedicated(3_000_000);
+        let head = st.large.unwrap();
+        let tail = (*head.as_ptr()).next.unwrap();
+        assert_eq!((*head.as_ptr()).region.base, b.ptr, "b was granted last, so it is the head");
+        assert_eq!(tail.as_ptr(), da.as_ptr(), "and a's descriptor is behind it");
+        let a_bytes = (*tail.as_ptr()).region.bytes;
+        let b_bytes = (*head.as_ptr()).region.bytes;
+        assert_eq!(
+            st.mapped_bytes.load(Ordering::Relaxed),
+            a_bytes + b_bytes,
+            "setup: both grants are charged"
+        );
+        st.drop_direct(head);
+        assert_eq!(
+            st.mapped_bytes.load(Ordering::Relaxed),
+            a_bytes,
+            "`:612` subtracts exactly what `:660` added"
+        );
+        assert_eq!(
+            st.tier_bytes[4].load(Ordering::Relaxed),
+            a_bytes,
+            "`:613` does the same to the tier-4 counter"
+        );
+        assert_eq!(st.large.map(|p| p.as_ptr()), Some(tail.as_ptr()), "the successor becomes head");
+        assert_eq!(
+            (*tail.as_ptr()).prev,
+            None,
+            "and its backward link is cleared, not left pointing at the dropped node"
+        );
+        assert_eq!(st.idle_direct.map(|p| p.as_ptr()), Some(head.as_ptr()), "`:615`-`:616`");
+        // `:606` clears the *directory* entries; it does not touch `live`. Upstream's `__fib_publish`
+        // (`fib_region.hpp:76`-`:89`) writes only `__fib_regions`, and the release-store of `live=false`
+        // belongs to `release` (`arena.hpp:756`). So a dropped-but-idle descriptor still reads live here,
+        // and that is faithful rather than a bug: reachability comes from the directory and the lists.
+        assert!(
+            (*head.as_ptr()).live.load(Ordering::Relaxed),
+            "drop_direct unpublishes the region but leaves `live`, as upstream does"
+        );
+        // Dropping the remaining entry returns every counter to zero and leaves a two-long idle chain.
+        st.drop_direct(st.large.unwrap());
+        assert_eq!(st.mapped_bytes.load(Ordering::Relaxed), 0, "both charges are gone");
+        assert_eq!(st.tier_bytes[4].load(Ordering::Relaxed), 0);
+        assert!(st.large.is_none(), "the list is empty");
+        let mut n = st.idle_direct;
+        let mut count = 0;
+        while let Some(q) = n {
+            count += 1;
+            n = (*q.as_ptr()).next;
+        }
+        assert_eq!(count, 2, "both descriptors are idle and chained");
+    }
+}
+
+#[test]
+fn drop_direct_of_the_only_entry_leaves_no_stale_links() {
+    // The `:610` arm on its own: `prev` null means `large` itself moves, and with nothing behind it the
+    // `:611` test must not run at all.
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.dedicated(700_000);
+        let d = st.large.unwrap();
+        let bytes = (*d.as_ptr()).region.bytes;
+        st.drop_direct(d);
+        assert!(st.large.is_none(), "`large = d.next`, and next was null");
+        assert_eq!(st.mapped_bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(st.tier_bytes[4].load(Ordering::Relaxed), 0);
+        assert_eq!(st.idle_direct.map(|p| p.as_ptr()), Some(d.as_ptr()));
+        assert!((*d.as_ptr()).next.is_none(), "idle chain ends here");
+        assert_eq!(bytes, c.len, "the accounting key is the granted length");
+    }
+}
