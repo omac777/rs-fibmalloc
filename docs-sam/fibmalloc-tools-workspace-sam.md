@@ -446,3 +446,18 @@ callers fall back to their root-relative guess instead of trusting an unmarked t
 Verified in the direction that matters: reverting the body to the original three-parent chain fails the new test on
 the deep layout, with the reported directory being inside `release/build`. Both gates pass under plain
 `cargo test --release` and under `mitts test -p fibmalloc-sam-tools --release`, 13 and 12 tests respectively.
+
+## Do not run `cargo fmt` in this repository
+
+The tools crate is not rustfmt-clean and never has been: at `4c51222`, `cargo +nightly fmt --check` reports 416
+diffs against a tree nobody edited. That is a property of how these files were written, not recent damage, and it
+has a practical consequence that bit once already. A two-line comment edit to `src/citation.rs` run through
+`cargo fmt` produced a 174-insertion, 51-deletion commit in which the actual change was about two lines out of
+roughly 225. The reformat was real rustfmt output and would not have broken anything on its own, but a commit that
+buries a claim change inside unrelated churn cannot be reviewed by reading its diff, and it destroys `git blame` on
+every line it touches. The fix is to hand-wrap the lines you change and leave the rest of the file alone.
+
+This differs from the `fibmalloc-core` crate, which is rustfmt-clean and gated on it: the main workspace runs
+`cargo fmt --check` as a gate stage and reports clean. The two repositories have opposite rules, so which one you
+are standing in matters before you reach for a formatter. If the tools repo is ever formatted deliberately, do it
+as a commit that contains nothing else, so the mechanical change stays separable from the semantic ones.
