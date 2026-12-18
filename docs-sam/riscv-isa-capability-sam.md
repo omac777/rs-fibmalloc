@@ -276,3 +276,70 @@ citation as a defect.
 
 Cross-reference: `docs-sam/riscv-fence-encodings-sam.md` for the bit-level `FENCE` and `pause` encodings,
 which is where the `fence.tso` value that two earlier documents had wrong is pinned to `llvm-mc` output.
+
+## 9. Inline `asm!` as a way to get around this list: mostly a trap
+
+The natural follow-up question is whether `asm!` can buy instructions the compiler will not emit,
+or let us use an extension without putting it in `RUSTFLAGS`. It can, and it is still usually the
+wrong tool here. The reason is an allocator-specific one: **the compiler is a better scheduler than
+an `asm!` block can be.** A `cbo.flush` or a `prefetch.r` earns its keep by sitting close to the
+access it is preparing, and the optimiser is exactly the thing that knows where that access ends up
+after unrolling, hoisting, and inlining. A non-`nomem` `asm!` is an opaque read/write memory clobber
+that LLVM cannot see through, schedule around, or move, so wrapping such a hint in asm tends to
+*degrade* placement in the tight loops where it matters most. This is a general property of the
+memory-clobber model, not something observed on this board.
+
+Three things were measured here, and two of them are load-bearing against `asm!`:
+
+**`.option arch` makes the ELF architecture attribute lie, and that is silent.** A block wrapped in
+`.option push` / `.option arch, +zbb` / `.option pop` assembles a real Zbb instruction on a target
+that does not have Zbb, and the resulting object file declares an arch string with no `zbb` in it:
+
+```text
+$ rustc +nightly -O --crate-type=lib --emit=obj -o v.o v.rs   # no -C target-feature
+$ llvm-objdump -d v.o | grep ctz
+       0: 60151513   ctz     a0, a0                    # a real Zbb instruction
+$ llvm-readelf -A v.o | grep -A1 "TagName: arch"
+        TagName: arch
+        Value: rv64i2p1_..._zca1p0_zcd1p0              # ...which the file does not declare
+```
+
+Building the identical source with `-C target-feature=+zbb` *does* declare `zbb1p0`. So the flag
+records what the object used and the asm directive does not. The consequence is concrete: the
+attribute merge at link time propagates the unwidened string, so a binary produced this way runs on
+a Titan and `SIGILL`s on a board without the extension, with no diagnostic and no build failure - it
+fails on the customer's hardware instead of ours. That is a bad trade for an allocator that other
+people build. It survives LTO unchanged, so it is not repaired by optimisation either.
+
+**Rust has no `options(volatile)` on any target, and no `alignstack` on riscv64.** These are GCC
+extended-asm keywords; the complete option set this rustc accepts on riscv64 is `att_syntax`,
+`may_unwind`, `nomem`, `noreturn`, `nostack`, `preserves_flags`, `pure`, `raw`, `readonly`, with
+`att_syntax` itself then rejected as x86-only. The non-eliminability people reach for `volatile` to
+get in C is already the Rust default: an `asm!` with no `nomem` is a memory clobber, so LLVM may
+neither delete it nor move it across memory operations.
+
+**The memory option is a correctness choice, not a performance one, and it is per-instruction.**
+`nomem` tells LLVM the asm does not touch memory, which is a licence to reorder and constant-fold
+around it. That is right for `prefetch.r`/`prefetch.w`, which have no architectural result, and wrong
+for a cache-management op that changes memory contents and for a `fence`, whose entire purpose is an
+architectural ordering result. Getting it backwards is not slow, it is unsound.
+
+For `.word` specifically: the encodings must come from the assembler, never from hand-decoding a
+spec table. `llvm-mc` on this toolchain gives, for `cbo.zero (a0)` = `0x0045200f`,
+`cbo.flush (a0)` = `0x0025200f`, `cbo.inval (a0)` = `0x0005200f`, `cbo.clean (a0)` = `0x0015200f`.
+A wrong function bit or selector is not a lint, it is an illegal instruction at run time, and the
+failure lands on whatever path actually executes the asm rather than the one that was tested.
+
+Recommendation for this project: keep `-C target-feature`. It is honest about what the binary
+requires, it lets LLVM schedule the hints, and it keeps every instruction visible to the assembler's
+validation, which is what caught the `fle.d` and Zcd mistakes in the first place. If asm is ever
+used, guard it with `cfg(target_feature = ...)` plus a `compile_error!` so a build for a board that
+lacks the extension stops at compile time instead of at the first `SIGILL`.
+
+A note on evidence. The review this section distills also reported that `options(nomem)` on a
+`cbo.zero` miscompiled - the following load returned stale data because LLVM constant-folded it. I
+could not reproduce that: both the `nomem` and the default variant zeroed the line and read back
+`0x00` here, in an aligned static buffer and in a stack buffer under `#[inline(never)]`. The advice
+to omit `nomem` from a CMO stands regardless, because it is the conservative reading of the documented
+semantics and the cost of being wrong is a silent miscompile. The specific demonstration is the
+reviewer's, not a result of this tree's.

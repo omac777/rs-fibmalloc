@@ -1844,3 +1844,127 @@ Gates for the tail: 340 release and 342 debug library tests, up from 332 and 334
 coordinates by +292 across the 10 renumbered lines of README and this file, and each renumbered pair was
 re-checked against the moved content with zero mismatches. The drift gate reports 0 changed against the
 baseline.
+
+## 23. U6a landed: `forget_temporal` and `quarantine_run`, and the drift gate that caught a self-inflicted README error
+
+Plan rows `arena.hpp:697`-`:705` and `:708`-`:713`, the first two of the five units left in U6. Ported as
+`ArenaState::forget_temporal` at `arena.rs:4918` and `ArenaState::quarantine_run` at `arena.rs:5028`, in a
+218-line pure insertion at `arena.rs:4855` (`git diff --numstat` reports 218 added, 0 deleted). Seven tests
+followed in a 216-line pure insertion at `arena_test.rs:8393`.
+
+Neither function has a production caller yet, and both say so in a `#[allow(dead_code)]` reason clause: upstream
+reaches `forget_temporal` from `freeze` and `quarantine_run` from two arms of `release` (`:795`, `:817`), and
+`release` is U6b. `arena_test.rs` is the only caller of either so far.
+
+### 23.1 What the port does differently, and why each one is load-bearing
+
+`forget_temporal` is four lines in the C++ and it turns on `__fib_lookup`, which returns a region pointer that the
+header then branches on with `range->direct`. Three deviations came out of porting it:
+
+1. `:701` and `:703` use a `static_cast` to the container type after testing the tag. The Rust port goes through
+   the narrowing accessors instead, because they already own the tag test, so the two arms read as the same shape
+   as `drop_direct` and `run_at` rather than as raw pointer casts.
+2. A non-null `last.ptr` that no longer resolves is not a case the C++ handles - it dereferences whatever the
+   lookup returned. The port clears the memo either way, because clearing the memo is the half of the operation
+   that is always safe, and it asserts in debug on the half that is not.
+3. The `run_at` leg can return `None` when no run starts on the page. Upstream has no such outcome. The port
+   skips only the flag write behind a `debug_assert` and still normalises the chunk.
+
+`quarantine_run` is where the interesting divergence is, and it is worth stating precisely because it looks like a
+bug in the C++ until you read the caller.
+
+1. Upstream subscripts `quarantined[r.rank]` with no bound (`:710`). `rank` is a `u8` and the array is
+   `__fib_rank_count` long (`arena.hpp:33`), 13 on this profile, so a rank at or above the count is an
+   out-of-bounds write. The port reads the bound and refuses.
+2. Upstream releases the displaced head unconditionally (`:712`). Quarantining a run that is *already* the head
+   for its rank therefore releases the head it just installed, and `quarantined[rank]` is left pointing at a run
+   that `release_run` may have returned to the pool. That is not reachable from upstream's own code: `:234` tests
+   `quarantined[r.rank] == &r` before it lets a reclaim happen, so a run sitting on the quarantine is never handed
+   back to `quarantine_run`. The divergence is defensive, not a fix for a live upstream bug, and the comment says
+   so rather than claiming credit. The port asserts in debug and releases nothing in release.
+
+### 23.2 Probing before asserting, which caught a test that would have passed for the wrong reason
+
+`quarantine_run_refuses_a_rank_outside_the_array` was drafted to assert two things: that no quarantine slot is
+written, and that the run survived unreleased. The second assertion is false in release for a reason that has
+nothing to do with the rank guard. The tests build synthetic runs, and a boxed synthetic run starts at `node: 0`
+(`runs.rs:357`). `release_run_for` (`arena.rs:3188`) already refuses a node-0 run on its own account
+(`arena.rs:3203`), so `node` reads zero whether or not the bounds check exists. The assertion would have stayed
+green with the guard deleted. It was removed; the array-state witness is the load-bearing check, and the real
+displacement release path is covered by `quarantine_run_releases_the_displaced_head_and_undoes_its_reclaim_block`,
+which drives a genuine grant that does hold a node.
+
+The general form, which is the third time this lane has needed it: a field that is already zero for an unrelated
+reason cannot witness that code declined to touch it.
+
+### 23.3 The README edit was not line-neutral, and the drift gate found it
+
+Two README coordinates moved with the 218-line insertion, `arena.rs:5284` to `:5293` and `arena.rs:5409` to
+`:5418`, and both were re-checked against the content they point at rather than trusted from arithmetic: `:5418` is
+the `size_of::<MpscFreeQueue<64>>() == 4224` assertion, `:5293` is the `const`-assertions paragraph that is the 350th
+grep hit for `#[test]` and not a test.
+
+The README also gained one line, the docs index entry for `riscv-isa-capability-sam.md`. That pushed
+`* Heads-up when auditing a binary yourself` from 229 to 230, which is the line two comments elsewhere cited by
+number: `scripts/check-citations-sam.sh` and `fibmalloc-sam-tools/src/citation.rs`. Both used it as an illustration
+of basename ambiguity between upstream's README and ours. The `--drift` gate reported both as hard findings before
+anything was committed, which is exactly what it is for.
+
+The fix was not to renumber them to 230. A prose example that asserts a specific coordinate in a file that grows is
+a standing drift liability, and renumbering only postpones the same finding; the second run would have had to move
+them again to 231, because drift compares the citation against the baseline content *at the new number*. Both
+mentions were rewritten to name the file without a line number. The point of those sentences is that a bare
+`README.md` is ambiguous, which does not need a coordinate to be true. `hard=0`, `drift=0` after that.
+
+### 23.4 Tool limit found: `--shift` cannot repair a citation already pushed past the baseline file
+
+`fib-citation-sam --shift fibmalloc-core/src/arena.rs` was run against this insertion and reported
+"shift +218: 0 coordinate(s) to rewrite, 237 examined and left alone", with `left alone: 2 (no such line at
+baseline)`, while two README coordinates demonstrably needed the shift. Those two are the two. The earlier +209
+repair had already been applied to the working file, so the citations named `arena.rs:5284` and `arena.rs:5409`
+against a HEAD blob that is 5217 lines long. Neither coordinate exists in the baseline, so the tool has no baseline
+content to match and declines to touch them.
+
+The limit is precise, and it is not a bug in the matching rule: a second shift against the same baseline cannot be
+applied to a coordinate that the first shift already pushed past the end of the baseline blob. Repairing the same
+insertion twice is therefore unsupported as written. It was not worked around by weakening a check. The +9 was
+applied by hand after reading the content at both new coordinates, and `--drift` confirmed the result independently.
+A follow-up for the tools repo: `--shift` should match on the *cited text* rather than requiring the old coordinate
+to exist in the baseline, or take an explicit pre-insertion revision, so a twice-repaired citation is still
+repairable.
+
+### 23.5 Inline `asm!` review, integrated
+
+A review of the inline-asm approach for these extensions ran on the board, and two of its findings are now in
+`docs-sam/riscv-isa-capability-sam.md` section 9. I reproduced the one that changes the recommendation myself:
+
+```text
+$ rustc +nightly -O --crate-type=lib --emit=obj -o v.o v.rs        # no -C target-feature
+$ llvm-objdump -d v.o | grep ctz
+       0: 60151513    ctz     a0, a0
+$ llvm-readelf -A v.o | grep -A1 "TagName: arch"
+        Value: rv64i2p1_..._zca1p0_zcd1p0                          # no zbb
+```
+
+Compiling the same source with `-C target-feature=+zbb` does declare `zbb1p0`. So `.option arch, +zbb` inside an
+asm block emits a real Zbb instruction into an object that claims the arch lacks it, the attribute merge at link
+time propagates the unwidened string, and the result runs here and `SIGILL`s on a board without the extension with
+no build failure. That is a direct argument for the explicit-flag policy this workspace already chose, and it is now
+recorded with the command that shows it.
+
+The review also reported that `options(nomem)` on a `cbo.zero` miscompiles, the following load coming back stale. I
+could not reproduce that in two shapes, an aligned static buffer and a stack buffer under `#[inline(never)]`; both
+variants zeroed the line and read back `0x00`. The advice to omit `nomem` from a CMO stands anyway, because it is
+the conservative reading of the documented semantics and the cost of getting it wrong is a silent miscompile, but the
+README attributes the demonstration to the reviewer rather than to this tree. The CMO encodings it corrected
+(`cbo.zero` = `0x0045200f`, `cbo.flush` = `0x0025200f`, `cbo.inval` = `0x0005200f`, `cbo.clean` = `0x0015200f`) I
+did verify, and verified independently, by asking `llvm-mc` rather than by hand-decoding a table.
+
+### 23.6 Gates for U6a
+
+347 release and 349 debug library tests, up from 340 and 342 at section 22, the +7 being this unit. The two-test
+debug/release gap is unchanged and still the pair of region-tag `should_panic` tests under `debug_assertions`, not a
+skipped U6a test; the new `should_panic` deviation tests run in both profiles because they assert release behaviour,
+which is the behaviour the release binary ships. `out_of_range=0`, `drift=0`, `hard=0` from `fib-citation-sam
+--drift`; the range script reports 3083 citations with `quote_mismatch=105`, unchanged from the pre-U6a baseline
+after one adjacency fix; the bare script reports 5729 citations, 0 range failures.

@@ -4852,6 +4852,224 @@ impl ArenaState {
         }
     }
 
+    /// Forget the temporal grant `last` names, `forget_temporal` (`arena.hpp:696`-`:705`).
+    ///
+    /// ```cpp
+    /// static void
+    /// forget_temporal(chunk &last) noexcept
+    /// {
+    ///   auto *range = __fib_lookup(last.ptr);
+    ///   if ( range->direct )
+    ///     static_cast<__fib_direct *>(range)->temporal = false;
+    ///   else
+    ///     run_at(range, last.ptr)->temporal = false;
+    ///   last = {};
+    /// }
+    /// ```
+    ///
+    /// The inverse of the `temporal = true` the grant path records: `launder` (`:1082`-`:1088`)
+    /// marks a fresh temporal grant live on its owning `Direct` or `Run`, and this clears the same
+    /// bit when that memo entry is overwritten (`:1079`) or drained (`__adopt_worker` `:906`,
+    /// `freeze` `:1269`). The flag is not decorative: [`Self::can_reclaim`] refuses to evict a run
+    /// whose `temporal` is set (`arena.rs:1953`), so leaving it true after the memo moves on would
+    /// strand the run against reclaim forever. Clearing it is what makes the slot evictable again.
+    ///
+    /// `last` is taken as `&mut Chunk` because every upstream caller passes one of the
+    /// [`Self::last_temporal`] array's own slots (`:906` iterates the array, `:1079`/`:1269`
+    /// index it), and the last statement `last = {}` writes the caller's entry. Upstream's `static`
+    /// becomes an associated function with no `self`: the body reads only the global region
+    /// directory and the run/direct it resolves to, never an [`ArenaState`] field, so taking
+    /// `&mut self` would overstate what the call needs. The `chunk` member types are the port's
+    /// [`Chunk`], and the empty value is [`Chunk::EMPTY`] (`:532`, `:757`, `:779`).
+    ///
+    /// # Deviations
+    ///
+    /// 1. **Container-of narrowing instead of `static_cast`.** `:701` and `:703` down-cast the
+    ///    `lookup` result with `static_cast`; the port goes through [`direct_of`] / [`window_of`],
+    ///    which apply the real field offset (`runs.rs` composes rather than inherits, per the
+    ///    [`window_of`] doc). Same target object, honest address.
+    /// 2. **A null or unresolvable region clears the memo and stops.** Upstream dereferences
+    ///    `range` (`:700`) and `run_at(...)` (`:703`) without a guard, so a pointer that resolves to
+    ///    null or to a window with no run at that page is undefined behaviour there. Here the empty
+    ///    `*last = {}` still happens - forgetting a grant that cannot be located is the caller's
+    ///    intent regardless - and only the flag write is skipped behind a `debug_assert`. This is
+    ///    the same "refuse, do not corrupt" stance [`Self::extent`] takes for the identical
+    ///    narrowing (`arena.rs:4814`, null region returns 0).
+    /// 3. **`temporal` is a plain field write.** [`Run::temporal`] and [`Direct::temporal`] are
+    ///    `bool`, not atomics: `:701`/`:703` are owner-thread stores reached under the grant lock
+    ///    (`:893`, `:1070`, `:1261`), and no foreign path reads them, so there is nothing to order.
+    ///
+    /// # Safety
+    ///
+    /// `last.ptr` must be null or a live allocation in a region this arena owns, and the caller must
+    /// hold exclusive arena access. Those are the [`window_of`] / [`direct_of`] embedding contract
+    /// plus the gate: the two `temporal` writes mutate a run/direct that other owner-path code
+    /// reads, and only an exclusive holder may be doing this while the memo is being rewritten.
+    /// A null `last.ptr` (an empty memo) is legal and just clears `last`.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "no production caller yet: the grant path that sets `temporal` (launder, :1082) \
+            and the drain paths (:906, :1269) that would call this are still ahead of U6a; \
+            arena_test.rs is the only caller so far"
+        )
+    )]
+    pub unsafe fn forget_temporal(last: &mut Chunk) {
+        // An empty memo (`last.ptr` null) has no owner to clear, but `last = {}` (`:704`) is still
+        // the unconditional postcondition, so normalise it and stop. Upstream never reaches here with
+        // a null `last.ptr` (every call is behind `if ( last.ptr )`, `:906`/`:1079`, or an equality
+        // test, `:1269`), so this is the documented legal-input case rather than an error path.
+        if last.ptr.is_null() {
+            *last = Chunk::EMPTY;
+            return;
+        }
+        // `:699`. The directory lookup is the same one `extent` runs.
+        let region = crate::region::lookup(last.ptr);
+        // Deviation 2. A non-null `last.ptr` that no longer resolves to a region cannot have its
+        // flag cleared, so skip the write and still forget the entry.
+        if region.is_null() {
+            debug_assert!(
+                false,
+                "forget_temporal: last.ptr did not resolve to a region; memo \
+                cleared but no owner flag could be written"
+            );
+            *last = Chunk::EMPTY;
+            return;
+        }
+        // `:700`. The same `direct` tag `lookup` callers branch on.
+        if unsafe { &*region }.direct {
+            // Deviation 1. `:701`, container-of instead of `static_cast`.
+            // SAFETY: by the contract `region` is embedded in a live `Direct` owned by this arena
+            // under exclusive access, so the write does not race another owner-path reader.
+            let d = unsafe { &mut *direct_of(region).cast_mut() };
+            d.temporal = false;
+        } else {
+            // Deviation 1. `:703`, the window half of the same narrowing, then `run_at` to locate
+            // the run by page within it (`arena.rs:4683`).
+            // SAFETY: by the contract `region` is embedded in a live `Window`; `window_of` walks
+            // back to it and the `&mut` is licensed by the exclusive-access precondition above.
+            let w = unsafe { &mut *window_of(region).cast_mut() };
+            match Self::run_at(w, last.ptr) {
+                // `:703`. `run_at` already resolved the page and marker; this is the run that
+                // carries `last.ptr`.
+                Some(mut rp) => unsafe { rp.as_mut() }.temporal = false,
+                // Deviation 2. No run starts on that page - upstream would dereference the null.
+                None => debug_assert!(
+                    false,
+                    "forget_temporal: no run at last.ptr in a resolved window; memo cleared, flag \
+                    left alone"
+                ),
+            }
+        }
+        // `:704`. Whole-assignment, the C++ `last = {}`.
+        *last = Chunk::EMPTY;
+    }
+
+    /// Move a run to the front of its rank's quarantine and retire the one it displaces,
+    /// `quarantine_run` (`arena.hpp:707`-`:713`).
+    ///
+    /// ```cpp
+    /// [[gnu::always_inline]] void
+    /// quarantine_run(__fib_run &r) noexcept
+    /// {
+    ///   auto *previous = quarantined[r.rank];
+    ///   quarantined[r.rank] = &r;
+    ///   if ( previous ) release_run(*previous);
+    /// }
+    /// ```
+    ///
+    /// The quarantine holds at most one run per rank (`quarantined[__fib_rank_count]{}`, `:33`),
+    /// so installing `r` necessarily displaces whatever was there, and the displaced run has now
+    /// lost its only reclamation deferral - [`Self::can_reclaim`] tests `quarantined[r.rank] == &r`
+    /// (`arena.rs:1950`) as one of three blockers, so releasing the old head is what lets that
+    /// memory go back to the tree again. Upstream releases it with the default `discard_idle = true`
+    /// (`:401`), which the port expresses by calling `Self::release_run_for` with `true`.
+    ///
+    /// # Resolving `release_run`'s arguments from a stored handle
+    ///
+    /// Upstream's `release_run(*previous)` reads `*previous.window` (`:403`); this port's
+    /// [`Self::release_run`] takes the `&mut Window` and `page` as arguments, for the reasons on its
+    /// own doc (`arena.rs:2034`). `Self::release_run_for` is the bridge that recovers both from a
+    /// run that has no page in hand: it reads `r.window` and `nodes[r.node].start`. It was written
+    /// for exactly this call site - the release-run doc names `quarantine_run` (`arena.rs:2144`) -
+    /// and `vacate_slot` already reaches `release_run` through it (`arena.rs:3307`), so the shape is
+    /// established, not new here.
+    ///
+    /// # Deviations
+    ///
+    /// 1. **`rank` is bounds-checked.** `quarantined` has [`RANK_COUNT`] entries and `r.rank` is a
+    ///    raw `u8`; upstream indexes it unchecked (`:710`). The port refuses an out-of-range rank
+    ///    (the same way [`Self::park`] refuses one, `arena.rs:2007`) rather than index past the
+    ///    array: a run that cannot name a quarantine slot cannot occupy one, so the whole operation
+    ///    is a no-op for it. This matches every other `quarantined` reader, which only ever looks at
+    ///    an in-range rank (`arena.rs:1947`-`:1952`).
+    /// 2. **Displacing itself is refused, not released.** Upstream would call `release_run(*previous)`
+    ///    even if `previous == &r` (`:711` stores `&r` first, then `:712` releases whatever was
+    ///    read at `:710`, which equals `&r` only if `r` was already the head). That path is
+    ///    unreachable from upstream's own callers, and in Rust releasing the very run this function
+    ///    borrows mutably would alias the caller's `&mut Run`, so the identity case is skipped
+    ///    behind a `debug_assert`. A real double-quarantine is a caller bug; this makes it inert
+    ///    instead of undefined.
+    /// 3. **`previous` is a raw handle, not a live borrow across the release.** The displaced run
+    ///    may live in the *same* window as `r` (one window can hold several runs of a rank), so
+    ///    after storing `r`'s handle this function never dereferences `r` again - exactly the
+    ///    identity-handle rule the [`Self::release_run`] doc sets out (`arena.rs:2155`). The release
+    ///    re-borrows through the window, which keeps the caller's `&mut Run r` from aliasing the
+    ///    `&mut Window` the reclaim walks.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "no production caller yet: quarantine_run's two upstream callers are both arms \
+            of release (:795, :817), which is U6b; arena_test.rs is the only caller so far"
+        )
+    )]
+    pub fn quarantine_run(&mut self, r: &mut Run) {
+        // Deviation 1. Upstream subscripts `quarantined[r.rank]` (`:710`) with no bound. The array is
+        // `__fib_rank_count` long (`arena.hpp:33`), 13 on this profile, while `rank` is a `u8`, so a
+        // rank at or above the count is an out-of-bounds write in the C++. The port reads the bound
+        // and refuses the rank instead: a overrun is not recoverable, and this sits on a free-adjacent
+        // path where a panic would unwind through a destructor.
+        let rank = usize::from(r.rank);
+        if rank >= RANK_COUNT {
+            debug_assert!(
+                false,
+                "quarantine_run: rank {} is outside the {RANK_COUNT}-entry quarantine",
+                r.rank
+            );
+            return;
+        }
+        // `:710`. Read the displaced head before overwriting it.
+        let previous = self.quarantined[rank];
+        // `:711`. `r` becomes the new head for its rank. The `&mut Run` here is a temporary reborrow
+        // consumed by the `NonNull` conversion; `r` itself is not dereferenced again (deviation 3).
+        let me = NonNull::from(&mut *r);
+        self.quarantined[rank] = Some(me);
+        // `:712`. Retire the run this displaced, if any.
+        if let Some(mut p) = previous {
+            // Deviation 2. Upstream releases the previous head unconditionally (`:712`). That is safe
+            // in the C++ because its callers reach `quarantine_run` only for a run that is not
+            // already the head - `:234` tests `quarantined[r.rank] == &r` before reclaiming - but a
+            // self-displacement here would leave `quarantined[rank]` dangling at a run
+            // `release_run_for` may have returned to the free pool. The port guards the case, inert
+            // in release and asserted in debug.
+            if p == me {
+                debug_assert!(
+                    false,
+                    "quarantine_run: rank {rank} already quarantined this run; it is its own \
+                    predecessor, so nothing is released"
+                );
+                return;
+            }
+            // SAFETY: `p` is a handle this arena stored on its own quarantine, so it names a run in
+            // a tracked window this arena owns. Under the caller's exclusive access no other owner
+            // path holds that run, and `r`'s borrow is not live across this call (deviation 3), so
+            // the `&mut Run` cannot alias the `&mut Window` `release_run_for` reaches through.
+            self.release_run_for(unsafe { p.as_mut() }, true);
+        }
+    }
+
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
     ///
     /// Upstream's guard is `if ( spare.base )` (`:100`) - a raw-pointer null test, not a length test - and the

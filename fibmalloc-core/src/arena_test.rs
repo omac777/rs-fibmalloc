@@ -8390,3 +8390,219 @@ fn drop_direct_of_the_only_entry_leaves_no_stale_links() {
         assert_eq!(bytes, c.len, "the accounting key is the granted length");
     }
 }
+
+// =========================================================================== U6a: forget_temporal / quarantine_run
+//
+// `forget_temporal` (`arena.hpp:697`-`:705`) and `quarantine_run` (`:707`-`:713`). Both are small enough to
+// state completely, and both were probed on the running code before any expectation below was written: the
+// grant shape, the rank, the page, and the `can_reclaim` transitions are all observed values, not inferred
+// from the C++. Where a deviation makes debug and release differ, the test follows
+// `park_refuses_an_out_of_range_rank_without_touching_state` (`:1774`): `should_panic` under
+// `debug_assertions`, and the body asserts the release behaviour, which is the half that has to hold in the
+// shipped binary.
+
+/// `last.ptr` null is the documented legal input (`:704` is unconditional), so the memo is normalised and
+/// nothing is dereferenced. Upstream never reaches `forget_temporal` with a null memo - every call site is
+/// behind `if ( last.ptr )` (`:906`, `:1079`) or an equality test (`:1269`) - so this pins the port's own
+/// total-function choice rather than a C++ path.
+#[test]
+fn forget_temporal_on_an_empty_memo_only_normalises_it() {
+    // `st` is not `mut`: `forget_temporal` is a static function that takes only the memo, which is the
+    // whole point of the null-memo case - no arena state is consulted, so a fresh arena is untouched by it.
+    // The field is an `AtomicUsize` (`arena.rs:846`), read the way the accounting tests read it.
+    let st = ArenaState::new();
+    let mut last = Chunk { ptr: core::ptr::null_mut(), len: 4096 };
+    unsafe { ArenaState::forget_temporal(&mut last) };
+    assert!(last.ptr.is_null(), "the memo stays empty");
+    assert_eq!(
+        last.len, 0,
+        "and the C++ `last = {{}}` clears the length too, not just the pointer"
+    );
+    assert_eq!(
+        st.mapped_bytes.load(Ordering::Relaxed),
+        0,
+        "an empty memo cannot have touched the mapping"
+    );
+}
+
+/// The window arm (`:703`): a grant's `Run.temporal` is cleared and the memo is emptied, through the real
+/// publication path. `new_small(41)` yields rank 4 at page 0 with `node != 0`, measured; the address it
+/// returns is one `region::lookup` resolves, which is what makes this end to end rather than a hand-made
+/// fixture.
+#[test]
+fn forget_temporal_clears_the_run_flag_through_a_real_grant() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(41).expect("a class-41 grant");
+        let run = &mut *r.as_ptr();
+        run.temporal = true;
+        let addr = run.address;
+        // Set by the test, because the grant path that would set it (`launder`, `:1082`) is still ahead of
+        // U6a. Asserting it here is what makes the later assertion non-vacuous.
+        assert!(
+            !crate::region::lookup(addr.cast_const()).is_null(),
+            "the fixture relies on the grant address resolving, which is the same fact the lookup in \
+             forget_temporal depends on"
+        );
+
+        let mut last = Chunk { ptr: addr, len: 1024 };
+        ArenaState::forget_temporal(&mut last);
+
+        assert!(!(*r.as_ptr()).temporal, "the run that carries last.ptr loses its temporal flag");
+        assert!(last.ptr.is_null() && last.len == 0, "`:704` empties the memo unconditionally");
+        // Only the flag on this run changed: the grant is still listed and still owns its node, because
+        // clearing a memo flag is not a release.
+        assert_ne!((*r.as_ptr()).node, 0, "forgetting the memo does not release the run");
+        drain_windows(&mut st);
+    }
+}
+
+/// A pointer that resolves to no region cannot have its flag cleared. The port still performs the caller's
+/// intent - forgetting the entry - and skips only the write. Debug builds hear about it; release builds
+/// complete, and the memo still ends empty, which is the part the grant path depends on.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    should_panic(expected = "forget_temporal: last.ptr did not resolve to a region")
+)]
+fn forget_temporal_on_an_unresolvable_pointer_still_clears_the_memo() {
+    let st = ArenaState::new();
+    // Deliberately not inside any reservation, so `lookup` returns null. Derived from a live address rather
+    // than a bare integer literal so it is a plausible pointer a stale memo could hold.
+    let bogus = (&raw const st as usize ^ 0x5555_5555_0000_0000) as *mut u8;
+    assert!(
+        crate::region::lookup(bogus.cast_const()).is_null(),
+        "the whole point of the fixture: this address must not resolve"
+    );
+    let mut last = Chunk { ptr: bogus, len: 8 };
+    unsafe { ArenaState::forget_temporal(&mut last) };
+    assert!(last.ptr.is_null() && last.len == 0, "release: the memo is forgotten regardless");
+}
+
+/// `quarantine_run` (`:711`) makes the run the sole occupant of its rank slot. One entry per rank
+/// (`arena.hpp:33`) is the invariant this pins: a second install at the same rank must not coexist.
+#[test]
+fn quarantine_run_makes_the_run_the_head_of_its_rank() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(41).expect("a grant");
+        let rank = usize::from((*r.as_ptr()).rank);
+        assert_eq!(st.quarantined[rank], None, "a fresh arena has an empty quarantine");
+        st.quarantine_run(&mut *r.as_ptr());
+        assert_eq!(
+            st.quarantined[rank].map(|p| p.as_ptr()),
+            Some(r.as_ptr()),
+            "the run is now the quarantined head for its own rank"
+        );
+        // Quarantining is a deferral, not a release: the run still owns its tree node.
+        assert_ne!(
+            (*r.as_ptr()).node,
+            0,
+            "the head must still hold its node, or there is nothing to defer"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+/// The behaviour the function exists for, measured rather than assumed: installing `r` releases whatever it
+/// displaced, and that release is what returns the displaced run's memory to the tree. Also pins the
+/// ordering consequence - while `r1` is the head, `can_reclaim` refuses its range, and once `r2` displaces
+/// it the same range becomes reclaimable again. That flip is the whole reason `can_reclaim`
+/// (`arena.rs:1950`) tests `quarantined[r.rank] == &r`.
+#[test]
+fn quarantine_run_releases_the_displaced_head_and_undoes_its_reclaim_block() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r1 = st.new_small(41).expect("first grant");
+        let (w1, at1, _u1) = grant_of(r1);
+        let rank = usize::from((*r1.as_ptr()).rank);
+
+        assert!(st.can_reclaim(&*w1, at1, at1 + 1), "an ordinary run's page range is reclaimable");
+        st.quarantine_run(&mut *r1.as_ptr());
+        assert!(
+            !st.can_reclaim(&*w1, at1, at1 + 1),
+            "being the quarantined head is itself a reclaim blocker, which is the deferral upstream \
+             `:707`-`:713` exists to provide"
+        );
+
+        let r2 = st.new_small(41).expect("second grant, same rank");
+        assert_eq!(usize::from((*r2.as_ptr()).rank), rank, "both grants are rank {rank}");
+        let (w2, at2, _u2) = grant_of(r2);
+        st.quarantine_run(&mut *r2.as_ptr());
+
+        assert_eq!(st.quarantined[rank].map(|p| p.as_ptr()), Some(r2.as_ptr()), "r2 replaced r1");
+        assert_eq!(
+            (*r1.as_ptr()).node,
+            0,
+            "the displaced run lost its node: release_run ran on it"
+        );
+        assert!(
+            st.can_reclaim(&*w1, at1, at1 + 1),
+            "and its page range became reclaimable again, so the deferral ended exactly when it was displaced"
+        );
+        // r2 is now the blocker for its own range.
+        assert!(!st.can_reclaim(&*w2, at2, at2 + 1), "the new head defers its own range");
+        drain_windows(&mut st);
+    }
+}
+
+/// Deviation 1: `r.rank` is a raw `u8` and upstream indexes `quarantined` unchecked (`:710`), which would
+/// read and write past a 13-entry array. Here a run that cannot name a slot cannot occupy one, so the
+/// whole operation is inert - including for the neighbouring slot, which an off-by-one would corrupt.
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "quarantine_run: rank"))]
+fn quarantine_run_refuses_a_rank_outside_the_array() {
+    let mut st = ArenaState::new();
+    let runs = boxed_runs(1);
+    let p = runs[0];
+    unsafe {
+        (*p).rank = RANK_COUNT as u8;
+        st.quarantine_run(&mut *p);
+        // The load-bearing witness is the array itself: the guard returns before the indexed read and write
+        // at `:710`/`:711`, so every entry must still be empty. Note this is also what keeps release safe by
+        // construction - `quarantined` is a plain Rust array, so removing the guard would turn the release
+        // path into an index-out-of-bounds panic rather than silent corruption.
+        for (i, slot) in st.quarantined.iter().enumerate() {
+            assert_eq!(*slot, None, "slot {i} untouched: a refused rank must not write any entry");
+        }
+        // Deliberately no claim about the run having "not been released". A boxed synthetic run starts at
+        // `node: 0` (`runs.rs:357`), and `release_run_for` (`arena.rs:3188`) already refuses a node-0 run on
+        // its own account (`arena.rs:3203`), so that field would read unchanged whether or not the rank guard
+        // existed. Asserting it would be a test that passes for the wrong reason; the displacement release
+        // behaviour is covered by `quarantine_run_releases_the_displaced_head_and_undoes_its_reclaim_block`
+        // instead, on a real grant that does hold a node.
+    }
+    unsafe { free_runs(&runs) };
+}
+
+/// Deviation 2: re-quarantining the current head would have upstream call `release_run` on the very run
+/// whose `&mut` this function holds, which is aliasing rather than merely pointless. Refusing it keeps the
+/// caller's borrow sound, and the observable release-profile consequence is that the run keeps its node.
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "already quarantined this run"))]
+fn quarantine_run_does_not_release_a_run_it_already_holds() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let r = st.new_small(41).expect("a grant");
+        let rank = usize::from((*r.as_ptr()).rank);
+        st.quarantine_run(&mut *r.as_ptr());
+        let node_after_first = (*r.as_ptr()).node;
+        assert_ne!(node_after_first, 0, "head after the first quarantine");
+        st.quarantine_run(&mut *r.as_ptr());
+        assert_eq!(
+            (*r.as_ptr()).node,
+            node_after_first,
+            "release: the identity case is inert, so the run was not released out from under its own borrow"
+        );
+        assert_eq!(
+            st.quarantined[rank].map(|p| p.as_ptr()),
+            Some(r.as_ptr()),
+            "and it is still the head"
+        );
+        drain_windows(&mut st);
+    }
+}

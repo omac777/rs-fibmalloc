@@ -258,12 +258,15 @@ for doc in "${docs[@]}"; do
       spec=${cite#"$file:"}
       [ "$spec" = "$cite" ] && spec=   # filename only, no line number: nothing to range-check
       scanned=$((scanned + 1))
-      # `README.md` and `build.rs` exist on both sides of this project, and a doc that says
-      # "README.md:229" may mean upstream's (404 lines) or ours (478). Picking one root by search
-      # order made the script report five false OUT_OF_RANGEs against perfectly good citations. So a
-      # bare name is checked against EVERY file it could mean, and only counts as a violation when it
-      # is out of range in all of them - which is the claim that actually matters, since a fabricated
-      # line number fails no matter which file the author meant.
+      # `README.md` and `build.rs` exist on both sides of this project, and a doc that cites one by bare
+      # name may mean upstream's or ours, which differ in length by a few hundred lines. No lengths are
+      # written down here, on purpose: an earlier revision pinned ours at a specific count and it went
+      # stale the moment the file gained a docs index entry, and a stale number in a comment is worse
+      # than none because it reads as verified. Picking one root by search order was the actual bug, and
+      # it reported false OUT_OF_RANGEs against perfectly good citations. So a bare name is checked
+      # against EVERY file it could mean, and only counts as a violation when it is out of range in all
+      # of them - which is the claim that actually matters, since a fabricated line number fails no
+      # matter which file the author meant.
       # Not a pipeline: a pipe would run the function in a subshell and its cache writes would vanish when
       # the subshell exited, so every line would pay the full search again. The wrapper already sorts and
       # dedups, hence no `sort` here either.
