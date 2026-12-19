@@ -3,7 +3,7 @@
 #
 # Why this exists. The retired cited-line drift gate collected with
 #   grep -rnoE '[A-Za-z_][A-Za-z0-9_-]*\.(rs|md|cpp):[0-9]+'
-# and `check-citations-sam.sh:201` (used at `:243`) with a regex that also requires a filename extension.
+# and `check-citations-sam.sh` (used when reading every line) with a regex that also requires a filename extension.
 # Neither the retired drift gate nor `check-citations-sam.sh` can see a bare `:NNN`. Measured on
 # `fibmalloc-core/src/arena.rs` as landed: 797 bare `:NNN`
 # against 169 citations carrying both a filename and a line number, so 83% of that file's citations are in a
@@ -28,7 +28,7 @@
 # not called an error: it is retried against every file the document cites by name, and reported as
 # ANCHOR_MISS (not fatal) when another cited file holds it. Only a line number no cited file can hold is a
 # RANGE_FAIL. Reporting anchor misses as failures produced 61 spurious rows in an earlier draft of this
-# script, which is the crying-wolf failure `check-citations-sam.sh:38` warns about.
+# script, which is the crying-wolf failure `check-citations-sam.sh` warns about.
 #
 # Limits, stated because a gate that hides its own coverage is worse than no gate:
 #   - a `:NNN` before any filename appears in the file is UNANCHORED (counted, not silently skipped);
@@ -46,7 +46,7 @@
 set -u
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-# Same discovery order as check-citations-sam.sh:101, so the two tools cannot resolve different trees.
+# Same discovery order as check-citations-sam.sh, so the two tools cannot resolve different trees.
 find_upstream() {
   local d=$1 c
   while [ -n "$d" ] && [ "$d" != "/" ]; do
@@ -113,7 +113,7 @@ declare -A LINES=() BEST=()   # name -> longest line count and the path that gav
                                 # and by any directory-qualified path as written (parent shell only)
 
 # Longest line count over EVERY path a citation could mean, upstream first then ours - the candidate order of
-# check-citations-sam.sh:151. Taking only the first match was a bug in an earlier draft: a basename that
+# check-citations-sam.sh. Taking only the first match was a bug in an earlier draft: a basename that
 # exists twice is valid against the longer copy, and the existing gate likewise accepts a citation if any
 # candidate is in range. Also returns the longest candidate path for --show. Prints `<name>\t<len>\t<path>`,
 # or nothing when no candidate resolves.

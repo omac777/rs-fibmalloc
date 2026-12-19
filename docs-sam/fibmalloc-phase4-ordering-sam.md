@@ -1133,7 +1133,7 @@ commit as landed; the same region in the current file reads 88 bare to 28 number
 citations inside it afterwards. So 83/26 and 37/14 are two definitions - commit-wide addition versus function
 body - not two answers to one question, and neither should be read as the other. Every bare one sits in a shape
 the drift stage cannot parse, and the other gate is limited the same way from the other direction:
-`check-citations-sam.sh:201`'s `cite_re` (live, applied at `:243`) also requires a filename with an extension,
+`check-citations-sam.sh`'s `cite_re` (live, applied to every read line) also requires a filename with an extension,
 so it reads those 169 and none of the 797. I had wrongly described it as blind to `arena.rs` as a whole.
 
 There is a second blind spot, found while measuring. Drift's collector regex admits extensions `rs|md|cpp`, so

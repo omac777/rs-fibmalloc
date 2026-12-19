@@ -216,15 +216,15 @@ The migration is partly done and this README states which part:
   (`citation_gate_sam`, `bare_gate_sam`, `disasm_gate_sam`, `topology_gate_sam`, `mutate_gate_sam`). These
   replaced `check-citations-sam.sh`, `check-bare-citations-sam.sh`, `check-cited-drift-sam.sh`,
   `check-topology-footprint-sam.sh`, `gen-rlib-dis-sam.sh`, and the `mutate-*.py` harnesses.
-* **Shell, still called by `scripts/run-gates-sam.sh`, and still able to fail it:** `check-citations-sam.sh`,
-  `check-bare-citations-sam.sh`, `check-topology-footprint-sam.sh` and `locks-sam.sh`. The first three are
-  superseded: each Rust gate header names the shell script it replaced, and `topology_gate_sam.rs:1` is
-  literally `// Rust replacement for the retired scripts/check-topology-footprint-sam.sh`. The files were never
-  deleted, so `run-gates-sam.sh` still invokes them and their return codes are still in the `FAIL` loop at
-  `run-gates-sam.sh:611`. This tree therefore audits citations and footprint twice, once in shell and once in
-  Rust, and **either** implementation can turn a green build red. That is the concrete cost of the duplication:
-  a bug in a checker that is supposed to be retired is still a build failure. `locks-sam.sh` is lane-claim
-  coordination, not an audit, and has no Rust equivalent yet.
+* **Shell, still called by `scripts/run-gates-sam.sh`, and still able to fail it:** `check-bare-citations-sam.sh`,
+  `check-topology-footprint-sam.sh` and `locks-sam.sh`. The first two are superseded by a Rust gate whose header
+  names the shell script it replaced, and `topology_gate_sam.rs:1` is literally
+  `// Rust replacement for the retired scripts/check-topology-footprint-sam.sh`. Their files were never deleted, so
+  `run-gates-sam.sh` still invokes them and their return codes are still in the `FAIL` loop at
+  `run-gates-sam.sh:611`, so this tree audits bare citations and footprint twice, in shell and in Rust, and
+  **either** can turn a green build red. The citation checker was the exception: both its screens now run in
+  `fib-quote-sam`, so `check-citations-sam.sh` left the `FAIL` loop first and the script itself was then retired.
+  `locks-sam.sh` is lane-claim coordination, not an audit, and has no Rust equivalent yet.
 * **Shell, called by nothing:** `gen-rlib-dis-sam.sh`, whose census `disasm_gate_sam.rs:1` says it replaced.
 
   That duplication is a defect in the harness, not a conservative belt-and-braces choice: two implementations of
@@ -412,14 +412,14 @@ is costed. It also states what did not get better.
   200.9 s (median 200.9, three runs, load settled below 1.5 first, on a board whose governor is not exposed via
   sysfs). `fib-citation-sam` takes 0.11 s, three runs, no spread, in the same session on the same working tree.
   The scopes differ and the comparison is stated with that in mind: the shell's default set is 32 citing files
-  (`check-citations-sam.sh:209`, `docs-sam/*.md` plus `fibmalloc-core/src/*.rs`), while the engine audits 66
+  (`check-citations-sam.sh`, `docs-sam/*.md` plus `fibmalloc-core/src/*.rs`), while the engine audits 66
   files including `README.md`, the tools crate and the scripts, and it still finishes roughly three orders of
   magnitude faster. The cause is structural, not a language effect. The
-  shell's unit of comparison is a subprocess: `wc -l` at `:290` sits inside a candidate loop at `:288` inside a
-  citation loop at `:255`, and while that script does memoise candidate paths (`RESOLVE_CACHE` at `:182`) it
+  shell's unit of comparison is a subprocess: its `wc -l` sat inside a candidate loop inside a
+  citation loop, and while that script did memoise candidate paths (a `RESOLVE_CACHE`) it
   never memoises line lengths, so thousands of citations become thousands of forks over an unchanged tree. The
   engine walks the tree twice and indexes line counts in memory. Its own header
-  records how easily the shell version lost that fight: `:267-268` notes the candidate resolver must not be a
+  records how easily the shell version lost that fight: its header notes the candidate resolver must not be a
   pipeline, because a pipeline runs it in a subshell and its cache writes vanish when the subshell exits, which
   would silently re-walk the tree on every line. That is a correct and fragile property; in Rust it is not
   expressible wrongly enough to matter.
@@ -438,11 +438,11 @@ is costed. It also states what did not get better.
   one of which turns a true citation into a red build, and the correct logic already written inside it.
 * **One repository resolver instead of four.** `repo.rs` is 125 lines, and five modules share it (`bare.rs`,
   `citation.rs`, `disasm.rs`, `mutate.rs`, `topology.rs`). Before it, each script derived its own root:
-  `check-citations-sam.sh:78` binds `root` by `cd`-ing from `$0`.
+  `check-citations-sam.sh` binds `root` by `cd`-ing from `$0`.
   `check-bare-citations-sam.sh:47` repeats that line verbatim.
   `check-topology-footprint-sam.sh:21` switches to `REPO` and `${BASH_SOURCE[0]}`.
   `run-gates-sam.sh:27` binds `PROJECT_DIR` and honours `FIB_ROOT` first.
-  `find_upstream` is written out twice as well, at `check-citations-sam.sh:85` and `check-bare-citations-sam.sh:50`.
+  `find_upstream` is written out twice as well, at `check-citations-sam.sh` and `check-bare-citations-sam.sh:50`.
   Four spellings of the same three lines, and duplicated path logic fails by disagreeing, which these had begun to.
   `arena-ledger-sam.sh` adds a third copy of the upstream discovery: there is no shared shell library to source,
   so matching the resolver's convention meant duplicating the lookup. It is a known debt, not an oversight; the
@@ -468,7 +468,7 @@ is costed. It also states what did not get better.
   `topology_rejects_non_elf64_object_sam`, `topology_gate_fails_loudly_when_the_artefact_is_absent_sam`. Three
   suites also build a synthetic repository, so an engine's failure modes can be exercised without editing the
   library to provoke them. The shell equivalent is one fixture asserting `quote_spans=6 quote_mismatch=3`
-  (`check-citations-sam.sh:125`): it checks the screen, not the engine's judgement.
+  (`check-citations-sam.sh`): it checks the screen, not the engine's judgement.
 * **A stale citation became an operation instead of a chore.** `--shift PATH` renumbers the coordinates that
   cite a file which grew, `--apply` writes the repair, and `FIBMALLOC_SHIFT_VERBOSE` explains each move. It
   rewrites exact byte spans rather than line offsets (`citation.rs:2412`), derives the cut from the target's own

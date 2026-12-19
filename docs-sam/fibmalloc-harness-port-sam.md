@@ -38,16 +38,16 @@ still feed the assertions line. The `quotes` list is check 12's output, not a se
 | 8 | `linker-banner` | backend identity from the linked binary | `readelf --sections`, `readelf --string-dump .comment` |
 | 9 | `footprint` | static tables emitted once at expected size | `scripts/check-topology-footprint-sam.sh` |
 | 10 | `feature-run-batch` | `--all-features` compiles and passes | `cargo test --all-features` |
-| 11 | `citation selftest` | the quote screen catches a fabrication | `SELFTEST=1 scripts/check-citations-sam.sh` |
-| 12 | `citations` | resolvable, in range, plus the quote screen | `scripts/check-citations-sam.sh` |
+| 11 | `citation selftest` | the quote screen catches a fabrication | `fib-quote-sam --selftest` |
+| 12 | `citations` | resolvable, in range, plus the quote screen | `fib-quote-sam --full` |
 | 13 | `bare citations` | bare names resolve to exactly one file | `scripts/check-bare-citations-sam.sh` |
 | 14 | `orphan-modules` | every file under `src` reachable from `lib.rs` | inline in the runner |
 | 15 | `pins` | 8 cited files match their pinned line counts | inline in the runner |
 | 16 | `coordination` | one file per lane, `collisions`, `stale_lanes` | `scripts/locks-sam.sh board` |
 
 Checks 1 to 5, 7, 8, 10, and 16 are orchestration around a real binary (`cargo`, `readelf`, `git`,
-`ar`, `objdump`). Checks 6, 9, and 11 to 15 carry *logic* a Rust port has to reproduce, and 9, 11,
-12, and 13 currently live in shell scripts.
+`ar`, `objdump`). Checks 6, 9, and 11 to 15 carry *logic* a Rust port has to reproduce; 9 and 13
+still live in shell scripts, while 11 and 12 were retired into the `fib-quote-sam` port.
 
 The runner also does three things a naive port would drop:
 
@@ -99,10 +99,10 @@ The citation line above has been overtaken twice since, by work on the tree rath
 the screen: a later clean run from `rs-fibmalloc`, which is where `run-gates-sam.sh` stands, gave
 3357 citations with 122 absent, and the capture now on disk gives 3374 with 128. Citations rose
 because the tree gained documents and source comments, and `absent` rose for the same reason plus
-the CWD effect in 4.3. What has *not* moved across any of the three captures is the quote screen:
-`quote_spans=445` and `quote_mismatch=104` are identical in all of them. That stability is the
-property the gates are built on, and it is why they pin those two numbers as absolutes and treat
-the inventory numbers as floors. See 5.2.1.
+the CWD effect in 4.3. What has *not* moved across any of the three captures is the quote screen's
+verdict: `quote_mismatch=104` is identical in all of them. That stability is the
+property the gates are built on, and it is why they pin that one number as an absolute and treat
+the span and inventory numbers as floors. See 5.2.1.
 
 ### 2.1 The most important fact in this document
 
@@ -152,9 +152,9 @@ as a failure.
 
 ### 2.2 The quote screen: was shell-only, now ported and byte-exact
 
-`check-citations-sam.sh` extracts every backticked identifier near a citation and asks whether
-that identifier appears on or near the cited line. It reports 104 misses over 445 checked spans,
-and it is **informational**, never failing the run:
+The retired `check-citations-sam.sh` extracted every backticked identifier near a citation and asked whether
+that identifier appears on or near the cited line. It reported 104 misses over 445 checked spans,
+and it was **informational**, never failing the run:
 
 ```
 quotes -> 104 backticked identifier(s) not on or near the cited line (informational).
@@ -210,7 +210,7 @@ exists and the reason the whole-tree gates check invariants and the live shell r
 quote-screen counters are the exception: they held at 445 and 104 across every edit made while writing this
 section, because the prose being added cites C++ coordinates the screen does not check.
 
-Four gates hold the byte-level claim, and they are deliberately split by how durable each comparison is.
+Three gates hold the byte-level claim, and they are deliberately split by how durable each comparison is.
 `fixture_parity_sam` runs the shell's own fixture, which is static, so it can be pinned byte for byte.
 `full_tree_parity_sam` checks invariants over the live whole-tree run: the two durable screen counters,
 coverage floors on the inventory counters, agreement between the summary numbers and the events they
@@ -218,8 +218,8 @@ summarise, and the field names parsed back out of the summary text.
 `full_tree_output_matches_captured_shell_log_sam` and `full_tree_show_output_matches_captured_shell_log_sam`
 diff against captures, but only over the quote screen's own durable output, because the rest of a capture is
 citation inventory. Reordering is caught by `show_placement_rule_rejects_a_reorder_and_accepts_the_shell_shape_sam`,
-which plants both the correct and the hoisted ordering, and by `live_shell_subset_parity_sam`, which compares
-against the running shell rather than against a file.
+which plants both the correct and the hoisted ordering, and by the two captured `SHOW` logs, whose rows encode
+the shell's placement; the live-shell byte parity they carry is now fixed, not running, since the oracle left.
 
 Three things had to be true before any of that could hold, and each was a defect found by measurement
 rather than by reading:
@@ -284,7 +284,7 @@ uniformly padded: `ABSENT` is followed by seven spaces because the script pads t
 `OUT_OF_RANGE` is fourteen characters and gets exactly one literal space. A uniform padding rule there would
 read better and break the byte diff.
 
-The shell's `SHOW=1` block sits at `:404-408`, *after* the quote screen closes at `:403`, so a cited-line
+The shell's `SHOW=1` block sat *after* the quote screen's closing `fi`, so a cited-line
 row follows the verdict for its own citation rather than preceding it. The port reproduces that placement,
 and it also reproduces the empty-tail case: the range check is satisfied by the largest candidate but
 `sed -n "${first}p"` reads the chosen one, so `abc_rigor.hpp:128` prints a padded citation, one space, and
@@ -444,7 +444,7 @@ It never reaches a `grep` or `awk` argument. The scanning uses awk `tokre` at li
 has a pattern, then uses a different one. Concretely, the two are not equivalent:
 
 ```sh
-# check-citations-sam.sh:201  cite_re
+# check-citations-sam.sh  cite_re
 cite_re='[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*\.(hpp|h|cpp|cc|cxx|rs|py|toml|txt|sh|md)(:[0-9]+((\+|-|,|–)[0-9]+)*)?'
 # check-bare-citations-sam.sh:176/201  tokre
 tokre='[A-Za-z0-9_+/.-]*[.][A-Za-z]+(:[0-9]+)?'
@@ -624,7 +624,7 @@ logic, and the gate is built on the runner's own output rather than on invented 
 | killed versus failed | ported | 137 to SIGKILL, 143 to SIGTERM, and a nonzero exit that is not a signal stays a failure |
 | both summary lines | ported | byte-for-byte against the real `=== assertions: ... ===` and `PIPELINE_COMPLETE ...` |
 | fatal versus reported-only fields | ported | `fmt` drift cannot fail a run, and perturbing each of the 15 fatal fields alone does |
-| quote screen (gap G2) | ported, byte-exact | `quote_gate_sam`: fixture verdicts, whole-tree invariants, live-shell subset diff, the capture diffs over durable output, and an `#[ignore]` whole-tree live diff that passes; see 2.2.1 |
+| quote screen (gap G2) | ported, byte-exact | `quote_gate_sam`: fixture verdicts, whole-tree invariants, and the capture diffs over durable output (byte parity against the live shell was established before retirement and is now preserved transitively); see 2.2.1 |
 | subprocess orchestration | not ported | needs the `fib-gates-sam` binary, step 4 |
 | locks, arena ledger, generator | not ported | steps 2 and 3, gaps G3, G13 |
 
@@ -643,16 +643,16 @@ surveys: the whole-tree live citation diff here and the drift count in `citation
    exit codes and durations, and preserves the killed-versus-failed distinction.
 5. Compare old and new on the same tree. Record both in this document. Done for the quote screen.
 6. Delete the shell and python, and repair the 17 line citations plus 135 filename mentions
-   counted in 5.4. Not done for `check-citations-sam.sh`; see 5.2.1 for what stands in the way.
+   counted in 5.4. Done for `check-citations-sam.sh`; see 5.2.1 for how the couplings were cleared.
 
-### 5.2.1 What retiring the citation script depends on
+### 5.2.1 What retiring the citation script depended on
 
-The quote screen is equivalent, so it is not the blocker. Two things are, and both are about the
-*shape* of the retirement rather than the correctness of the port:
+The quote screen was equivalent, so it was never the correctness blocker. Two things were, and both
+were about the *shape* of the retirement rather than the port:
 
-- **The script is its own oracle.** `SELFTEST=1` re-runs it over `quote-selftest-sam.md` and asserts
-  the fixture counts and the specific names (`check-citations-sam.sh:113-145`). The port reproduces
-  all of it as `fixture_parity_sam`, so this dependency disappears with the script; it is listed
+- **The script was its own oracle.** `SELFTEST=1` re-ran it over `quote-selftest-sam.md` and asserted
+  the fixture counts and the specific names (`check-citations-sam.sh`). The port reproduces
+  all of it as `fixture_parity_sam`, so this dependency disappeared with the script; it is listed
   because deleting the script silently deletes a test if the port had not covered it.
 - **The corpus contains the harness.** `default_docs` screens `docs-sam/**.md` and
   `fibmalloc-core/src/**.rs`, and those are the files a port writes to. Editing this document moves
@@ -662,27 +662,26 @@ The quote screen is equivalent, so it is not the blocker. Two things are, and bo
   people to skip it. `citation_gate_sam` already reached that conclusion and made its drift count
   `#[ignore]` for exactly this reason.
 
-  This one is now handled. The quote gates are stated as invariants that hold under corpus growth (the
+  This was handled by stating the quote gates as invariants that hold under corpus growth (the
   durable screen counters pinned, the inventory counters floored, and every summary number required to
-  equal the count of the events it claims to summarise), plus byte parity against the *live* shell on a
-  bounded four-document subset that runs on every invocation, with the full-tree live diff kept as a
-  survey you select explicitly. The subset exists because a whole-tree shell run measures 4 m 11 s on
-  this box against 0.57 s for the port, so comparing against the live oracle has to be scoped to be
-  affordable in a suite; one `SHOW=1` run of the subset yields both the plain and the merged log, since
-  dropping the indented `SHOW` rows reproduces the plain stream exactly.
+  equal the count of the events it claims to summarise), plus, before retirement, byte parity against the
+  *live* shell on a bounded four-document subset that ran on every invocation, with a full-tree live diff
+  kept as a survey.
+  The subset existed because a whole-tree shell run measures 4 m 11 s on this box against 0.57 s for the
+  port, so comparing against the live oracle had to be scoped to be affordable in a suite; one `SHOW=1`
+  run of the subset yields both the plain and the merged log, since dropping the indented `SHOW` rows
+  reproduces the plain stream exactly.
 
-  The whole-tree live comparison exists as `full_tree_live_parity_sam` and is selected explicitly:
-
-  ```sh
-  cargo test -p fibmalloc-sam-tools --release --test quote_gate_sam -- \
-      full_tree_live_parity --ignored --nocapture
-  ```
-
-  It passes on the current tree: the merged `SHOW` log and the canonicalised upstream header are
-  byte-identical to the running shell's. With that, neither dependency above blocks retirement any more.
-  The remaining step was wiring, not proof, and the wiring is now done: the runner builds the port in a
-  `quote-build` stage, runs `fib-quote-sam --selftest` at `run-gates-sam.sh:368` and `fib-quote-sam --full`
-  at `run-gates-sam.sh:412`, and the shell script is no longer called from anywhere in the harness.
+  That live-shell comparison was `full_tree_live_parity_sam` (and a byte-comparison selftest gate), and it
+  passed before retirement: the merged `SHOW` log and the canonicalised upstream header were byte-identical
+  to the running shell's. With the script retired, both live-oracle gates retired in the same commit, which
+  is what the non-skip rule requires: a gate whose oracle is gone must go with it, not persist as a silent
+  skip. Byte parity is now preserved transitively, not live, through the captured shell logs
+  (`full_tree_output_matches_captured_shell_log_sam`, `full_tree_show_output_matches_captured_shell_log_sam`)
+  checked in under `target/`, the `fixture_parity_sam` oracle on the retired script's selftest fixture, and
+  the port's own `fib-quote-sam --selftest` negative controls. The runner builds the port in a `quote-build`
+  stage, runs `fib-quote-sam --selftest` at `run-gates-sam.sh:368` and `fib-quote-sam --full` at
+  `run-gates-sam.sh:412`, and no citation checker is invoked from a shell anywhere in the harness.
 
   A coupling found during that rewiring appeared to block deleting `check-citations-sam.sh`, and an earlier
   revision of this section described it wrongly, so the correction is worth keeping. It was true that
@@ -695,22 +694,26 @@ The quote screen is equivalent, so it is not the blocker. Two things are, and bo
   leaves the sweep at rc 0 reporting 44 files and 6269 citations, where the present tree reports 45 and 6276. The
   same test on a second dead variable, `tok_re`, is why the comment now names the two awk passes instead.
 
-  What still blocks deletion, in order of how likely each is to bite:
+  The three coupling steps that had to be handled before `check-citations-sam.sh` could go, in order of how
+  likely each was to bite:
 
-  1. `live_shell_subset_parity_sam` in `fibmalloc-sam-tools/tests/quote_gate_sam.rs` asserts the shell script
-     exists and is *not* `#[ignore]`d, so it runs in the default `cargo test` and removing the file fails the suite
-     for everyone. The assert message says so deliberately, and the instruction in it is right: the gate retires in
-     the same commit that removes the script, and its failure must not be softened into a skip.
-     `full_tree_live_parity_sam` and the byte-comparison selftest gate return early instead, so those two are
-     already safe.
+  1. `live_shell_subset_parity_sam` in `fibmalloc-sam-tools/tests/quote_gate_sam.rs` asserted the shell script
+     exists and was *not* `#[ignore]`d, so it ran in the default `cargo test` and removing the file would have
+     failed the suite. Its assert message said so deliberately, and the instruction in it was honoured exactly:
+     the gate retired in the same commit that removed the script, and its live-oracle dependents
+     (`full_tree_live_parity_sam`, the byte-comparison selftest gate) went with it rather than softening into
+     a skip. The non-live coverage (`fixture_parity_sam`, the captured-log gates, `full_tree_parity_sam`, the
+     port selftest) stays.
   2. The lane worktrees carry their own unwired copies. `mutate-head-sam` and `mutate-verify-sam` each still exec
      the shell checker from their own `scripts/run-gates-sam.sh`, from a revision that predates the rewiring, and
      their runners are 478 lines against master's 623, so the stage moved. They are separate trees, so nothing
-     breaks today, and they will need the same wiring when they merge. No coordinates are quoted for them here on
+     breaks today, and they will need the same rewiring when they merge. No coordinates are quoted for them here on
      purpose: a bare `:NNN` in this file resolves against the master runner and would name the wrong line.
-  3. Deleting the file drops 7 citations and one file from the bare sweep's own count, because the sweep scans
-     `scripts`. That is correct behaviour, not a regression, but it means the bare stage's reported total moves
-     when the script goes, which is worth stating so nobody reads it as a broken scanner.
+  3. Deleting the file drops citations and files from the bare sweep's own count, because the sweep scans
+     `scripts` and the ranged screen scans `docs-sam` and `fibmalloc-core/src`. That is correct behaviour, not a
+     regression, but it means the reported totals move when the script goes, which is worth stating so nobody
+     reads it as a broken scanner. The captured `--full` baseline and the pinned screen counters are re-captured
+     from the port after the deletion for exactly this reason.
 
 ### 5.3 On "no more shell or python"
 

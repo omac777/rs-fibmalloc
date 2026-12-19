@@ -472,7 +472,7 @@ BARE_LOG=$SCRATCH/fib-bare-citations-sam.log
 say "--- bare citations: scripts/check-bare-citations-sam.sh (log: $BARE_LOG)"
 # RETIRED with the stage: bare `:NNN` continuations were invisible to it, which is why the drift check could
 # pass while a cluster's second coordinate was stale.
-# `(rs|md|cpp):[0-9]+` and check-citations-sam.sh:201's cite_re requires a filename extension, so arena.rs's
+# `(rs|md|cpp):[0-9]+` and check-citations-sam.sh's cite_re requires a filename extension, so arena.rs's
 # 797 bare citations are in a form no gate parses (the same file has 168 qualified-with-line-number, the 169th
 # being on an ignore-marked line). This stage range-checks the bare ones. Existence only - it cannot say
 # whether the line still *says* what the prose claims, which is lesson 30a's point.
