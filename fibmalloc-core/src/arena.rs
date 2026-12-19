@@ -439,7 +439,7 @@ impl Chunk {
 /// top arm (the request exceeds `__fib_direct_limit - __fib_diagnostic`, so the rank does not apply), and
 /// `:757` indexes exactly that slot: `last_temporal[__fib_classes + __fib_rank_count]`. 143 entries, indexable
 /// 0..=142, with 142 reachable only through that one site. The rank arm tops below its 141 ceiling, because
-/// the unit index is capped at 64 where RANKS[64] = 9: the largest reachable key is 138, and no rank hits 142.
+/// the unit index is capped at 64 where `RANKS[64]` = 9: the largest reachable key is 138, and no rank hits 142.
 ///
 /// `pub`, like every other derived count in this module, because [`ArenaState::last_temporal`] is a public field
 /// whose length it names: a caller that can hold the array should be able to name its width.
@@ -3914,10 +3914,10 @@ impl ArenaState {
     /// ```
     ///
     /// Three lines, and the reason this needed `take_slot` first: `active[cls]` is a run that
-    /// [`Self::take_slot`] keeps listed only while it has a free slot. So the head of the list is
+    /// `Self::take_slot` keeps listed only while it has a free slot. So the head of the list is
     /// always grantable by construction, and a null head is the only case that has to ask
     /// [`Self::new_small`] for a fresh grant. The invariant is exactly the one
-    /// [`Self::vacate_slot`] re-lists to preserve.
+    /// `Self::vacate_slot` re-lists to preserve.
     ///
     /// # Deviations
     ///
@@ -4293,7 +4293,7 @@ impl ArenaState {
     ///    `window: &Window`) because Rust has no implicit `window->` member. A whole-granted run
     ///    always has one: `reserve_run` links it into a window and [`Self::whole`] marks liveness
     ///    through it. Absent, the run cannot be shown empty, so it is parked with the count
-    ///    unchanged instead of purged - the same choice as deviation 1 of [`Self::cache_slot`], for
+    ///    unchanged instead of purged - the same choice as deviation 1 of `Self::cache_slot`, for
     ///    the same reason: there is no way to purge a window that cannot be identified.
     /// 3. `parked_count` is `u32` (`arena.rs:775`, anchor `pub parked_count`) where the header uses
     ///    `unsigned`; it is only ever incremented and compared, so the narrower type cannot change
@@ -4393,7 +4393,7 @@ impl ArenaState {
     ///    computes `mapped_bytes - d.bytes` in unsigned arithmetic (`:612`-`:613`); if a counter was
     ///    already short it wraps to a huge value that every later read treats as a live total,
     ///    whereas saturating to zero leaves the accounting visibly wrong rather than catastrophically
-    ///    wrong. [`Self::account`] stores, so both keep the release ordering the header's plain
+    ///    wrong. `Self::account` stores, so both keep the release ordering the header's plain
     ///    writes get from `account`'s single store (`arena.rs:1051`, anchor `counter.store`).
     /// 2. `tier_bytes[4]` goes through `.get_mut` (`:613` uses the same subscript). The array is
     ///    `[AtomicUsize; 5]` (`arena.rs:861`, anchor `pub tier_bytes`), so the index is in range for
@@ -4551,7 +4551,7 @@ impl ArenaState {
     ///    into.
     /// 6. Not a divergence, recorded because the shapes differ. Upstream tests `if ( !d )` at `:643`
     ///    after `metadata<__fib_direct>()`; this port matches it with a `match` on the [`Option`] that
-    ///    [`metadata`] returns, because that function reports failure as `None` rather than as null. Both
+    ///    `metadata` returns, because that function reports failure as `None` rather than as null. Both
     ///    refuse the grant. `bin(0)` is what deviation 1 is really for: a size-0 request is the one input
     ///    where upstream's own index is out of range.
     /// 7. `checked::add(size, step - 1 + FIB_DIAGNOSTIC)` is a `checked_add` chain in Rust
@@ -5087,7 +5087,7 @@ impl ArenaState {
     ///
     /// Two disjoint object graphs are walked here, and the whole function is arranged around keeping
     /// them apart. A run lives inside a `Window`, and the operations that retire or reclaim it
-    /// ([`Self::release_run_for`], [`Self::purge`]) reach *through* that window to the sheet and the
+    /// (`Self::release_run_for`, `Self::purge`) reach *through* that window to the sheet and the
     /// tree. So `r` is held as a `NonNull` handle rather than a `&mut Run`, and re-borrowed at each
     /// use, which is the same identity-handle discipline [`Self::release_run`] documents in its
     /// Shape section and `quarantine_run` relies on above. Holding both a `&mut Run` and the
@@ -5113,7 +5113,7 @@ impl ArenaState {
     ///    `NonNull<c_void>` (`region.rs:60`, `region.rs:71`), because a declared-but-unbacked window
     ///    genuinely has no owner and a non-null type would need a fake address to say so. A null owner
     ///    is therefore "not mine", which is the answer `:719` wants for a region nobody claimed.
-    ///    [`Self::owner_token`] is the same value the back and publish paths store, and it is derived
+    ///    `Self::owner_token` is the same value the back and publish paths store, and it is derived
     ///    from `&mut self` rather than from an arena address, so a bare `ArenaState` compares against
     ///    the token its windows carry. That works because `offset_of!(Arena, state) == 0`, measured and
     ///    noted on [`Arena`], which makes the state address and the enclosing arena address coincide.
