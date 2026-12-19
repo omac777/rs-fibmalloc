@@ -258,17 +258,129 @@ fi
 # `citations=0 citations_checked=0` and a real clean pass reads `citations=0 citations_checked=<N>`.
 # No value of <N> is quoted here. It depends on both the tree and the scan scope, and the docs cite the sources
 # being edited, so a literal number in a comment is a stale claim waiting to be believed. Read it from the stage.
+
+# PORTED 2026-12-19: both citation stages now exec `fib-quote-sam` instead of
+# `scripts/check-citations-sam.sh`. The port was proven equivalent before the switch, not after: `--full` over the
+# whole tree is byte-identical to the shell's merged 2>&1 log, `--selftest` is byte-identical to `SELFTEST=1` on the
+# same fixture, and the counters greped below agree with the shell's on the same tree. No totals are quoted here,
+# for the reason given just above: they move with the docs being screened. See
+# docs-sam/fibmalloc-harness-port-sam.md 2.2 and the workspace HANDOFF-quote-sam.md.
+#
+# The binary is the tools crate's, and this crate is a separate workspace, so `cargo build -p` from here cannot see
+# it: --manifest-path names it explicitly. FIBMALLOC_REPO is pinned to $PROJECT_DIR rather than left to discovery,
+# because the library resolves the repository from FIBMALLOC_REPO, then CARGO_MANIFEST_DIR's sibling, then the cwd,
+# and a stale CARGO_MANIFEST_DIR in the environment would silently screen a different checkout than this runner's.
+QUOTE_BIN=$CARGO_TARGET_DIR/release/fib-quote-sam
+# Where the tooling crate lives. FIB_TOOLS lets a lane or a CI job say so directly; failing that the workspace
+# sibling is tried first, because that is the layout the crate is developed in, and then every ancestor, because
+# linked worktrees sit at varying depths.
+#
+# The walk matters: mutate-head-sam and mutate-verify-sam are worktrees of the library with no tooling crate
+# beside them or above them, so an unfindable crate is the normal case on a lane, not an error. Treating it as a
+# violation would turn every lane's citation stage red for an absence the lane cannot help, which is the same
+# mistake the old `$root/../../fibmalloc-upstream-sam` path made for upstream, recorded just above.
+find_tools() {
+  if [ -n "${FIB_TOOLS:-}" ]; then
+    [ -f "$FIB_TOOLS/Cargo.toml" ] && echo "$FIB_TOOLS" && return 0
+    return 1
+  fi
+  local d=$PROJECT_DIR
+  while [ -n "$d" ] && [ "$d" != "/" ]; do
+    if [ -f "$d/fibmalloc-sam-tools/Cargo.toml" ]; then
+      echo "$d/fibmalloc-sam-tools"
+      return 0
+    fi
+    if [ -f "$d/../fibmalloc-sam-tools/Cargo.toml" ]; then
+      echo "$d/../fibmalloc-sam-tools"
+      return 0
+    fi
+    d=$(dirname "$d")
+  done
+  return 1
+}
+QUOTE_SRC=$(find_tools || true)
+QUOTE_CITE=$SCRATCH/fib-quote-build-sam.log
+say "--- quote-build: cargo build --release --bin fib-quote-sam (log: $QUOTE_CITE)"
+# --offline, as the other cargo stages use: this board is often without network, every dependency of the tools
+# crate is already in the local registry, and a build that reaches for the network on a cached tree is a stage
+# that fails for a reason unrelated to the code under test.
+# Three outcomes, kept distinct: no tooling crate anywhere (normal on a lane, a skip), a crate that failed to
+# build (a real defect, and a violation), and a build that produced no binary.
+# QUOTE_STAGE_RC is what both citation stages take when they cannot run: 2 cleared to 0 for a missing tooling
+# crate (a skip, already recorded in $SUMMARY above), 1 for a build failure (a violation that must stop the
+# pipeline). Collapsing the two would either hide a broken build on a lane or turn every lane red.
+QUOTE_AVAILABLE=0
+QUOTE_STAGE_RC=0
+if [ -z "$QUOTE_SRC" ]; then
+  # Two different absences, and the remedy differs, so they are reported differently. An explicit FIB_TOOLS that
+  # does not name a crate is a mistake in the caller's environment and the fix is to correct that variable; a
+  # tree that simply has no tooling crate beside or above it is the normal shape of a library worktree, where no
+  # value of FIB_TOOLS is wrong and the path has to be supplied. Printing the second message for the first case
+  # sends a reader to look for a missing crate that is present.
+  if [ -n "${FIB_TOOLS:-}" ]; then
+    say "    quote-build -> NOT AVAILABLE, FIB_TOOLS=$FIB_TOOLS has no Cargo.toml."
+    say "      the variable was set explicitly and is honoured rather than searched around; point it at the"
+    say "      fibmalloc-sam-tools crate or unset it to use discovery."
+    printf '%s\n' "CITATIONS SKIPPED: FIB_TOOLS=$FIB_TOOLS does not name a cargo crate" >> "$SUMMARY"
+  else
+    say "    quote-build -> NOT AVAILABLE, no fibmalloc-sam-tools beside $PROJECT_DIR or above it."
+    say "      the screen is a separate crate; a library worktree without it cannot run it."
+    say "      export FIB_TOOLS=/path/to/fibmalloc-sam-tools and re-run, or run the gates from the workspace root."
+    printf '%s\n' "CITATIONS SKIPPED: tooling crate fibmalloc-sam-tools not found from $PROJECT_DIR" >> "$SUMMARY"
+  fi
+  QUOTE_STAGE_RC=2
+elif cargo build --release --offline --manifest-path "$QUOTE_SRC/Cargo.toml" --bin fib-quote-sam \
+    -j $JOBS > "$QUOTE_CITE" 2>&1 && [ -x "$QUOTE_BIN" ]; then
+  say "    quote-build -> ok $QUOTE_BIN"
+  QUOTE_AVAILABLE=1
+else
+  say "    quote-build -> VIOLATION, the citation screen could not be built; NO citation was checked."
+  tail -12 "$QUOTE_CITE" | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  printf '%s\n' "CITATIONS ABORTED: fib-quote-sam build failed, $QUOTE_BIN missing" >> "$SUMMARY"
+  QUOTE_STAGE_RC=1
+fi
+
+# Both stages read the same rc 2, which now means two different things, so it is split by the message the tool
+# wrote rather than by the number. `upstream tree not found` is the genuine skip the branch was written for. The
+# rest are vacuity: the screen ran and found nothing it could check, which `is_vacuous` refuses to call a pass.
+# Clearing those to 0 here would reproduce, one level up, the exact defect the port was hardened against.
+# Reads the stage's log on stdin so a whole-tree log is not slurped into a shell variable.
+cite_skip_reason() {
+  if grep -Fq "upstream tree not found" 2>/dev/null; then
+    echo upstream
+  else
+    echo vacuous
+  fi
+}
+
 CITEST_LOG=$SCRATCH/fib-cite-selftest-sam.log
 say "--- citation selftest: does the quote screen actually catch a fabrication? (log: $CITEST_LOG)"
-SELFTEST=1 "$PROJECT_DIR/scripts/check-citations-sam.sh" > "$CITEST_LOG" 2>&1
-CITEST_RC=$?
-CITEST_RAN=1
-if [ "$CITEST_RC" -eq 0 ]; then
+if [ "$QUOTE_AVAILABLE" -eq 0 ]; then
+  : > "$CITEST_LOG"
+  if [ "$QUOTE_STAGE_RC" -eq 2 ]; then
+    say "    citation selftest -> SKIPPED with the citations stage, screen unavailable."
+  else
+    say "    citation selftest -> NOT RUN, the screen failed to build."
+  fi
+  CITEST_RC=$QUOTE_STAGE_RC
+  CITEST_RAN=0
+else
+  FIBMALLOC_REPO="$PROJECT_DIR" "$QUOTE_BIN" --selftest > "$CITEST_LOG" 2>&1
+  CITEST_RC=$?
+  CITEST_RAN=1
+fi
+if [ "$CITEST_RAN" -eq 0 ]; then
+  # Already reported above, with the reason. Asserting a violation here would blame the screen for behaviour it
+  # never exhibited, which is a statement about a run that never happened.
+  if [ "$CITEST_RC" -eq 2 ]; then
+    CITEST_RC=0
+  fi
+elif [ "$CITEST_RC" -eq 0 ]; then
   say "    citation selftest -> ok $(tail -1 "$CITEST_LOG")"
-elif [ "$CITEST_RC" -eq 2 ]; then
+elif [ "$CITEST_RC" -eq 2 ] && [ "$(cite_skip_reason < "$CITEST_LOG")" = upstream ]; then
   say "    citation selftest -> SKIPPED with the citations stage, upstream tree absent."
   CITEST_RC=0
-CITEST_RAN=0
+  CITEST_RAN=0
 else
   say "    citation selftest -> VIOLATION, the quote screen no longer behaves as documented"
   tail -6 "$CITEST_LOG" | sed -e 's/^/      /' | tee -a "$SUMMARY"
@@ -285,9 +397,21 @@ fi
 # Rust citation audit in `fibmalloc-core/tests` that parses whole clusters, range starts and continuations
 # included, and reports the coordinates a citation should now hold rather than just flagging one as wrong.
 CITE_LOG=$SCRATCH/fib-citations-sam.log
-say "--- citations: scripts/check-citations-sam.sh (log: $CITE_LOG)"
-"$PROJECT_DIR/scripts/check-citations-sam.sh" > "$CITE_LOG" 2>&1
-CITE_RC=$?
+say "--- citations: fib-quote-sam --full (log: $CITE_LOG)"
+CITE_RAN=1
+if [ "$QUOTE_AVAILABLE" -eq 0 ]; then
+  : > "$CITE_LOG"
+  CITE_RC=$QUOTE_STAGE_RC
+  CITE_CHECKED=0
+  CITE_MISMATCH=0
+  CITE_RAN=0
+else
+  # --full, not the bare invocation. A bare run prints only the summary line, so the `grep -E '^QUOTE_MISMATCH'`
+  # below and the QUOTE_MISMATCH/OUT_OF_RANGE verdicts in the `rc >= 128` and violation arms would find nothing,
+  # and a log that names no offending line reads as "the counts moved but nobody can say where".
+  FIBMALLOC_REPO="$PROJECT_DIR" "$QUOTE_BIN" --full > "$CITE_LOG" 2>&1
+  CITE_RC=$?
+fi
 CITE_CHECKED=$(tail -1 "$CITE_LOG" | grep -oE '[0-9]+ citations' | grep -oE '[0-9]+' || true)
 CITE_CHECKED=${CITE_CHECKED:-0}
 CITE_MISMATCH=$(tail -1 "$CITE_LOG" | grep -oE 'quote_mismatch=[0-9]+' | grep -oE '[0-9]+' || true)
@@ -298,11 +422,32 @@ if [ "$CITE_RC" -eq 0 ]; then
     say "    quotes -> $CITE_MISMATCH backticked identifier(s) not on or near the cited line (informational)."
     grep -E "^QUOTE_MISMATCH" "$CITE_LOG" | head -12 | sed -e 's/^/      /'
   fi
+elif [ "$CITE_RAN" -eq 0 ]; then
+  # The screen could not run at all, which the quote-build stage already reported with its own remedy line.
+  # Stating it again here keeps the stage's own line from reading as a silent pass in a log that is grep'd by eye.
+  # A skip (rc 2, no crate on a lane) clears to 0; a build failure (rc 1) stays and fails the pipeline.
+  if [ "$CITE_RC" -eq 2 ]; then
+    say "    citations -> SKIPPED with quote-build, screen unavailable; NO citation was checked."
+    CITE_RC=0
+  else
+    say "    citations -> NOT RUN, the screen failed to build; NO citation was checked."
+  fi
 elif [ "$CITE_RC" -eq 2 ]; then
-  say "    citations -> SKIPPED, vendored upstream tree absent; NO citation was checked."
-  say "      export UPSTREAM=/path/to/fibmalloc-upstream-sam and re-run; citations=0 with 0 checked is not a pass."
-  printf '%s\n' "CITATIONS SKIPPED: upstream tree not found from $PROJECT_DIR" >> "$SUMMARY"
-  CITE_RC=0
+  # One number, two meanings. The shell script could only reach 2 for an absent upstream or an empty document
+  # list; the port also reaches it when the corpus yielded nothing it could compare, and that is a statement about
+  # the corpus, not about the tree. Reporting the UPSTREAM remedy for it would send a reader off to fix a
+  # directory that is already there, which is how a vacuous screen stays unfixed.
+  if [ "$(cite_skip_reason < "$CITE_LOG")" = upstream ]; then
+    say "    citations -> SKIPPED, vendored upstream tree absent; NO citation was checked."
+    say "      export UPSTREAM=/path/to/fibmalloc-upstream-sam and re-run; citations=0 with 0 checked is not a pass."
+    printf '%s\n' "CITATIONS SKIPPED: upstream tree not found from $PROJECT_DIR" >> "$SUMMARY"
+    CITE_RC=0
+  else
+    say "    citations -> VACUOUS, the screen ran and compared nothing; this is not a pass."
+    say "      $(tail -1 "$CITE_LOG")"
+    printf '%s\n' "CITATIONS VACUOUS: no citation or span was available to check under $PROJECT_DIR" >> "$SUMMARY"
+    CITE_RC=1
+  fi
 elif [ "$CITE_RC" -ge 128 ]; then
   # A stage that was killed is not a stage that found violations. The else arm below mapped every nonzero
   # rc except 2 onto "out-of-range citation(s)", and a signal death returns 128+signum, so rc=137 (SIGKILL)

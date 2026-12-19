@@ -680,11 +680,18 @@ The quote screen is equivalent, so it is not the blocker. Two things are, and bo
 
   It passes on the current tree: the merged `SHOW` log and the canonicalised upstream header are
   byte-identical to the running shell's. With that, neither dependency above blocks retirement any more.
-  What is left before deleting `check-citations-sam.sh` is wiring, not proof: `run-gates-sam.sh:263` runs
-  the script under `SELFTEST=1` and `:289` captures its log, and both have to point at
-  `fib-quote-sam` first, since `run-gates-sam.sh` is itself still a shell script that this port has not
-  replaced (gap G1). Deleting the checker while the runner calls it would break the pipeline rather than
-  retire a gate.
+  The remaining step was wiring, not proof, and the wiring is now done: the runner builds the port in a
+  `quote-build` stage, runs `fib-quote-sam --selftest` at `run-gates-sam.sh:355` and `fib-quote-sam --full`
+  at `run-gates-sam.sh:399`, and the shell script is no longer called from anywhere in the harness.
+
+  What still blocks deleting `check-citations-sam.sh` is a coupling found while doing that rewiring.
+  `check-bare-citations-sam.sh:69` reads `cite_re` out of that file with `sed` rather than duplicating it,
+  deliberately, so the two citation tools could not disagree about what counts as a qualified reference.
+  Deleting the file makes the bare-citation stage exit 2 for want of that regex, which is a live gate turning
+  into a skip. The Rust port of the bare checker already carries its own equivalent pattern (`bare.rs:79`
+  `TARGET_EXTS` and the citation regex documented at `bare.rs:694-702`), so the fix is not to preserve the
+  extraction but to retire the shell bare stage with it. Until that is settled, a comment line pointing here is
+  the only thing keeping the script, and deleting it would be an unproven change to a green gate.
 
 ### 5.3 On "no more shell or python"
 
