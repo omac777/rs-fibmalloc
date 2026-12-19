@@ -155,7 +155,13 @@ DOC_RC=$?
 # Unlike clippy, this stage does not need a cold target dir, and that was tested rather than assumed: with a
 # populated dir, `cargo doc` prints no `Documenting` line yet still replays a source warning, so the count is
 # not lost to the cache. It gets its own throwaway dir only to keep build products out of the shared one.
-doc_warns=$(grep -cE "^warning" "$DOC_LOG" || true)
+#
+# rustdoc closes with a roll-up, `warning: ... generated 9 warnings`, that is itself a line-initial `warning`.
+# A bare `grep -cE '^warning'` therefore counts it as a tenth warning for nine real ones, which is what the
+# retired shell reported (`source_warnings=10` on a nine-warning log). Excluding it here is a deliberate
+# divergence recorded under the section 2.3 exception clause: the invariant is "no source doc warning", and a
+# count that includes rustdoc's own summary can never reach zero even for a warning-free build.
+doc_warns=$(grep -E '^warning' "$DOC_LOG" | grep -cvE '^warning: .* generated [0-9]+ warnings$' || true)
 say "    doc -> rc=$DOC_RC source_warnings=$doc_warns"
 if [ "${doc_warns:-0}" -gt 0 ]; then
   say "    DOC: VIOLATION, crate source produced doc warnings"
@@ -311,13 +317,47 @@ FEAT_LOG=$SCRATCH/fib-features-sam.log
 say "--- feature-run-batch: cargo test --all-features, which selects the batch magazine type (log: $FEAT_LOG)"
 rm -rf "$SCRATCH/fibfeatures-sam"
 FEAT_RC=0
-if CARGO_TARGET_DIR=$SCRATCH/fibfeatures-sam cargo test --workspace --offline --all-features -j $JOBS \
+# `--no-fail-fast` for the same reason the gate_tests stage carries it: cargo stops starting test binaries after
+# the first target fails, so one batch-profile failure hides the verdict of every suite behind it and the summary
+# below counts a partial sweep. The binary guard catches what the flag cannot, an incomplete run that clears a
+# naive total, so both are needed. `--workspace` here is `fibmalloc-core` alone (this script runs from its own
+# root, line 28), and that crate has three test targets plus a doc-test, hence a floor of four.
+if CARGO_TARGET_DIR=$SCRATCH/fibfeatures-sam cargo test --workspace --offline --all-features --no-fail-fast -j $JOBS \
     -- --test-threads=1 > "$FEAT_LOG" 2>&1; then
-  feat_pass=$(grep -oE "[0-9]+ passed" "$FEAT_LOG" | head -1)
-  say "    feature run-batch -> ok ${feat_pass:-}"
+  FEAT_RC=0
 else
-  say "    FEATURE: VIOLATION, --all-features failed"
-  grep -E "^error" -A 6 "$FEAT_LOG" | head -20 | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  FEAT_RC=1
+fi
+FEAT_SUM=$(sed -e 's/\x1b\[[0-9;]*m//g' "$FEAT_LOG" | awk -F'[ ;]+' '/^test result:/{for(i=1;i<=NF;i++){if($i=="passed")p+=$(i-1);if($i=="failed")f+=$(i-1)}}END{print p+0" "f+0}')
+feat_pass=${FEAT_SUM% *}
+feat_fail=${FEAT_SUM#* }
+feat_bins=$(sed -e 's/\x1b\[[0-9;]*m//g' "$FEAT_LOG" | grep -cE '^test result:')
+feat_bins=${feat_bins:-0}
+say "    feature run-batch -> rc=$FEAT_RC passed=${feat_pass:-0} failed=${feat_fail:-0} binaries=$feat_bins"
+if [ "$FEAT_RC" -ge 128 ]; then
+  say "    FEATURE: VIOLATION, --all-features died on signal $((FEAT_RC - 128)) (rc=$FEAT_RC); NO conclusion."
+  printf '%s\n' "FEATURE RUN ABORTED: signal $((FEAT_RC - 128))" >> "$SUMMARY"
+  FEAT_RC=1
+elif [ "$FEAT_RC" -ne 0 ]; then
+  if [ "${feat_pass:-0}" -eq 0 ] && [ "${feat_fail:-0}" -eq 0 ]; then
+    # Nothing ran at all: the batch profile failed to compile, which is a different finding from a test failing
+    # in it. "0 failed" must not be read as "the profile is clean".
+    say "    FEATURE: VIOLATION, --all-features did not build, so NO test ran (rc=$FEAT_RC)"
+    grep -E '^(error|error\[)' "$FEAT_LOG" | head -12 | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  else
+    say "    FEATURE: VIOLATION, --all-features failed ($feat_fail failed of $feat_pass passing)"
+    grep -E '^(test .* FAILED|failures:|error\[|error:)' "$FEAT_LOG" | head -20 | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  fi
+  FEAT_RC=1
+elif [ "$feat_bins" -lt 4 ]; then
+  # Fewer than four result lines means a target never started, so the pass count describes a partial sweep.
+  say "    FEATURE: VIOLATION, only $feat_bins of 4 test binaries ran under --all-features"
+  printf '%s\n' "FEATURE RUN PARTIAL: $feat_bins of 4 binaries ran" >> "$SUMMARY"
+  FEAT_RC=1
+elif [ "${feat_fail:-0}" -ne 0 ]; then
+  # Unreachable while cargo's exit code tracks the failure count, but the stage's verdict is the counter, not
+  # the rc, so the counter is checked on its own terms rather than inferred from rc==0.
+  say "    FEATURE: VIOLATION, $feat_fail failed under --all-features despite rc=0"
   FEAT_RC=1
 fi
 

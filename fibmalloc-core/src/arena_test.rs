@@ -373,7 +373,7 @@ fn profile_gates_this_unit_depends_on() {
     // while `:83` names the constant, so the equality is pinned or U2 cannot use the short form.
     //
     // Nothing here asserts `!RUN_BATCH`. `arena.hpp:78` is `__fib_magazine<__fib_run_batch> recent[...]`, so the
-    // batch form is a supported profile and the gate builds it (`run-gates-sam.sh:309`, `--all-features`); a
+    // batch form is a supported profile and the gate builds it (`run-gates-sam.sh:315`, `--all-features`); a
     // `const { assert!(!RUN_BATCH) }` made that stage fail to *compile*, which the coordinator's default-feature
     // measurements could not have surfaced. What this module actually depends on is the alias resolution, which
     // is checked against the concrete types below rather than against the same `cfg!` the alias used.
@@ -7768,6 +7768,13 @@ fn purge_forwards_recycle_to_the_discard() {
 //     `Run::set` reports "not empty" for every free and `cache_slot` takes the caching arm by construction
 //     unless a test forces the state.
 
+/// The four tests below this point assert *stack-magazine* bookkeeping, so they are gated off under
+/// `run-batch` rather than weakened. `BatchMagazine::refill` adopts a whole word (`runs.rs:792`, upstream
+/// `fib_runs.hpp:264-267`), which is the shape upstream itself asserts (`run_batch.cpp:17`, `used == cached ?
+/// 64 : 1`): the first grant leaves the run with `used` charged by the popcount and its bitmap word cleared.
+/// Batch behaviour is covered by the `batch_*` tests in `runs_test.rs` and by the profile-agnostic eviction
+/// test above, so gating here loses no coverage; it only declines to assert the wrong profile's numbers.
+#[cfg(not(feature = "run-batch"))]
 #[test]
 fn small_grants_the_first_slot_of_a_new_run_and_lists_it() {
     let _s = serialise();
@@ -7791,6 +7798,9 @@ fn small_grants_the_first_slot_of_a_new_run_and_lists_it() {
     }
 }
 
+/// See `small_grants_the_first_slot_of_a_new_run_and_lists_it`: under `run-batch` the adoption charge unlinks
+/// the run on the first take, so the per-take `used` progression asserted here does not exist in that profile.
+#[cfg(not(feature = "run-batch"))]
 #[test]
 fn take_slot_hands_out_every_slot_and_unlinks_the_run_when_none_remain() {
     let _s = serialise();
@@ -7867,6 +7877,9 @@ fn small_refuses_a_class_the_active_array_does_not_have() {
     assert_eq!(st.window_count, 0, "a refused class must not map a window");
 }
 
+/// See `small_grants_the_first_slot_of_a_new_run_and_lists_it`: under `run-batch` the magazine is already full
+/// of adopted bits, so `put` refuses and the bitmap-not-unchanged claim below is the wrong profile's.
+#[cfg(not(feature = "run-batch"))]
 #[test]
 fn cache_slot_returns_a_slot_to_its_run_without_touching_the_window() {
     let _s = serialise();
@@ -7894,6 +7907,9 @@ fn cache_slot_returns_a_slot_to_its_run_without_touching_the_window() {
     }
 }
 
+/// See `small_grants_the_first_slot_of_a_new_run_and_lists_it`: under `run-batch` the grant adopts the run's
+/// whole word, so `active[41]` no longer names the run this test needs to reach `cache_slot` with.
+#[cfg(not(feature = "run-batch"))]
 #[test]
 fn cache_slot_purges_a_trimming_window_the_free_empties() {
     // Deviation 2 is the whole point of this test: `purge` is reached only when `Run::set` says the window
@@ -9338,22 +9354,29 @@ fn allocate_tier_boundaries_are_exclusive_then_inclusive() {
     }
     // `FIB_UNIT` needs a witness the other sizes do not: `small(128, 4096)` and `whole(0, 4096)` both return
     // `len == 4096` (measured), so no length distinguishes the two paths at that boundary and flipping `:834`
-    // to `<=` passes every assertion above. The grant *state* does differ. Measured on three freshly booted
-    // arenas, `small` alone: `active[128]` set and `mapped_bytes` 319488; `whole` alone: `active[128]` clear and
-    // `mapped_bytes` 61440; `allocate(FIB_UNIT)`: identical to `whole` in both fields. So the pair below is the
-    // differential, taken on its own arena so the loop above cannot have moved either field first.
+    // to `<=` passes every assertion above. The grant *state* does differ, and `mapped_bytes` is the field that
+    // does so in *both* magazine profiles: measured on freshly booted arenas, `small` alone maps 319488 and
+    // `whole` alone 61440, identically under default and `--all-features`, while `active[cls]` only separates
+    // them without batching. So `mapped_bytes` is the differential below and `active` is its default-only aid.
     let cls = usize::from(crate::runs::CLASSES_BY_SIZE[(FIB_UNIT - 1) / 32].cls);
     assert_eq!(cls, 128, "the class `:835` would use for n = FIB_UNIT");
     let mut w = Arena::new();
     assert!(w.boot());
     let _ = w.state.small(cls as u8, FIB_UNIT);
-    assert!(w.state.active[cls].is_some(), "`small` takes a class slot, which is the witness");
+    assert_eq!(
+        w.state.mapped_bytes.load(Ordering::Relaxed),
+        319_488,
+        "`small` climbs the growth ladder, which is the witness that holds in either profile"
+    );
+    #[cfg(not(feature = "run-batch"))]
+    assert!(w.state.active[cls].is_some(), "and the default magazine leaves the run listed too");
     let mut x = Arena::new();
     assert!(x.boot());
     let c = x.allocate(FIB_UNIT);
     assert_eq!(c.len, FIB_UNIT, "and it is the same length either way");
-    assert!(
-        x.state.active[cls].is_none(),
+    assert_eq!(
+        x.state.mapped_bytes.load(Ordering::Relaxed),
+        61_440,
         "so `n == FIB_UNIT` must have gone to `whole` (`:834` is `<`), not `small`"
     );
     // The same size through the path it must NOT take, to prove the boundary value above is discriminating and

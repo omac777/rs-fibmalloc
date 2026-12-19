@@ -133,8 +133,8 @@ hit at `arena.rs:5991` is prose about the convention, not a test, and the releas
 
 The seven Rust gate suites live in the workspace repository, not here, and all pass against this commit:
 `citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 38, `disasm_gate_sam` 13, `topology_gate_sam` 16,
-`mutate_gate_sam` 82, `quote_gate_sam` 47, `runner_gate_sam` 23 - 246 passed, 0 failed, 1 ignored. The library
-workspace runs 398 (376 + 11 + 11), so a full release run across both is 644 passed, 0 failed, 1 ignored.
+`mutate_gate_sam` 82, `quote_gate_sam` 47, `runner_gate_sam` 27 - 250 passed, 0 failed, 1 ignored. The library
+workspace runs 398 (376 + 11 + 11), so a full release run across both is 648 passed, 0 failed, 1 ignored.
 
 ## Dependencies
 
@@ -206,7 +206,7 @@ docs-sam/                the analysis this port is built from
 real Rust APIs, so the checker is the same language as the code it audits and its own logic is testable
 rather than shell-quoted. This is a correctness rule, not a style preference: a checker in a second language
 is a second place for a defect to live, and these shell checkers have already produced one misreport that is
-documented in the runner itself - `run-gates-sam.sh:504-509` records that a checker killed by a signal
+documented in the runner itself - `run-gates-sam.sh:544-549` records that a checker killed by a signal
 returned rc=137, which the old `else` arm mapped onto "out-of-range citation(s)", sending a lane hunting for
 violations that did not exist in the log.
 
@@ -458,14 +458,14 @@ is costed. It also states what did not get better.
 * **Exit status as a type, not a string to interpret.** `fib-citation-sam.rs:16-21` documents `0` clean, `1`
   hard findings, `2` the audit did not run, and keeps the third case separate because "checked and clean" and
   "did not check" read identically at a terminal. A shell stage can only hand back an integer, so the runner
-  re-derives the rest from log text: `CITE_CHECKED` at `run-gates-sam.sh:467` is one of nine such scraping
-  passes. One inference was wrong, and the comment that fixes it says so: `run-gates-sam.sh:504-509` records that
+  re-derives the rest from log text: `CITE_CHECKED` at `run-gates-sam.sh:507` is one of nine such scraping
+  passes. One inference was wrong, and the comment that fixes it says so: `run-gates-sam.sh:544-549` records that
   a stage killed by a signal is not a stage that found violations, because the old `else` arm mapped every
   nonzero rc except 2 onto `OUT_OF_RANGE`, so a 137 from `SIGKILL` read as a citation failure and sent a lane
   hunting for violations the log did not contain. A signal death and a violation are different variants here, so
   a fallthrough cannot confuse them.
-* **The checker's own logic is testable, and is.** 246 tests pass across the seven gate suites (27 citation, 38
-  bare, 13 disasm, 16 topology, 82 mutate, 47 quote, 23 runner). At least seventeen are controls on the gate rather
+* **The checker's own logic is testable, and is.** 250 tests pass across the seven gate suites (27 citation, 38
+  bare, 13 disasm, 16 topology, 82 mutate, 47 quote, 27 runner). At least seventeen are controls on the gate rather
   than assertions about the allocator, each proving a vacuous run is reported as invalid instead of as a pass:
   `bare_gate_fails_loudly_when_it_scans_nothing_sam`, `bare_gate_unresolved_name_is_not_a_pass_sam`,
   `rejects_vacuous_run_sam`, `gate_drift_empty_comparison_is_vacuous_sam`,

@@ -397,7 +397,7 @@ do_board() {
   # row has more columns than the loop named, so `read` put the path AND its trailing tabs, timestamp and note
   # into $p; `grep -qxF` against a bare dirty path could then never match. (2) The owner-vs-tree skip compared a
   # worktree basename to an agent identity, so it skipped nothing. Fixing only (1) makes every lane report a
-  # COLLISION on its own claimed file, which turns a clean board into a gate VIOLATION at run-gates-sam.sh:666.
+  # COLLISION on its own claimed file, which turns a clean board into a gate VIOLATION at run-gates-sam.sh:706.
   # Both are fixed here together, and the skip is now keyed on the row's recorded checkout path (field 5), the
   # same attribution do_list uses.
   #

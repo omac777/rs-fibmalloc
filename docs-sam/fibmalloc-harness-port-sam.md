@@ -427,7 +427,7 @@ pass while the checks still differed (see section 2).
 
 | # | gap | close it with |
 |---|---|---|
-| G1 | `--all-features` and doc-warning stages exist only in shell | a Rust stage per section 5.2, asserting the counters, not the exit code |
+| G1 | `--all-features` and doc-warning stages exist only in shell | a Rust stage per section 5.2, asserting the counters, not the exit code | done 2026-12-19 |
 | G2 | quote screen vs `AnchorMiss` | run `quote-selftest-sam.md` through the Rust engine; require all six fixture verdicts to match the shell's |
 | G3 | no Rust `locks-sam.sh` equivalent | port `board`, `claim`, `release`, plus the `stale_lanes` rule |
 | G4 | no Rust `pins` stage | port the 8-file cited-line-count check |
@@ -700,6 +700,49 @@ which fails loudly rather than silently, but only because the guard was checked 
 against an assumption about the format. A guard written against a guessed log format is the checked-nothing
 bug in a new costume.
 
+### 4.8 The doc stage counted rustdoc's own summary as a warning
+
+The doc stage's real check was `grep -cE '^warning'`, and rustdoc closes a run with
+`warning: \`fibmalloc-core\` (lib doc) generated 9 warnings`. That line starts with `warning` like every
+finding does, so nine source warnings counted as ten. The shell reported `source_warnings=10` for the log
+reproduced at 2.1, and the fixture at `tests/data/doc-warnings-sam.log` still holds all ten lines.
+
+The count was not merely high by one, it was the wrong shape. The invariant the stage asserts is "zero", and a
+counter that includes the summary can only reach it if rustdoc omits the line altogether. Measured on the
+cleaned tree, it does: a `cargo doc` with nothing to report emits no `generated 0 warnings` roll-up and the
+`^warning` count is genuinely 0. That omission is what let the doc stage go green after the nine real warnings
+were fixed, and it is not a documented guarantee, so the corrected counter does not rely on it.
+
+The stage now excludes the roll-up before counting, and `count_source_doc_warnings` in the runner module is
+the same rule in Rust, pinned by three tests: that the fixture's nine-plus-one yields nine, that a clean
+zero-count roll-up yields zero, and that a *real* warning whose text happens to contain the phrase is not
+swallowed. `count_doc_warnings` is kept returning ten, because it is the shell-parity figure and the
+comparison at 5.2 is against the recorded shell run, and the two counters differing by exactly the roll-up
+line is itself the assertion.
+
+This is a divergence under the 2.3 exception clause, not a parity bug in the port: the retired shell was
+provably measuring one more warning than existed, and the invariant the stage is for is "the crate's own
+docs produced nothing to fix".
+
+### 4.9 The `--all-features` stage read its verdict from the exit code alone
+
+The retired stage branched on cargo's exit status and printed the first `N passed` figure it found, which has
+two weaknesses that the `gate_tests` stage at 4.7 already documents for the default profile and that apply
+here too.
+
+It had no `--no-fail-fast`, so a batch-profile failure in the library stopped the integration targets from
+starting. The log would then carry the five failures and nothing else, and the stage could not say whether
+`gate_test` and `mpsc_test` agreed. It also took the *first* passed figure rather than a sum, so on a
+multi-target run it printed one binary's count under a label that reads as a total.
+
+The stage now runs `--no-fail-fast`, sums every `test result:` line, and guards on the count of those lines:
+`fibmalloc-core` is one lib target, two integration targets (`gate_test`, `mpsc_test`), and a doc-test, so a
+complete sweep is exactly four result lines - 371 + 11 + 11 + 0 = 393 under `--all-features`. Fewer than four
+means a target never started and the sweep is partial. A binary count is the right floor for the reason 4.7
+gives: it can only fall, so adding a suite cannot manufacture a violation, whereas a floor sized to a
+passing-test total has to be re-tuned whenever a test is added. `FeatureRun::incomplete` is the same guard in
+Rust, pinned against a four-target log, a masked one-target log, and an empty one.
+
 ## 5. The port
 
 ### 5.1 Rule
@@ -716,8 +759,8 @@ logic, and the gate is built on the runner's own output rather than on invented 
 
 | piece | state | proof |
 |---|---|---|
-| doc warning count | ported | `count_doc_warnings` returns 10 on the real `fib-doc-sam.log` extract the shell recorded |
-| `--all-features` result batch | ported | parses to 370 passed / 5 failed on the real log, and 3 binaries summing correctly on a multi-binary case |
+| doc warning count | ported | `count_doc_warnings` returns 10 on the real `fib-doc-sam.log` extract (shell parity, roll-up included); `count_source_doc_warnings` returns the 9 real findings and is what the doc stage uses now (4.8) |
+| `--all-features` result batch | ported | parses to 370 passed / 5 failed on the real shell log, 3 binaries summing correctly on a multi-binary case, and `incomplete` catches a partial sweep (4.9); the current tree sums 393 passed / 0 failed across 4 binaries, so the sum (393) exceeds the lib binary alone (371) and the old first-match figure would have under-reported it |
 | pins manifest, drift, `wc -l` semantics | ported | newline count, not line count, matching `wc -l` on a file with no trailing newline |
 | orphan module detection | ported | catches an undeclared file, accepts `pub(crate)`, scoped and path-attribute declarations |
 | killed versus failed | ported | 137 to SIGKILL, 143 to SIGTERM, and a nonzero exit that is not a signal stays a failure |
@@ -727,9 +770,9 @@ logic, and the gate is built on the runner's own output rather than on invented 
 | subprocess orchestration | not ported | needs the `fib-gates-sam` binary, step 4 |
 | locks, arena ledger, generator | not ported | steps 2 and 3, gaps G3, G13 |
 
-23 tests in `runner_gate_sam`, and the crate holds 247 test attributes across all seven suites: 246 pass,
+27 tests in `runner_gate_sam`, and the crate holds 251 test attributes across all seven suites: 250 pass,
 0 fail, 1 ignored (`survey_drift_sam`, a survey of historical drift volume, not a pass/fail). The runner's
-`gate_tests` stage executes 245 of them, that total minus `gate_drift_against_head_sam`, which belongs to
+`gate_tests` stage executes 249 of them, that total minus `gate_drift_against_head_sam`, which belongs to
 the coordinated commit rather than to a dirty-tree repair.
 
 1. Land the two missing stages first, `doc` and `feature-run-batch`, as Rust, because they are
@@ -781,8 +824,8 @@ were about the *shape* of the retirement rather than the port:
   (`full_tree_output_matches_captured_shell_log_sam`, `full_tree_show_output_matches_captured_shell_log_sam`)
   checked in under `target/`, the `fixture_parity_sam` oracle on the retired script's selftest fixture, and
   the port's own `fib-quote-sam --selftest` negative controls. The runner builds the port in a `quote-build`
-  stage, runs `fib-quote-sam --selftest` at `run-gates-sam.sh:420` and `fib-quote-sam --full` at
-  `run-gates-sam.sh:464`, and no citation checker is invoked from a shell anywhere in the harness.
+  stage, runs `fib-quote-sam --selftest` at `run-gates-sam.sh:460` and `fib-quote-sam --full` at
+  `run-gates-sam.sh:504`, and no citation checker is invoked from a shell anywhere in the harness.
 
   A coupling found during that rewiring appeared to block deleting `check-citations-sam.sh`, and an earlier
   revision of this section described it wrongly, so the correction is worth keeping. It was true that
