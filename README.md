@@ -132,8 +132,8 @@ the tests cannot pass there. 376 `#[test]` attributes in `fibmalloc-core/src` na
 hit at `arena.rs:5991` is prose about the convention, not a test, and the release binary runs 374 of them.
 
 The five Rust gate suites live in the workspace repository, not here, and all pass against this commit:
-`citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 38, `disasm_gate_sam` 13, `topology_gate_sam` 12,
-`mutate_gate_sam` 82 - 172 passed, 0 failed, 1 ignored. Full release run including the library above: 568
+`citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 38, `disasm_gate_sam` 13, `topology_gate_sam` 16,
+`mutate_gate_sam` 82 - 176 passed, 0 failed, 1 ignored. Full release run including the library above: 572
 passed, 0 failed, 1 ignored.
 
 ## Dependencies
@@ -206,7 +206,7 @@ docs-sam/                the analysis this port is built from
 real Rust APIs, so the checker is the same language as the code it audits and its own logic is testable
 rather than shell-quoted. This is a correctness rule, not a style preference: a checker in a second language
 is a second place for a defect to live, and these shell checkers have already produced one misreport that is
-documented in the runner itself - `run-gates-sam.sh:452-457` records that a checker killed by a signal
+documented in the runner itself - `run-gates-sam.sh:504-509` records that a checker killed by a signal
 returned rc=137, which the old `else` arm mapped onto "out-of-range citation(s)", sending a lane hunting for
 violations that did not exist in the log.
 
@@ -215,21 +215,30 @@ The migration is partly done and this README states which part:
 * **Rust, and load-bearing:** the five gate suites in `fibmalloc-sam-tools`
   (`citation_gate_sam`, `bare_gate_sam`, `disasm_gate_sam`, `topology_gate_sam`, `mutate_gate_sam`). These
   replaced `check-citations-sam.sh`, `check-bare-citations-sam.sh`, `check-cited-drift-sam.sh`,
-  `check-topology-footprint-sam.sh`, `gen-rlib-dis-sam.sh`, and the `mutate-*.py` harnesses. Two of those
-  replacements are also what the runner now *executes*: the citation screens run in `fib-quote-sam` and the bare
-  sweep in `fib-bare-sam`, so `check-citations-sam.sh` and `check-bare-citations-sam.sh` have left the runner
-  entirely and their files are gone.
-* **Shell, still called by `scripts/run-gates-sam.sh`, and still able to fail it:** `check-topology-footprint-sam.sh`
-  and `locks-sam.sh`. The footprint check is superseded by a Rust gate whose header names the script it replaced
-  (`topology_gate_sam.rs:1`), but its file is not yet deleted, so `run-gates-sam.sh` still invokes it and its return
-  code is still in the `FAIL` loop at `run-gates-sam.sh:636`; that one screen therefore still runs in both
-  languages and **either** can turn a green build red, until the same retirement `fib-bare-sam` just completed
-  reaches it. `locks-sam.sh` is lane-claim coordination, not an audit, and has no Rust equivalent yet.
-* **Shell, called by nothing:** `gen-rlib-dis-sam.sh`, whose census `disasm_gate_sam.rs:1` says it replaced.
+  `check-topology-footprint-sam.sh`, `gen-rlib-dis-sam.sh`, and the `mutate-*.py` harnesses. Three of those
+  replacements are also what the runner now *executes*: the citation screens run in `fib-quote-sam`, the bare
+  sweep in `fib-bare-sam`, and the topology footprint in `fib-topology-sam`, so `check-citations-sam.sh`,
+  `check-bare-citations-sam.sh`, and `check-topology-footprint-sam.sh` have left the runner entirely and their
+  files are gone.
 
-  That duplication is a defect in the harness, not a conservative belt-and-braces choice: two implementations of
-  one rule can disagree, and when they do, nobody knows which one the build is reporting on. Removing the
-  superseded checkers is the fix.
+  The footprint retirement is the clearest case for the rule, and it is not only a change of language.
+  `check-topology-footprint-sam.sh` extracted the built rlib and inspected only the first `*-cgu.0.rcgu.o`, but
+  this build emits all four pinned tables into the *other* codegen unit, so the script saw zero copies of every
+  table and reported a failure on a build that was correct: a stale shell screen was turning a green release red.
+  The same blind spot hid the defect the gate exists to catch, because a table duplicated *across* codegen units
+  cannot be seen by reading one object. `fib-topology-sam` scans every member, which is the only reading that
+  finds that duplication at all. The false failure is pinned by
+  `topology_single_object_scan_misses_tables_the_whole_archive_finds_sam`, which builds both codegen shapes from
+  raw ELF rather than depending on the deleted script, so the evidence outlives the file.
+
+  Two implementations of one rule are a defect rather than a conservative belt-and-braces choice, because they can
+  disagree and nobody then knows which one the build is reporting on. Here they disagreed by failing a correct
+  build, and the shell was the wrong one. The same reasoning is why `gen-rlib-dis-sam.sh` still being called by
+  nothing is worth cleaning up rather than leaving as a harmless spare.
+* **Shell, called by the runner, and not a checker:** `locks-sam.sh`, which is lane-claim coordination rather than
+  an audit and has no Rust equivalent yet. It is listed in the `FAIL` loop alongside the gate return codes, but it
+  reports which lane owns which file, so it does not duplicate any rule a Rust gate enforces.
+* **Shell, called by nothing:** `gen-rlib-dis-sam.sh`, whose census `disasm_gate_sam.rs:1` says it replaced.
 * **Python, dead:** 14 `mutate-*.py` / `gen-mutate-rounds-sam.py` / `cite-content-sam.py` files are still
   committed, 12 under `scripts/` and 2 under `probes-sam/`. Nothing calls them - `run-gates-sam.sh` contains
   zero references to `.py` - because `83227dc` moved mutation into the Rust `mutate_gate_sam`. They are waiting
@@ -438,8 +447,9 @@ is costed. It also states what did not get better.
   `citation.rs`, `disasm.rs`, `mutate.rs`, `topology.rs`). Before it, each script derived its own root:
   `check-citations-sam.sh` binds `root` by `cd`-ing from `$0`.
   The bare script repeated that line verbatim.
-  `check-topology-footprint-sam.sh:21` switches to `REPO` and `${BASH_SOURCE[0]}`.
-  `run-gates-sam.sh:27` binds `PROJECT_DIR` and honours `FIB_ROOT` first.
+  `check-topology-footprint-sam.sh` did the same, under the name `REPO`, and additionally derived it from
+  `${BASH_SOURCE[0]}` rather than `$0`.
+  `run-gates-sam.sh:28` binds `PROJECT_DIR` and honours `FIB_ROOT` first.
   `find_upstream` is written out twice as well, at `check-citations-sam.sh` and the bare script.
   Four spellings of the same three lines, and duplicated path logic fails by disagreeing, which these had begun to.
   `arena-ledger-sam.sh` adds a third copy of the upstream discovery: there is no shared shell library to source,
@@ -448,14 +458,14 @@ is costed. It also states what did not get better.
 * **Exit status as a type, not a string to interpret.** `fib-citation-sam.rs:16-21` documents `0` clean, `1`
   hard findings, `2` the audit did not run, and keeps the third case separate because "checked and clean" and
   "did not check" read identically at a terminal. A shell stage can only hand back an integer, so the runner
-  re-derives the rest from log text: `CITE_CHECKED` at `run-gates-sam.sh:415` is one of nine such scraping
-  passes. One inference was wrong, and the comment that fixes it says so: `run-gates-sam.sh:452-457` records that
+  re-derives the rest from log text: `CITE_CHECKED` at `run-gates-sam.sh:467` is one of nine such scraping
+  passes. One inference was wrong, and the comment that fixes it says so: `run-gates-sam.sh:504-509` records that
   a stage killed by a signal is not a stage that found violations, because the old `else` arm mapped every
   nonzero rc except 2 onto `OUT_OF_RANGE`, so a 137 from `SIGKILL` read as a citation failure and sent a lane
   hunting for violations the log did not contain. A signal death and a violation are different variants here, so
   a fallthrough cannot confuse them.
-* **The checker's own logic is testable, and is.** 172 tests pass across the five gate suites (27 citation, 38
-  bare, 13 disasm, 12 topology, 82 mutate). Thirteen of them are controls on the gate rather than assertions
+* **The checker's own logic is testable, and is.** 176 tests pass across the five gate suites (27 citation, 38
+  bare, 13 disasm, 16 topology, 82 mutate). Fifteen of them are controls on the gate rather than assertions
   about the allocator, each proving a vacuous run is reported as invalid instead of as a pass:
   `bare_gate_fails_loudly_when_it_scans_nothing_sam`, `bare_gate_unresolved_name_is_not_a_pass_sam`,
   `rejects_vacuous_run_sam`, `gate_drift_empty_comparison_is_vacuous_sam`,
@@ -463,7 +473,10 @@ is costed. It also states what did not get better.
   `sweep_of_a_vacuous_run_is_invalid_not_survived_sam`, `classifies_unparseable_output_as_invalid_sam`,
   `dry_run_reports_a_stale_or_noop_mutant_as_invalid_sam`, `unlabelled_compile_failure_is_invalid_not_a_kill_sam`,
   `topology_rejects_non_archive_instead_of_reading_it_as_empty_sam`,
-  `topology_rejects_non_elf64_object_sam`, `topology_gate_fails_loudly_when_the_artefact_is_absent_sam`. Three
+  `topology_rejects_non_elf64_object_sam`, `topology_gate_fails_loudly_when_the_artefact_is_absent_sam`,
+  `topology_single_object_scan_misses_tables_the_whole_archive_finds_sam` (a one-object scan finds no table, and
+  `is_vacuous` refuses to call that clean), and `topology_cli_process_missing_rlib_is_exit_two_sam` (the process
+  exits 2, not 0, when the artefact it was named does not exist). Three
   suites also build a synthetic repository, so an engine's failure modes can be exercised without editing the
   library to provoke them. The shell equivalent is one fixture asserting `quote_spans=6 quote_mismatch=3`
   (`check-citations-sam.sh`): it checks the screen, not the engine's judgement.
@@ -491,11 +504,11 @@ What did not get better, stated because the list would be marketing without it.
   first" against a tree that was already built. Both are the same green-that-examined-nothing the shell gates
   produced. What changed is that it is now *testable*, which is what the thirteen controls above are for, and
   testable is not the same as absent.
-* The migration is no longer half-done where citations are concerned. One superseded shell checker is still
-  invoked by `run-gates-sam.sh` (`:223`, the footprint screen), so that one audit still runs twice and either
-  implementation can turn a green build red. The citation and bare screens are not: both now execute
-  `fib-quote-sam` and `fib-bare-sam` from the same gate-tested engine the test suites drive, and the two shell
-  scripts they replaced are deleted. Clearing the footprint call is the part of §Harness language still open.
+* All three executed screens now run from the gate-tested Rust engine: the citation stage execs
+  `fib-quote-sam`, the bare stage `fib-bare-sam`, and the footprint stage `fib-topology-sam`. The three shell
+  checkers they replaced are deleted, so no audit runs twice any more and no shell screen can turn a green build
+  red. What remains in §Harness language is the dead weight, not a live conflict: `gen-rlib-dis-sam.sh` and the
+  14 python files are superseded but still committed, and neither is called by anything.
 * Nothing about the rewrite makes the underlying claim stronger. A citation is a statement that prose and code
   agree; an engine can only check that the line exists and that its text contains the identifiers the prose
   anchored on. Whether the line still supports the claim stays a reading task, which is why `--show` prints

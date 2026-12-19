@@ -6089,7 +6089,7 @@ const _: () = {
     assert!(!SUBTREE_RECLAIM, "the subtree arm of several arena bodies is dead at this profile");
     // No `!RUN_BATCH` assertion here, deliberately. `arena.hpp:78` declares
     // `__fib_magazine<__fib_run_batch> recent[...]`, i.e. the batch form is a *supported* profile selected by a
-    // template argument, not an illegal one, and `run-gates-sam.sh:232` builds the whole workspace with
+    // template argument, not an illegal one, and `run-gates-sam.sh:309` builds the whole workspace with
     // `--all-features`. A `const { assert!(!RUN_BATCH) }` here therefore made the feature gate fail to compile
     // rather than fail a test, which is a worse report: it blocked `cargo check --all-features` outright. What
     // is profile-independent is the array *width* (CLASS_MAGAZINES, not FIB_CLASSES), and that is asserted below

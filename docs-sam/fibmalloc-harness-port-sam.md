@@ -36,7 +36,7 @@ still feed the assertions line. The `quotes` list is check 12's output, not a se
 | 6 | `fmt` | drift only, never fatal | `cargo fmt -p fibmalloc-core -- --check` |
 | 7 | `linker-evidence` | no gcc driver reached rustc; clang + wild present | cold verbose `cargo build`, greps `-fuse-ld=wild`, `-C linker=clang` |
 | 8 | `linker-banner` | backend identity from the linked binary | `readelf --sections`, `readelf --string-dump .comment` |
-| 9 | `footprint` | static tables emitted once at expected size | `scripts/check-topology-footprint-sam.sh` |
+| 9 | `footprint` | static tables emitted once at expected size | `fib-topology-sam` (was `scripts/check-topology-footprint-sam.sh`, retired 2026-12-19) |
 | 10 | `feature-run-batch` | `--all-features` compiles and passes | `cargo test --all-features` |
 | 11 | `citation selftest` | the quote screen catches a fabrication | `fib-quote-sam --selftest` |
 | 12 | `citations` | resolvable, in range, plus the quote screen | `fib-quote-sam --full` |
@@ -66,7 +66,7 @@ The runner also does three things a naive port would drop:
 |---|---|---|---|---|
 | `check-citations-sam.sh` | 422 | `quote.rs` + `citation.rs` | 1384 + 2675 | quote screen ported to `quote.rs`, byte-exact; `citation.rs` adds drift + shift |
 | `check-bare-citations-sam.sh` | 316 | `bare.rs` + `fib-bare-sam` | 1639 + 459 | retired: deleted, runner execs `fib-bare-sam` |
-| `check-topology-footprint-sam.sh` | 69 | `topology.rs` | 666 | Rust is a strict superset, see 2.3 |
+| `check-topology-footprint-sam.sh` | 69 | `topology.rs` + `fib-topology-sam` | 702 + 172 | retired: deleted, runner execs `fib-topology-sam`, see 2.3 |
 | `gen-mutate-rounds-sam.py` | 837 | `mutate_rounds.rs` | 2834 | generated *by* the python today |
 | `mutate-*.py` | 2417 | `mutate.rs` | 2315 | retired already |
 | `locks-sam.sh` | 462 | none | - | needs a port |
@@ -106,7 +106,7 @@ the span and inventory numbers as floors. See 5.2.1.
 
 ### 2.1 The most important fact in this document
 
-The runner's verdict on the committed tree is:
+The runner's verdict on the committed tree, captured before any of the ports below landed:
 
 ```
 === assertions: no-gcc/wild=0 clippy-cold=0 doc=1 features=1 fmt=0 footprint=1 banner=0
@@ -145,10 +145,14 @@ The three, each verified separately against its own log:
    `take_slot_hands_out_every_slot_and_unlinks_the_run_when_none_remain`.
    Default features give 376 passing, so this is specific to the batch-magazine
    `__fib_magazine<true>` profile that no other stage exercises.
-3. **`footprint=1`** see 2.3; this one is a defect in the shell script, not a code defect.
+3. **`footprint=1`** see 2.3; this one was a defect in the shell script, not a code defect, and it
+   is the one of the three that the port *resolved* rather than reproduced: scanning every member
+   finds the four tables and the stage now reports `footprint=0` on the same unchanged build.
 
-`pins`, `orphan-modules`, and `coordination` pass. `stale_lanes=2` is reported and not treated
-as a failure.
+`pins`, `orphan-modules`, and `coordination` pass; `doc=1` and `features=1` above were still open
+when this was written, and `stale_lanes=2` is reported and not treated as a failure. The verdict
+quoted here is deliberately the pre-port one, because the three live failures are what justified
+porting rather than reimplementing. It is not the current output of the runner.
 
 ### 2.2 The quote screen: was shell-only, now ported and byte-exact
 
@@ -290,17 +294,19 @@ and it also reproduces the empty-tail case: the range check is satisfied by the 
 `sed -n "${first}p"` reads the chosen one, so `abc_rigor.hpp:128` prints a padded citation, one space, and
 nothing. Trailing whitespace on that row is part of the interface, because the runner captures it.
 
-### 2.3 Capability the Rust has and the shell lost: the `cgu.0` assumption
+### 2.3 Capability the Rust has and the shell never had: the `cgu.0` assumption
 
-`check-topology-footprint-sam.sh` extracts exactly one object and only ever looks for `cgu.0`:
+`check-topology-footprint-sam.sh` extracted exactly one object and only ever looked for `cgu.0`:
 
 ```sh
 OBJ=$(find "$WORK" -name '*-cgu.0.rcgu.o' | head -1)
 ```
 
-Current release builds put the topology tables in `cgu.1`. The script therefore finds zero
-copies of each table and reports `footprint=1`. The invariant it was written to protect never
-actually got checked on this build.
+Current release builds put the topology tables in `cgu.1`. The script therefore found zero
+copies of each table and reported `footprint=1`. The invariant it was written to protect never
+actually got checked on this build, and the reading that made the verdict wrong is the same one
+that made a cross-codegen-unit duplication invisible: a table duplicated into two objects can
+only be found by looking in both of them.
 
 `topology.rs` is strictly better here. It scans **every** object in the rlib, and its `Table`
 tracks a `Vec<Found>` so that `copies()` counts, `objects()` distinguishes two copies in one
@@ -311,8 +317,11 @@ table. It checks the real invariant:
 TOPOLOGY = 10300, LAYOUTS = 280, RANKS = 512, YIELDS = 338, each in exactly one object
 ```
 
-Finding: for footprint, preserve the *invariant*, not the script. The script is wrong. This is
-the one stage where "equivalent output" would mean reproducing a bug.
+Finding: for footprint, preserve the *invariant*, not the script. The script was wrong. This is
+the one stage where "equivalent output" would have meant reproducing a bug, which is why the
+port is held against raw ELF ground truth rather than against the script's own log: the retired
+file was deleted once `topology_single_object_scan_misses_tables_the_whole_archive_finds_sam`
+pinned the difference from both sides of the comparison.
 
 ### 2.4 The two tools do not agree on what counts as a failure
 
@@ -407,7 +416,7 @@ pass while the checks still differed (see section 2).
 | G5 | no Rust `orphan-modules` stage | port the module-graph reachability check |
 | G6 | `cite_re` and `tokre` are different grammars, `CITE_RE` is a presence check only | adopt `bare.rs`'s nom grammar as the single one, then confirm it accepts every string the corpus currently cites |
 | G7 | `gen-mutate-rounds-sam.py` generates `mutate_rounds.rs` | replace self-generation with a checked-in Rust generator or drop the step |
-| G8 | footprint shell is buggier than Rust | delete shell outright, keep `topology.rs`, record why |
+| G8 | footprint shell is buggier than Rust | delete shell outright, keep `topology.rs`, record why | done 2026-12-19 |
 | G9 | shell fails on `out_of_range` only; Rust fails on hard kinds | port the severity map explicitly; assert per-kind exit behaviour, not totals |
 | G10 | shell resolution depends on the caller's CWD (4.3) | bind every path to the resolved repo root, and add a Rust test that runs one fixture citation from two directories and requires the same verdict |
 | G11 | the two summary lines disagree on field spelling (4.4) | reproduce the split byte-for-byte, pin it in a test, and unify only as a separate deliberate change |
@@ -688,8 +697,8 @@ were about the *shape* of the retirement rather than the port:
   (`full_tree_output_matches_captured_shell_log_sam`, `full_tree_show_output_matches_captured_shell_log_sam`)
   checked in under `target/`, the `fixture_parity_sam` oracle on the retired script's selftest fixture, and
   the port's own `fib-quote-sam --selftest` negative controls. The runner builds the port in a `quote-build`
-  stage, runs `fib-quote-sam --selftest` at `run-gates-sam.sh:368` and `fib-quote-sam --full` at
-  `run-gates-sam.sh:412`, and no citation checker is invoked from a shell anywhere in the harness.
+  stage, runs `fib-quote-sam --selftest` at `run-gates-sam.sh:420` and `fib-quote-sam --full` at
+  `run-gates-sam.sh:464`, and no citation checker is invoked from a shell anywhere in the harness.
 
   A coupling found during that rewiring appeared to block deleting `check-citations-sam.sh`, and an earlier
   revision of this section described it wrongly, so the correction is worth keeping. It was true that

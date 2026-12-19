@@ -11,7 +11,8 @@
 #   1. `-C linker=clang` and `-fuse-ld=wild` are grepped out of rustc's own printed command line. Note this
 #      only shows the DRIVER, and under `mitts test` the driver is the mitts link-timing wrapper rather than
 #      clang directly, because mitts substitutes itself, execs clang, and resolves wild underneath it.
-#   2. The footprint script proves the built rlib carries one copy of each topology table.
+#   2. The footprint stage proves the built rlib carries one copy of each topology table, reading every codegen
+#      object in the archive rather than one, which is what lets it see a duplication across codegen units.
 #   3. The linker-banner stage reads the backend straight out of the linked unit-test executable's .comment
 #      section, which is the only evidence that survives a wrapper and cannot be faked by a config file.
 # The first two stages use plain `cargo` on purpose, and both delete their target dir first: a populated dir
@@ -75,6 +76,35 @@ run_stage() {
   printf 'JCODE_PROGRESS {"message":"%s rc=%s %ss errs=%s","percent":null}\n' "$name" "$rc" "$dur" "$errs"
   LAST_RC=$rc
   return $rc
+}
+
+# Where the tooling crate lives: used by the footprint, citation, and bare stages, each of which builds a binary
+# from `fibmalloc-sam-tools` and execs it. It sits with the helpers, before the first stage that calls it, because
+# bash requires a function to be defined before its first use and the footprint stage runs before the others.
+# FIB_TOOLS lets a lane or a CI job name it directly; failing that the workspace sibling is tried first, because
+# that is the layout the crate is developed in, and then every ancestor, because linked worktrees vary in depth.
+#
+# The walk matters: mutate-head-sam and mutate-verify-sam are worktrees of the library with no tooling crate
+# beside or above them, so an unfindable crate is the normal case on a lane, not an error. Treating it as a
+# violation would redden every lane's tool stages for an absence the lane cannot help.
+find_tools() {
+  if [ -n "${FIB_TOOLS:-}" ]; then
+    [ -f "$FIB_TOOLS/Cargo.toml" ] && echo "$FIB_TOOLS" && return 0
+    return 1
+  fi
+  local d=$PROJECT_DIR
+  while [ -n "$d" ] && [ "$d" != "/" ]; do
+    if [ -f "$d/fibmalloc-sam-tools/Cargo.toml" ]; then
+      echo "$d/fibmalloc-sam-tools"
+      return 0
+    fi
+    if [ -f "$d/../fibmalloc-sam-tools/Cargo.toml" ]; then
+      echo "$d/../fibmalloc-sam-tools"
+      return 0
+    fi
+    d=$(dirname "$d")
+  done
+  return 1
 }
 
 # --test-threads=1 matches the board convention and keeps output deterministic for the evidence log.
@@ -217,13 +247,60 @@ else
   fi
 fi
 
-# Table footprint: single emitted copy per static, and the LAYOUTS stride the inspector needs.
+# Table footprint: a single emitted copy per static, at the size the structure it derives from requires, which
+# is what makes `static` rather than `const` observable. A `const` item is inlined at every use site, so getting
+# the choice wrong multiplies read-only data; no unit test can see it because within one translation unit the
+# compiler may merge either way. Only the linked artifact is evidence, so this stage reads the artifact.
+#
+# PORTED 2026-12-19: this stage execs `fib-topology-sam` in place of `scripts/check-topology-footprint-sam.sh`.
+# The switch also fixes a false failure, not just the language: the script extracted the archive and inspected
+# only the first `*-cgu.0.rcgu.o`, while this build emits the four tables into the *other* codegen unit, so it
+# saw zero copies of all four and reported FAIL on an unchanged build. Scanning every member is the only reading
+# that can also catch a table duplicated *across* codegen units, which is precisely the defect the gate exists
+# for. Parity is pinned against raw ELF ground truth rather than against the retired script's own output: see
+# `topology_single_object_scan_misses_tables_the_whole_archive_finds_sam`.
 FOOT_LOG=$SCRATCH/fib-footprint-sam.log
-say "--- footprint: scripts/check-topology-footprint-sam.sh (log: $FOOT_LOG)"
-if "$PROJECT_DIR/scripts/check-topology-footprint-sam.sh" > "$FOOT_LOG" 2>&1; then
-  say "    footprint -> ok"; FOOT_RC=0
+TOPO_BIN=$CARGO_TARGET_DIR/release/fib-topology-sam
+TOPO_SRC=$(find_tools || true)
+TOPO_BUILD=$SCRATCH/fib-topology-build-sam.log
+# Three outcomes, kept distinct and all of them loud. Unlike the citation and bare stages, an absent tooling crate
+# is a violation rather than a skip here: the script this replaces needed only `ar` and an objdump from PATH, so
+# every lane ran this gate and got a verdict. Making absence a skip would silently drop coverage that each lane
+# previously had, which is the checked-nothing bug the citation stage was hardened against.
+RLIB_PATH=$CARGO_TARGET_DIR/release/libfibmalloc_core.rlib
+say "--- footprint: fib-topology-sam \"$RLIB_PATH\" (log: $FOOT_LOG)"
+if [ -z "$TOPO_SRC" ]; then
+  : > "$FOOT_LOG"
+  FOOT_RC=1
+  say "    footprint -> VIOLATION, no fibmalloc-sam-tools beside $PROJECT_DIR or above it; NO footprint was checked."
+  say "      export FIB_TOOLS=/path/to/fibmalloc-sam-tools and re-run; a footprint gate that cannot run is not a pass."
+  printf '%s\n' "FOOTPRINT ABORTED: tooling crate fibmalloc-sam-tools not found from $PROJECT_DIR" >> "$SUMMARY"
+elif cargo build --release --offline --manifest-path "$TOPO_SRC/Cargo.toml" --bin fib-topology-sam \
+    -j $JOBS > "$TOPO_BUILD" 2>&1 && [ -x "$TOPO_BIN" ]; then
+  FIBMALLOC_REPO="$PROJECT_DIR" "$TOPO_BIN" "$RLIB_PATH" > "$FOOT_LOG" 2>&1
+  FOOT_RC=$?
+  if [ "$FOOT_RC" -eq 0 ]; then
+    say "    footprint -> ok $(tail -1 "$FOOT_LOG")"
+  elif [ "$FOOT_RC" -ge 128 ]; then
+    # A checker killed by a signal finished nothing; its findings are unknown rather than clean or violated.
+    say "    footprint -> ABORTED, the checker died on signal $((FOOT_RC - 128)) (rc=$FOOT_RC); NO conclusion."
+    printf '%s\n' "FOOTPRINT ABORTED: fib-topology-sam killed by signal $((FOOT_RC - 128))" >> "$SUMMARY"
+    FOOT_RC=1
+  elif [ "$FOOT_RC" -eq 2 ]; then
+    # rc 2 is "the gate could not run": no readable rlib, or a scan that proved nothing. The script exited 1 for
+    # an absent artifact, so the port keeps that severity rather than downgrading an unmeasured gate to a pass.
+    say "    footprint -> VIOLATION, the gate could not measure the artifact (rc=2); NO footprint was checked."
+    tail -4 "$FOOT_LOG" | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  else
+    say "    footprint -> VIOLATION, a topology table is missing, duplicated, or the wrong size"
+    sed -e 's/^/      /' "$FOOT_LOG" | tee -a "$SUMMARY"
+  fi
 else
-  say "    footprint -> VIOLATION"; sed -e 's/^/      /' "$FOOT_LOG" | tee -a "$SUMMARY"; FOOT_RC=1
+  : > "$FOOT_LOG"
+  FOOT_RC=1
+  say "    footprint -> VIOLATION, fib-topology-sam could not be built; NO footprint was checked."
+  tail -12 "$TOPO_BUILD" | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  printf '%s\n' "FOOTPRINT ABORTED: fib-topology-sam build failed, $TOPO_BIN missing" >> "$SUMMARY"
 fi
 
 # Non-default feature profiles. `run-batch` selects a different magazine TYPE (`__fib_magazine<true>`'s batch
@@ -271,33 +348,8 @@ fi
 # because the library resolves the repository from FIBMALLOC_REPO, then CARGO_MANIFEST_DIR's sibling, then the cwd,
 # and a stale CARGO_MANIFEST_DIR in the environment would silently screen a different checkout than this runner's.
 QUOTE_BIN=$CARGO_TARGET_DIR/release/fib-quote-sam
-# Where the tooling crate lives. FIB_TOOLS lets a lane or a CI job say so directly; failing that the workspace
-# sibling is tried first, because that is the layout the crate is developed in, and then every ancestor, because
-# linked worktrees sit at varying depths.
-#
-# The walk matters: mutate-head-sam and mutate-verify-sam are worktrees of the library with no tooling crate
-# beside them or above them, so an unfindable crate is the normal case on a lane, not an error. Treating it as a
-# violation would turn every lane's citation stage red for an absence the lane cannot help, which is the same
-# mistake the old `$root/../../fibmalloc-upstream-sam` path made for upstream, recorded just above.
-find_tools() {
-  if [ -n "${FIB_TOOLS:-}" ]; then
-    [ -f "$FIB_TOOLS/Cargo.toml" ] && echo "$FIB_TOOLS" && return 0
-    return 1
-  fi
-  local d=$PROJECT_DIR
-  while [ -n "$d" ] && [ "$d" != "/" ]; do
-    if [ -f "$d/fibmalloc-sam-tools/Cargo.toml" ]; then
-      echo "$d/fibmalloc-sam-tools"
-      return 0
-    fi
-    if [ -f "$d/../fibmalloc-sam-tools/Cargo.toml" ]; then
-      echo "$d/../fibmalloc-sam-tools"
-      return 0
-    fi
-    d=$(dirname "$d")
-  done
-  return 1
-}
+# `find_tools`, used here and by the footprint and bare stages, is defined with the other helpers at the top of
+# this file: bash needs a function defined before its first call, and the footprint stage runs before this one.
 QUOTE_SRC=$(find_tools || true)
 QUOTE_CITE=$SCRATCH/fib-quote-build-sam.log
 say "--- quote-build: cargo build --release --bin fib-quote-sam (log: $QUOTE_CITE)"

@@ -400,7 +400,7 @@ fn node_and_layout_sizes_are_pinned() {
     // __fib_layout IS byte-compatible here, including upstream's odd packing where `mask` shares the tail of
     // the roots declaration (`fib_tree.hpp:89`): roots@0..29, mask@30..31, heads@32..63, count@64, pages@66,
     // max_rank@68, sizeof 70, alignof 2. Keeping the u16 mask reproduces the fixed stride the inspector needs:
-    // sizeof(__fib_layouts) == 4 * 70 == 280, which scripts/check-topology-footprint-sam.sh confirms is the
+    // sizeof(__fib_layouts) == 4 * 70 == 280, which the `fib-topology-sam` footprint gate confirms is the
     // byte size of the single emitted LAYOUTS section. A reordered or widened field would break that stride
     // silently, so both the record size and the array size are pinned.
     assert_eq!(align_of::<FibLayout>(), 2);
@@ -419,8 +419,8 @@ fn shape_size_is_dominated_by_the_node_table() {
     // The node table is the bulk of the read-only footprint: 1023 nodes x 10 bytes = 10,230 bytes. Pinned
     // because `TOPOLOGY` is deliberately a `static` rather than a `const`, and a `const` of this size would
     // be copied into every use site. Whether one copy or many is a linker property that a unit test cannot
-    // observe, so scripts/check-topology-footprint-sam.sh reads the rlib section map and asserts exactly one
-    // .rodata section per table, at these sizes.
+    // observe, so the `fib-topology-sam` footprint gate reads the rlib section map of every codegen object
+    // and asserts exactly one .rodata section per table, at these sizes.
     // __fib_shape is byte-compatible with the C++ (`fib_tree.hpp:26-31`): u16 sizes[16] @0, u16 roots[16]
     // @32, __fib_node nodes[1023] @64, u16 count @10294, u16 root_count @10296, u8 max_rank @10298, total
     // 10300 with alignof 2. root_count is deliberately u16 rather than u8 to preserve this, so the inspect

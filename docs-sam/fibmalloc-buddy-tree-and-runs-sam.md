@@ -102,9 +102,9 @@ route. Two notes from doing it:
 280 bytes is only useful to the external inspector if the array is really four consecutive packed records, which
 is a property of the emitted object rather than of the type definition. A unit test cannot observe it: within one
 translation unit the compiler is free to merge duplicates of a `const` regardless of how it was declared. So
-`scripts/check-topology-footprint-sam.sh` (repo root of `rs-fibmalloc-sam`) unpacks the built rlib and reads the
-section map instead, asserting exactly one `.rodata` section per table at its expected byte size. Measured on
-riscv64 with rustc 1.102.0-nightly (fb83c26bd), 2026-12-15:
+`fib-topology-sam` unpacks the built rlib and reads the section map of every codegen object inside it, asserting
+exactly one `.rodata` section per table at its expected byte size (this replaces `check-topology-footprint-sam.sh`,
+retired 2026-12-19). Measured on riscv64 with rustc 1.102.0-nightly (fb83c26bd), 2026-12-15:
 
 | table | copies | bytes | expected |
 |---|---|---|---|

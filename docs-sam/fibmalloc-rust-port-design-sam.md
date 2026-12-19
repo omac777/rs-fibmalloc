@@ -329,7 +329,7 @@ in a real allocator's cache footprint. The shipped tables are `static`, and the 
 again rather than reading them, because `const` evaluation cannot read a `static`.
 
 Single-copy is a linker property and no unit test can observe it, so it is checked from the built artifact:
-`scripts/check-topology-footprint-sam.sh` reads the rlib section map and requires exactly one `.rodata` section
+`fib-topology-sam` reads the rlib section map of every codegen object and requires exactly one `.rodata` section
 per table at its expected size. Measured: TOPOLOGY 10300, LAYOUTS 280, RANKS 512, YIELDS 338, one copy each.
 The 280 is the important one - it is `4 * sizeof(FibLayout)`, the fixed stride the deferred ELF inspector needs.
 
