@@ -469,26 +469,51 @@ else
 fi
 
 BARE_LOG=$SCRATCH/fib-bare-citations-sam.log
-say "--- bare citations: scripts/check-bare-citations-sam.sh (log: $BARE_LOG)"
-# RETIRED with the stage: bare `:NNN` continuations were invisible to it, which is why the drift check could
-# pass while a cluster's second coordinate was stale.
-# `(rs|md|cpp):[0-9]+` and check-citations-sam.sh's cite_re requires a filename extension, so arena.rs's
-# 797 bare citations are in a form no gate parses (the same file has 168 qualified-with-line-number, the 169th
-# being on an ignore-marked line). This stage range-checks the bare ones. Existence only - it cannot say
-# whether the line still *says* what the prose claims, which is lesson 30a's point.
-"$PROJECT_DIR/scripts/check-bare-citations-sam.sh" > "$BARE_LOG" 2>&1
-BARE_RC=$?
-# Denominators, not just a verdict: `bare_citations=0` on its own cannot tell "42 files, 4242 citations,
-# none stale" from "the scanner matched nothing". Same reasoning as citations_checked above.
+say "--- bare citations: fib-bare-sam (log: $BARE_LOG)"
+# PORTED 2026-12-19: this stage execs `fib-bare-sam` in place of the shell checker, exactly as the two citation
+# stages exec `fib-quote-sam`. The shell's tokenizer held at most one coordinate per token and examined only the
+# first cluster on a line, so a stale number in the tail of a multi-coordinate cluster was invisible to it. The port
+# reads every cluster and every span coordinate, so its citation count is a strict superset of the shell's (6270
+# against 6257 on the captured tree) while its fatal `range_fail` count agrees exactly - pinned by
+# `cli_default_sweep_satisfies_the_runner_contract_sam` against the shell's own captured log in
+# `fibmalloc-sam-tools/tests/data/bare-shell-sam.log`. Existence only, as before: neither tool can say the cited
+# line still *says* what the prose claims, which is lesson 30a's point.
+BARE_BIN=$CARGO_TARGET_DIR/release/fib-bare-sam
+BARE_SRC=$(find_tools || true)
+BARE_BUILD=$SCRATCH/fib-bare-build-sam.log
+# Absent tooling crate is the normal shape of a library worktree, so it skips; a crate that fails to build is a
+# defect, so it is a violation. Collapsing the two would hide a broken build or redden every lane for an absence.
+BARE_AVAILABLE=0
+if [ -z "$BARE_SRC" ]; then
+  : > "$BARE_LOG"
+  BARE_RC=0
+  say "    bare citations -> NOT AVAILABLE, no fibmalloc-sam-tools beside $PROJECT_DIR or above it."
+  printf '%s\n' "BARE CITATIONS SKIPPED: tooling crate fibmalloc-sam-tools not found from $PROJECT_DIR" >> "$SUMMARY"
+elif cargo build --release --offline --manifest-path "$BARE_SRC/Cargo.toml" --bin fib-bare-sam \
+    -j $JOBS > "$BARE_BUILD" 2>&1 && [ -x "$BARE_BIN" ]; then
+  BARE_AVAILABLE=1
+  FIBMALLOC_REPO="$PROJECT_DIR" "$BARE_BIN" > "$BARE_LOG" 2>&1
+  BARE_RC=$?
+else
+  : > "$BARE_LOG"
+  BARE_RC=1
+  say "    bare citations -> VIOLATION, fib-bare-sam could not be built; NO citation was checked."
+  tail -12 "$BARE_BUILD" | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  printf '%s\n' "BARE CITATIONS ABORTED: fib-bare-sam build failed, $BARE_BIN missing" >> "$SUMMARY"
+fi
+# Denominators, not just a verdict: `bare_citations=0` on its own cannot tell "44 files, 6270 citations, none
+# stale" from "the scanner matched nothing". Same reasoning as citations_checked above.
 BARE_CHECKED=$(tail -1 "$BARE_LOG" | grep -oE '[0-9]+ citation\(s\)' | grep -oE '[0-9]+' || true)
 BARE_CHECKED=${BARE_CHECKED:-0}
 BARE_FILES=$(tail -1 "$BARE_LOG" | grep -oE '[0-9]+ file\(s\) scanned' | grep -oE '[0-9]+' || true)
 BARE_FILES=${BARE_FILES:-0}
-if [ "$BARE_RC" -eq 0 ]; then
+if [ "$BARE_AVAILABLE" -ne 1 ]; then
+  : # already reported above: the skip left BARE_RC 0, a failed build left it 1
+elif [ "$BARE_RC" -eq 0 ]; then
   say "    bare citations -> ok $(tail -1 "$BARE_LOG")"
 elif [ "$BARE_RC" -eq 2 ]; then
-  # Exit 2 here means the environment or the scanner, not the code: upstream tree missing, no cite_re to
-  # read, or a sweep that opened files and found zero citations. Loud skip, same shape as citations above.
+  # Exit 2 from the binary means the environment or the scanner, not the code: upstream missing, or a sweep that
+  # opened files and found zero citations. Loud skip, same shape as citations above.
   say "    bare citations -> SKIPPED, rc=2; NO bare citation was range-checked."
   tail -2 "$BARE_LOG" | sed -e 's/^/      /'
   printf '%s\n' "BARE CITATIONS SKIPPED: rc=2 with $BARE_FILES files scanned and $BARE_CHECKED citations" >> "$SUMMARY"

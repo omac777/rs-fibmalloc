@@ -132,8 +132,8 @@ the tests cannot pass there. 376 `#[test]` attributes in `fibmalloc-core/src` na
 hit at `arena.rs:5991` is prose about the convention, not a test, and the release binary runs 374 of them.
 
 The five Rust gate suites live in the workspace repository, not here, and all pass against this commit:
-`citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 33, `disasm_gate_sam` 13, `topology_gate_sam` 12,
-`mutate_gate_sam` 82 - 167 passed, 0 failed, 1 ignored. Full release run including the library above: 563
+`citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 38, `disasm_gate_sam` 13, `topology_gate_sam` 12,
+`mutate_gate_sam` 82 - 172 passed, 0 failed, 1 ignored. Full release run including the library above: 568
 passed, 0 failed, 1 ignored.
 
 ## Dependencies
@@ -215,16 +215,16 @@ The migration is partly done and this README states which part:
 * **Rust, and load-bearing:** the five gate suites in `fibmalloc-sam-tools`
   (`citation_gate_sam`, `bare_gate_sam`, `disasm_gate_sam`, `topology_gate_sam`, `mutate_gate_sam`). These
   replaced `check-citations-sam.sh`, `check-bare-citations-sam.sh`, `check-cited-drift-sam.sh`,
-  `check-topology-footprint-sam.sh`, `gen-rlib-dis-sam.sh`, and the `mutate-*.py` harnesses.
-* **Shell, still called by `scripts/run-gates-sam.sh`, and still able to fail it:** `check-bare-citations-sam.sh`,
-  `check-topology-footprint-sam.sh` and `locks-sam.sh`. The first two are superseded by a Rust gate whose header
-  names the shell script it replaced, and `topology_gate_sam.rs:1` is literally
-  `// Rust replacement for the retired scripts/check-topology-footprint-sam.sh`. Their files were never deleted, so
-  `run-gates-sam.sh` still invokes them and their return codes are still in the `FAIL` loop at
-  `run-gates-sam.sh:611`, so this tree audits bare citations and footprint twice, in shell and in Rust, and
-  **either** can turn a green build red. The citation checker was the exception: both its screens now run in
-  `fib-quote-sam`, so `check-citations-sam.sh` left the `FAIL` loop first and the script itself was then retired.
-  `locks-sam.sh` is lane-claim coordination, not an audit, and has no Rust equivalent yet.
+  `check-topology-footprint-sam.sh`, `gen-rlib-dis-sam.sh`, and the `mutate-*.py` harnesses. Two of those
+  replacements are also what the runner now *executes*: the citation screens run in `fib-quote-sam` and the bare
+  sweep in `fib-bare-sam`, so `check-citations-sam.sh` and `check-bare-citations-sam.sh` have left the runner
+  entirely and their files are gone.
+* **Shell, still called by `scripts/run-gates-sam.sh`, and still able to fail it:** `check-topology-footprint-sam.sh`
+  and `locks-sam.sh`. The footprint check is superseded by a Rust gate whose header names the script it replaced
+  (`topology_gate_sam.rs:1`), but its file is not yet deleted, so `run-gates-sam.sh` still invokes it and its return
+  code is still in the `FAIL` loop at `run-gates-sam.sh:636`; that one screen therefore still runs in both
+  languages and **either** can turn a green build red, until the same retirement `fib-bare-sam` just completed
+  reaches it. `locks-sam.sh` is lane-claim coordination, not an audit, and has no Rust equivalent yet.
 * **Shell, called by nothing:** `gen-rlib-dis-sam.sh`, whose census `disasm_gate_sam.rs:1` says it replaced.
 
   That duplication is a defect in the harness, not a conservative belt-and-braces choice: two implementations of
@@ -423,26 +423,24 @@ is costed. It also states what did not get better.
   pipeline, because a pipeline runs it in a subshell and its cache writes vanish when the subshell exits, which
   would silently re-walk the tree on every line. That is a correct and fragile property; in Rust it is not
   expressible wrongly enough to matter.
-* **Qualified paths resolve, so a valid citation cannot be failed by a name collision.** The bare checker exits
-  1 on the committed tree over `docs-sam/fibmalloc-arena-plan-sam.md:713`, which cites
-  `fibmalloc-core/Cargo.toml:27-28`. That citation is true: the file has 37 lines and line 27 says the thing the
-  prose claims. The token pattern at `check-bare-citations-sam.sh:160` has no `/` in it, so it extracts
-  `Cargo.toml` from `fibmalloc-core/Cargo.toml` and the qualified name is destroyed before resolution.
-  `resolve_name` does have a branch for it (`:127-131`, which tries `$root/$rel` and would find the 37-line
-  file), but its only caller is `:172`, which feeds it the names pass 1 just collapsed, so that branch is
-  unreachable and the basename list at
-  `:134-135` decides the verdict. It contains `$root/fibmalloc-core/src` but never `$root/fibmalloc-core`, so the
-  only manifest reachable is the 24-line workspace one, giving `RANGE_FAIL ... (max candidate length 24)`: a
-  violation measured against a file the citation never named. The engine resolves the path as written and reports
-  nothing at that coordinate. This is what the duplication in §Harness language costs in practice: two resolvers,
-  one of which turns a true citation into a red build, and the correct logic already written inside it.
+* **Qualified paths resolve, so a valid citation cannot be failed by a name collision.** The retired shell bare
+  checker used to exit 1 on the committed tree over `docs-sam/fibmalloc-arena-plan-sam.md:713`, which cites
+  `fibmalloc-core/Cargo.toml:27-28` - a true citation, the file has 37 lines and line 27 says what the prose
+  claims. Its token pattern stripped the directory prefix before resolution, so `fibmalloc-core/Cargo.toml`
+  collapsed to the basename `Cargo.toml`, the qualified branch in its resolver was never reached, and the only
+  manifest in its basename candidate list was the 24-line workspace one - a `RANGE_FAIL` measured against a file
+  the citation never named. `98f6c1b` (*fix(gates): resolve directory-qualified citations by path, not basename*)
+  repaired the live shell, and the Rust engine resolves the path as written and reports nothing at that
+  coordinate; the checker is now deleted, so the failure mode is gone with it rather than merely dormant. This is
+  what the duplication in §Harness language cost: two resolvers, one of which turned a true citation into a red
+  build, with the correct logic already written inside it.
 * **One repository resolver instead of four.** `repo.rs` is 125 lines, and five modules share it (`bare.rs`,
   `citation.rs`, `disasm.rs`, `mutate.rs`, `topology.rs`). Before it, each script derived its own root:
   `check-citations-sam.sh` binds `root` by `cd`-ing from `$0`.
-  `check-bare-citations-sam.sh:47` repeats that line verbatim.
+  The bare script repeated that line verbatim.
   `check-topology-footprint-sam.sh:21` switches to `REPO` and `${BASH_SOURCE[0]}`.
   `run-gates-sam.sh:27` binds `PROJECT_DIR` and honours `FIB_ROOT` first.
-  `find_upstream` is written out twice as well, at `check-citations-sam.sh` and `check-bare-citations-sam.sh:50`.
+  `find_upstream` is written out twice as well, at `check-citations-sam.sh` and the bare script.
   Four spellings of the same three lines, and duplicated path logic fails by disagreeing, which these had begun to.
   `arena-ledger-sam.sh` adds a third copy of the upstream discovery: there is no shared shell library to source,
   so matching the resolver's convention meant duplicating the lookup. It is a known debt, not an oversight; the
@@ -456,7 +454,7 @@ is costed. It also states what did not get better.
   nonzero rc except 2 onto `OUT_OF_RANGE`, so a 137 from `SIGKILL` read as a citation failure and sent a lane
   hunting for violations the log did not contain. A signal death and a violation are different variants here, so
   a fallthrough cannot confuse them.
-* **The checker's own logic is testable, and is.** 167 tests pass across the five gate suites (27 citation, 33
+* **The checker's own logic is testable, and is.** 172 tests pass across the five gate suites (27 citation, 38
   bare, 13 disasm, 12 topology, 82 mutate). Thirteen of them are controls on the gate rather than assertions
   about the allocator, each proving a vacuous run is reported as invalid instead of as a pass:
   `bare_gate_fails_loudly_when_it_scans_nothing_sam`, `bare_gate_unresolved_name_is_not_a_pass_sam`,
@@ -493,11 +491,11 @@ What did not get better, stated because the list would be marketing without it.
   first" against a tree that was already built. Both are the same green-that-examined-nothing the shell gates
   produced. What changed is that it is now *testable*, which is what the thirteen controls above are for, and
   testable is not the same as absent.
-* The migration is unfinished, and a half-migrated harness has a cost of its own. Three superseded shell
-  checkers are still invoked by `run-gates-sam.sh` (`:223`, `:289`, `:334`), so this tree audits its citations
-  twice and either implementation can turn a green build red: right now the shell bare gate exits 1 on the
-  committed tree for the reason above, while the engine calls the same tree clean. Fixing or removing those
-  three calls is the part of §Harness language that is still open.
+* The migration is no longer half-done where citations are concerned. One superseded shell checker is still
+  invoked by `run-gates-sam.sh` (`:223`, the footprint screen), so that one audit still runs twice and either
+  implementation can turn a green build red. The citation and bare screens are not: both now execute
+  `fib-quote-sam` and `fib-bare-sam` from the same gate-tested engine the test suites drive, and the two shell
+  scripts they replaced are deleted. Clearing the footprint call is the part of §Harness language still open.
 * Nothing about the rewrite makes the underlying claim stronger. A citation is a statement that prose and code
   agree; an engine can only check that the line exists and that its text contains the identifiers the prose
   anchored on. Whether the line still supports the claim stays a reading task, which is why `--show` prints

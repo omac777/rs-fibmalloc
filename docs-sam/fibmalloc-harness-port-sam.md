@@ -40,7 +40,7 @@ still feed the assertions line. The `quotes` list is check 12's output, not a se
 | 10 | `feature-run-batch` | `--all-features` compiles and passes | `cargo test --all-features` |
 | 11 | `citation selftest` | the quote screen catches a fabrication | `fib-quote-sam --selftest` |
 | 12 | `citations` | resolvable, in range, plus the quote screen | `fib-quote-sam --full` |
-| 13 | `bare citations` | bare names resolve to exactly one file | `scripts/check-bare-citations-sam.sh` |
+| 13 | `bare citations` | bare names resolve to exactly one file | `fib-bare-sam` |
 | 14 | `orphan-modules` | every file under `src` reachable from `lib.rs` | inline in the runner |
 | 15 | `pins` | 8 cited files match their pinned line counts | inline in the runner |
 | 16 | `coordination` | one file per lane, `collisions`, `stale_lanes` | `scripts/locks-sam.sh board` |
@@ -65,7 +65,7 @@ The runner also does three things a naive port would drop:
 | shell / python | lines | Rust engine | lines | state |
 |---|---|---|---|---|
 | `check-citations-sam.sh` | 422 | `quote.rs` + `citation.rs` | 1384 + 2675 | quote screen ported to `quote.rs`, byte-exact; `citation.rs` adds drift + shift |
-| `check-bare-citations-sam.sh` | 316 | `bare.rs` | 1631 | both present and live |
+| `check-bare-citations-sam.sh` | 316 | `bare.rs` + `fib-bare-sam` | 1639 + 459 | retired: deleted, runner execs `fib-bare-sam` |
 | `check-topology-footprint-sam.sh` | 69 | `topology.rs` | 666 | Rust is a strict superset, see 2.3 |
 | `gen-mutate-rounds-sam.py` | 837 | `mutate_rounds.rs` | 2834 | generated *by* the python today |
 | `mutate-*.py` | 2417 | `mutate.rs` | 2315 | retired already |
@@ -420,7 +420,7 @@ pass while the checks still differed (see section 2).
 
 README claims:
 
-> The token pattern at `check-bare-citations-sam.sh:160` has no `/` in it
+> The token pattern in `check-bare-citations-sam.sh` has no `/` in it
 
 Line 160 is empty (158 is a `printf`, 159 a `}`, 160 blank, 161 the `mktemp` call). The real token
 pattern is awk `tokre`, at `:176` and `:201`, and it does contain `/`. So the sentence contradicts
@@ -428,6 +428,14 @@ the code it points at. The same paragraph describes a qualified-path citation fa
 `98f6c1b` (*fix(gates): resolve directory-qualified citations by path, not basename*) is an ancestor
 of HEAD and fixed it. Fix the coordinate, the claim about `/`, and the tense together when the shell
 is retired, rather than repointing at `:176` and keeping a sentence that is still wrong.
+
+*Resolved at the bare retirement.* The README bullet no longer asserts the no-slash defect as current: it now
+names `98f6c1b` and the Rust resolver as the fix, in past tense. The shell checker is gone, and every reference
+to it in the scanned corpus is now a bare filename with no line number - including the two coordinates this
+section once quoted - because the citation engine counts a `file.sh:NNN` into a deleted file as a hard
+`Unresolved`, and that is the convention the earlier citation retirement set: `check-citations-sam.sh` survives
+as 66 filename mentions, none of them carrying a line number. The historical line numbers stay in the prose
+below as plain text (158, 176, 201), where they still say which code was wrong without claiming the file exists.
 
 ### 4.2 `CITE_RE` is extracted and then never used for scanning
 
@@ -446,7 +454,7 @@ has a pattern, then uses a different one. Concretely, the two are not equivalent
 ```sh
 # check-citations-sam.sh  cite_re
 cite_re='[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*\.(hpp|h|cpp|cc|cxx|rs|py|toml|txt|sh|md)(:[0-9]+((\+|-|,|–)[0-9]+)*)?'
-# check-bare-citations-sam.sh:176/201  tokre
+# check-bare-citations-sam.sh  tokre (lines 176/201)
 tokre='[A-Za-z0-9_+/.-]*[.][A-Za-z]+(:[0-9]+)?'
 ```
 
