@@ -2507,7 +2507,9 @@ probably part of how "still pending" survived as a documented state.
 
 The lane's earlier sections are left as they were written. Section 15's "*Superseded the same day*" note establishes
 that convention for this file, and a chronological log where every stale line is edited away stops being evidence of
-what was believed when. The README's phase 5 section is the live statement and now reads closed.
+what was believed when. The README carried a live phase 5 section stating this gate; it has been removed, because
+the gate is closed and the board history behind it is not something a reader of this library needs. This section
+stands as the record of it.
 
 Nothing about phase 4 changed: U7b is still blocked on U8 and U12 callees, which is a code dependency, not a board
 dependency, and section 26's gate correction is unaffected by the reboot. Worth stating explicitly because the two

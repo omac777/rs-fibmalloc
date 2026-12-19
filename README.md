@@ -28,7 +28,7 @@ in `docs-sam/fibmalloc-rust-port-design-sam.md` §12.
 | 2 | `tree.rs`: runtime Fibonacci buddy tree (`track`/`insert`/`erase_buddy`/`init`/`take`/`release`) | done, `no_std`, zero `unsafe` |
 | 3 | `va.rs`, `region.rs`, `sync.rs`, `runs.rs`: VA reservation, address translation, radix index, runs, windows, direct allocations, cached-slot magazines, size-class table | done: `37aca96` + `444da02`, first `unsafe` in the port |
 | 4 | `arena.rs`, `mpsc.rs`, `gate.rs`: guard pages, per-worker arenas, owner inbox, remote free path, reclaim | in progress, see §Phase 4 below |
-| 5 | `GlobalAlloc` and the `fibmalloc-abi` C symbols | not started; formerly kernel-gated, gate closed, see §Phase 5 gate |
+| 5 | `GlobalAlloc` and the `fibmalloc-abi` C symbols | not started |
 | 6 | Invariant test suite, then soak / concurrency / RSS-reclaim | not started |
 | 7 | `inspect.rs` with generated offsets | not started |
 
@@ -365,21 +365,6 @@ earlier commit in this repository attributed a supposed mpsc owner-handoff hang 
 hang was ever recorded**, that attribution was inference written as observation, and it has been retracted in
 both repositories. The defect above is still open precisely because that retraction means nothing here has
 explained it.
-
-## Phase 5 gate
-
-Closed. Phase 5 is not gated on anything.
-
-The gate was originally written as "phase 5 must not start until the kernel upgrade on the Milk-V Titan is
-confirmed done", and the required version was never recorded, which is why it could not be closed by observation.
-The upgrade has since been done and verified on the board: it runs
-`7.3.9-300.0.riscv64.omni.fc45.riscv64`, installed 2026-12-17 and booted 2026-12-18, and that is what
-`uname -r` reports in the session these gates were measured in. `7.3.7` and `7.3.8` remain installed as
-prior images.
-
-The phase-4 lane sections still contain their original restatements of the gate, because that document is a
-chronological record and section 15 already shows the habit of noting supersession in place rather than
-rewriting history. Section 27 closes it there too.
 
 ## License
 
