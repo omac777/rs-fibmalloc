@@ -131,10 +131,10 @@ that assert the narrowing guards panic on a mismatched region tag. Those guards 
 the tests cannot pass there. 376 `#[test]` attributes in `fibmalloc-core/src` name real tests; a 377th grep
 hit at `arena.rs:5991` is prose about the convention, not a test, and the release binary runs 374 of them.
 
-The five Rust gate suites live in the workspace repository, not here, and all pass against this commit:
+The seven Rust gate suites live in the workspace repository, not here, and all pass against this commit:
 `citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 38, `disasm_gate_sam` 13, `topology_gate_sam` 16,
-`mutate_gate_sam` 82 - 176 passed, 0 failed, 1 ignored. Full release run including the library above: 572
-passed, 0 failed, 1 ignored.
+`mutate_gate_sam` 82, `quote_gate_sam` 47, `runner_gate_sam` 23 - 246 passed, 0 failed, 1 ignored. The library
+workspace runs 398 (376 + 11 + 11), so a full release run across both is 644 passed, 0 failed, 1 ignored.
 
 ## Dependencies
 
@@ -212,14 +212,14 @@ violations that did not exist in the log.
 
 The migration is partly done and this README states which part:
 
-* **Rust, and load-bearing:** the five gate suites in `fibmalloc-sam-tools`
-  (`citation_gate_sam`, `bare_gate_sam`, `disasm_gate_sam`, `topology_gate_sam`, `mutate_gate_sam`). These
-  replaced `check-citations-sam.sh`, `check-bare-citations-sam.sh`, `check-cited-drift-sam.sh`,
-  `check-topology-footprint-sam.sh`, `gen-rlib-dis-sam.sh`, and the `mutate-*.py` harnesses. Three of those
-  replacements are also what the runner now *executes*: the citation screens run in `fib-quote-sam`, the bare
-  sweep in `fib-bare-sam`, and the topology footprint in `fib-topology-sam`, so `check-citations-sam.sh`,
-  `check-bare-citations-sam.sh`, and `check-topology-footprint-sam.sh` have left the runner entirely and their
-  files are gone.
+* **Rust, and load-bearing:** the seven gate suites in `fibmalloc-sam-tools`
+  (`citation_gate_sam`, `bare_gate_sam`, `disasm_gate_sam`, `topology_gate_sam`, `mutate_gate_sam`,
+  `quote_gate_sam`, `runner_gate_sam`). These replaced `check-citations-sam.sh`,
+  `check-bare-citations-sam.sh`, `check-cited-drift-sam.sh`, `check-topology-footprint-sam.sh`,
+  `gen-rlib-dis-sam.sh`, and the `mutate-*.py` harnesses. Three of those replacements are also what the runner
+  now *executes*: the citation screens run in `fib-quote-sam`, the bare sweep in `fib-bare-sam`, and the
+  topology footprint in `fib-topology-sam`, so `check-citations-sam.sh`, `check-bare-citations-sam.sh`, and
+  `check-topology-footprint-sam.sh` have left the runner entirely and their files are gone.
 
   The footprint retirement is the clearest case for the rule, and it is not only a change of language.
   `check-topology-footprint-sam.sh` extracted the built rlib and inspected only the first `*-cgu.0.rcgu.o`, but
@@ -464,9 +464,9 @@ is costed. It also states what did not get better.
   nonzero rc except 2 onto `OUT_OF_RANGE`, so a 137 from `SIGKILL` read as a citation failure and sent a lane
   hunting for violations the log did not contain. A signal death and a violation are different variants here, so
   a fallthrough cannot confuse them.
-* **The checker's own logic is testable, and is.** 176 tests pass across the five gate suites (27 citation, 38
-  bare, 13 disasm, 16 topology, 82 mutate). Fifteen of them are controls on the gate rather than assertions
-  about the allocator, each proving a vacuous run is reported as invalid instead of as a pass:
+* **The checker's own logic is testable, and is.** 246 tests pass across the seven gate suites (27 citation, 38
+  bare, 13 disasm, 16 topology, 82 mutate, 47 quote, 23 runner). At least seventeen are controls on the gate rather
+  than assertions about the allocator, each proving a vacuous run is reported as invalid instead of as a pass:
   `bare_gate_fails_loudly_when_it_scans_nothing_sam`, `bare_gate_unresolved_name_is_not_a_pass_sam`,
   `rejects_vacuous_run_sam`, `gate_drift_empty_comparison_is_vacuous_sam`,
   `disasm_fails_loudly_on_unusable_input_sam`, `classifies_vacuous_run_as_invalid_sam`,

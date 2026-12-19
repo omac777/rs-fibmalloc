@@ -116,7 +116,8 @@ The runner's verdict on the committed tree, captured before any of the ports bel
 GATES: FAILED
 ```
 
-The five Rust gate suites all pass on this same commit:
+The five Rust gate suites all pass on this same commit (the suite set later grew to seven; see G12 and 2.5 for
+the current figures):
 
 ```
 citation_gate_sam   27 passed, 0 failed, 1 ignored
@@ -372,7 +373,7 @@ test, clippy and clippy-cold stages resolves the `rs-fibmalloc` workspace. Measu
 `cargo metadata --no-deps` from that directory: the only path member is `fibmalloc-core`. The tools
 crate lives in the parent workspace, which `rs-fibmalloc/Cargo.toml` does not list.
 
-So for all three quality stages the tools crate is invisible:
+So at capture, for all three quality stages the tools crate was invisible:
 
 | stage | command | reaches |
 |---|---|---|
@@ -402,6 +403,23 @@ The corollary for the order in 5.2: adding `fibmalloc-sam-tools` to the lint and
 change that can fail a currently-green stage, so it belongs with the runner port, stated openly,
 not smuggled into a script deletion commit.
 
+*Resolved in the runner's gate stages, 2026-12-19.* `run-gates-sam.sh` gained three stages after the
+coordination block - `gate_tests`, `gate_clippy`, and `gate_fmt`. One `find_tools` lookup locates the tooling
+crate from either workspace and all three share it, so the stages cannot disagree about which tree they
+checked. An absent crate is a violation for the two fatal stages rather than a silent zero. Measured from the
+dirty tree on this date: `gate_tests` reports 245 passed, 0 failed (all seven suites minus the one HEAD-sensitive
+drift test, skipped by name so a mid-repair lane cannot deadlock on the gate that is supposed to verify its
+edits); `gate_clippy` is cold in a throwaway target dir and reports 31 units checked, which is what makes its
+rc=0 mean "linted clean" rather than "nothing ran"; `gate_fmt` reports 14 drift hunks across `src/repo.rs` and
+`src/runner.rs`. Both summary lines carry `gate_tests`/`gate_tests_ran`/`gate_tests_passed`/`gate_clippy`/
+`gate_clippy_ran`/`gate_fmt`, appended after every pre-existing field so a positional parser keeps its offsets.
+`gate_tests` and `gate_clippy` are fatal and each has a did-it-run guard, so a stage that executed nothing
+cannot certify a pass. `gate_fmt` is a report, matching `fmt`, because the reformat belongs in its own
+commit; it prints 0 when the crate is absent, and that reads as *unknown* rather than *clean* by way of
+`gate_tests_ran=0`, which is the shared signal that no tooling crate was found. The Rust mirror is `Verdicts`
+in `src/runner.rs`, and `shell_and_rust_agree_on_the_summary_field_set_sam` parses the live script so the two
+sides cannot drift on the field set. The table above stands as the captured defect; the stages are the fix.
+
 ## 3. Parity gaps to close, and the test that closes each
 
 Ordered by risk. For each, the acceptance test is a concrete case, because a totals match would
@@ -420,7 +438,7 @@ pass while the checks still differed (see section 2).
 | G9 | shell fails on `out_of_range` only; Rust fails on hard kinds | port the severity map explicitly; assert per-kind exit behaviour, not totals |
 | G10 | shell resolution depends on the caller's CWD (4.3) | bind every path to the resolved repo root, and add a Rust test that runs one fixture citation from two directories and requires the same verdict |
 | G11 | the two summary lines disagree on field spelling (4.4) | reproduce the split byte-for-byte, pin it in a test, and unify only as a separate deliberate change |
-| G12 | no gate runs the Rust suites, and none lints or formats their crate (2.5) | the new runner must run `fibmalloc-sam-tools` too, so the suites that currently catch the real failures are actually gating |
+| G12 | no gate runs the Rust suites, and none lints or formats their crate (2.5) | the new runner must run `fibmalloc-sam-tools` too, so the suites that currently catch the real failures are actually gating | done 2026-12-19 |
 | G13 | the regeneration path for `mutate_rounds.rs` is already broken, and it is the path two places tell you to run (4.5) | port the generator against the real output path, or retarget those two instructions, before deleting the Python |
 
 ## 4. Defects found while investigating
@@ -645,8 +663,10 @@ logic, and the gate is built on the runner's own output rather than on invented 
 | subprocess orchestration | not ported | needs the `fib-gates-sam` binary, step 4 |
 | locks, arena ledger, generator | not ported | steps 2 and 3, gaps G3, G13 |
 
-21 tests in `runner_gate_sam`, and the crate holds 230 across all seven suites (228 run, 2 ignored
-surveys: the whole-tree live citation diff here and the drift count in `citation_gate_sam`).
+23 tests in `runner_gate_sam`, and the crate holds 247 test attributes across all seven suites: 246 pass,
+0 fail, 1 ignored (`survey_drift_sam`, a survey of historical drift volume, not a pass/fail). The runner's
+`gate_tests` stage executes 245 of them, that total minus `gate_drift_against_head_sam`, which belongs to
+the coordinated commit rather than to a dirty-tree repair.
 
 1. Land the two missing stages first, `doc` and `feature-run-batch`, as Rust, because they are
    the only checks catching three real failures right now. Highest value, lowest risk. Done.
@@ -777,9 +797,10 @@ the comment above is a scar from exactly this mistake already happening once.
   runner. They are analysis aids, so they are in the same destination but not on the critical path.
 * The Python under `probes-sam/`. Whether "no more python" covers the probe scripts changes the size
   of this job substantially.
-* The five gate suites in the parent workspace (`fibmalloc-sam-tools/tests/{citation,bare,disasm,topology,mutate}_gate_sam.rs`),
-  run as `mitts test -p fibmalloc-sam-tools --test <suite> --release`. There is no dispatcher script
-  for them; each is a `cargo test` target. Their replacement is the subcommand surface `fib-gates-sam`
-  should present.
+* The seven gate suites in the parent workspace (`fibmalloc-sam-tools/tests/{citation,bare,disasm,topology,mutate,quote,runner}_gate_sam.rs`),
+  each a `cargo test` target. There is no dispatcher script for them, and none is needed: the runner's
+  `gate_tests` stage now invokes the crate directly (see G12), so the suites gate the build instead of
+  depending on someone remembering to run them. Their replacement of ad-hoc `mitts test` invocations remains
+  the subcommand surface `fib-gates-sam` should present.
 * Fixing the three failures in section 2.1. Those are code and documentation defects, and they are
   independent of the harness rewrite. This document only guarantees they stay visible.

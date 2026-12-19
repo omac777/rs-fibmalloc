@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run every fibmalloc gate in sequence and record pass/fail from real output, never from assumption.
 #
-# Stages: test -> clippy -> doc -> release build -> topology footprint. Each stage logs separately so a
-# failure names itself.
+# Stages: test, clippy, release, clippy-cold, doc, fmt, linker-evidence, linker-banner, footprint, feature-run,
+# quote/citation, bare, orphan, pins, coordination, gate_tests, gate_clippy, gate_fmt. A stage logs separately so a failure names itself.
 #
 # Mitts verbosity always goes AFTER the subcommand: `mitts test -v`, never `mitts -v test`. run_stage enforces
 # that order for every stage it runs, because the owner made the trailing position a hard rule.
@@ -680,21 +680,139 @@ else
   LOCKS_RC=1
 fi
 
+# The gate suites themselves. `test --workspace` above resolves the *library* workspace (`fibmalloc-core`), because
+# this script cd's into $PROJECT_DIR; the gate tests live in `fibmalloc-sam-tools`, which is a sibling of the library
+# rather than a member of its workspace, so nothing in the pipeline ran them. That made every retirement proof in
+# this harness optional: the 16 topology tests that are the sole durable evidence the shell footprint checker was
+# replaced rather than deleted were executed only when a person remembered to run them.
+GATE_LOG=$SCRATCH/fib-gate-tests-sam.log
+say "--- gate_tests: cargo test on the tooling crate (log: $GATE_LOG)"
+GATES_SRC=$(find_tools || true)
+GATES_RAN=0
+GATES_RC=0
+GATE_PASSED=0
+GATE_FAILED=0
+if [ -z "$GATES_SRC" ]; then
+  : > "$GATE_LOG"
+  # Absence is a violation here, not a skip, exactly as in the footprint stage: this stage exists to prove the
+  # retirement checks still run, and a stage that silently reports 0 would recreate the checked-nothing bug.
+  GATES_RC=1
+  say "    gate_tests -> VIOLATION, no fibmalloc-sam-tools beside $PROJECT_DIR or above it; NO gate suite ran."
+  printf '%s\n' "GATE SUITES ABORTED: tooling crate fibmalloc-sam-tools not found from $PROJECT_DIR" >> "$SUMMARY"
+else
+  # `gate_drift_against_head_sam` is the one test excluded, and deliberately. It compares every cited line in the
+  # working tree against its blob at HEAD, so it fails on any uncommitted edit that changes a cited line's content,
+  # which is the ordinary state of a lane that is mid-repair. Making it fatal would mean the only way to pass the
+  # gate that validates an edit is to make the edit first. It is not a weak test: run it explicitly before
+  # committing, where HEAD==tree makes it compare every coordinate rather than none.
+  GATES_RAN=1
+  FIBMALLOC_REPO="$PROJECT_DIR" FIBMALLOC_RLIB="$RLIB_PATH" \
+    cargo test --offline --release --manifest-path "$GATES_SRC/Cargo.toml" -j $JOBS \
+      -- --skip gate_drift_against_head_sam > "$GATE_LOG" 2>&1
+  GATES_RC=$?
+  # Denominator, so `gate_tests=0` cannot be read as a pass when the filter matched nothing.
+  GATE_SUM=$(sed -e 's/\x1b\[[0-9;]*m//g' "$GATE_LOG" | awk -F'[ ;]+' '/^test result:/{for(i=1;i<=NF;i++){if($i=="passed")p+=$(i-1);if($i=="failed")f+=$(i-1)}}END{print p+0" "f+0}')
+  GATE_PASSED=${GATE_SUM% *}
+  GATE_FAILED=${GATE_SUM#* }
+  if [ "$GATES_RC" -ge 128 ]; then
+    # A killed suite finished nothing; its findings are unknown rather than clean.
+    say "    gate_tests -> ABORTED, cargo test died on signal $((GATES_RC - 128)) (rc=$GATES_RC); NO conclusion."
+    printf '%s\n' "GATE SUITES ABORTED: cargo test killed by signal $((GATES_RC - 128))" >> "$SUMMARY"
+    GATES_RC=1
+  elif [ "$GATES_RC" -ne 0 ]; then
+    if [ "$GATE_PASSED" -eq 0 ] && [ "$GATE_FAILED" -eq 0 ]; then
+      # rc!=0 with no test results at all means the crate never built, which is a different finding from a
+      # suite failing: nothing was tested, so "0 failed" must not be read as a clean sweep.
+      say "    gate_tests -> VIOLATION, the tooling crate did not build, so NO suite ran (rc=$GATES_RC)"
+      grep -E '^(error|error\[)' "$GATE_LOG" | head -12 | sed -e 's/^/      /' | tee -a "$SUMMARY"
+    else
+      say "    gate_tests -> VIOLATION, a gate suite failed ($GATE_FAILED failed of $GATE_PASSED passing)"
+      grep -E '^(test .* FAILED|failures:|error\[|error:)' "$GATE_LOG" | head -20 | sed -e 's/^/      /' | tee -a "$SUMMARY"
+    fi
+    GATES_RC=1
+  elif [ "${GATE_PASSED:-0}" -lt 200 ]; then
+    # The suites total over 240 tests. A run that reports far fewer means a filter or a compile skip quietly
+    # narrowed the scope, which is the checked-nothing failure mode this harness keeps having to relearn.
+    say "    gate_tests -> VIOLATION, only $GATE_PASSED test(s) passed; expected the full suite set"
+    printf '%s\n' "GATE SUITES SUSPECT: only $GATE_PASSED passed" >> "$SUMMARY"
+    GATES_RC=1
+  else
+    say "    gate_tests -> ok, $GATE_PASSED passed, $GATE_FAILED failed (drift-vs-HEAD excluded by design)"
+  fi
+fi
+
+# Lint and format for the same crate, because G12 is all three: nothing gated the suites, and nothing linted or
+# formatted the crate they live in. `clippy --workspace` above stops at fibmalloc-core for the same structural
+# reason `test --workspace` did, and `fmt -p fibmalloc-core` names that package explicitly.
+GCLIPPY_LOG=$SCRATCH/fib-gate-clippy-sam.log
+GCLIPPY_RAN=0
+GATE_CLIPPY=0
+say "--- gate_clippy: cargo clippy on the tooling crate in a fresh target dir (log: $GCLIPPY_LOG)"
+if [ -z "$GATES_SRC" ]; then
+  : > "$GCLIPPY_LOG"
+  GATE_CLIPPY=1
+  say "    gate_clippy -> VIOLATION, no tooling crate found, so nothing could be linted."
+else
+  # Cold, for the reason documented at the clippy-cold stage above: a populated target dir replays fingerprints
+  # and can print zero `Checking` lines, which makes rc=0 mean "nothing ran" instead of "clean".
+  GCLIPPY_RAN=1
+  rm -rf "$SCRATCH/fibgateclippy-sam"
+  CARGO_TARGET_DIR=$SCRATCH/fibgateclippy-sam \
+    cargo clippy --offline --release --manifest-path "$GATES_SRC/Cargo.toml" --all-targets -j $JOBS \
+      -- -D warnings > "$GCLIPPY_LOG" 2>&1
+  GATE_CLIPPY=$?
+  GCLIPPY_UNITS=$(grep -cE '^ *Checking ' "$GCLIPPY_LOG" || echo 0)
+  if [ "$GCLIPPY_UNITS" -eq 0 ]; then
+    say "    gate_clippy -> VIOLATION, nothing was checked, so a clean result proves nothing"
+    GATE_CLIPPY=1
+  elif [ "$GATE_CLIPPY" -ne 0 ]; then
+    say "    gate_clippy -> VIOLATION, rc=$GATE_CLIPPY units_checked=$GCLIPPY_UNITS"
+    grep -E '^(warning|error)' "$GCLIPPY_LOG" | head -12 | sed -e 's/^/      /' | tee -a "$SUMMARY"
+  else
+    say "    gate_clippy -> ok, units_checked=$GCLIPPY_UNITS"
+  fi
+fi
+
+# A drift check, not a gate, mirroring the fmt stage above: a reformat belongs in its own deliberate commit. Kept
+# out of the fatal list for that reason, and reported separately so the core fmt field still means the core crate.
+# An absent tooling crate leaves this at 0, which reads as "not run" rather than "clean": gate_tests_ran and
+# gate_clippy_ran carry the absence, and both gate the verdict, so no log can mistake the two states.
+say "--- gate_fmt: cargo fmt --check on the tooling crate (not fatal)"
+GATE_FMT=0
+if [ -n "$GATES_SRC" ]; then
+  if ! cargo fmt --manifest-path "$GATES_SRC/Cargo.toml" -- --check > "$SCRATCH/fib-gate-fmt-sam.log" 2>&1; then
+    say "    gate_fmt: DRIFT, cargo fmt --check is not clean (not fatal)"
+    # Routed through `say`, not piped straight to tee: a raw pipeline ends with whatever terminator the joiner
+    # leaves, and an unterminated line lets the next thing printed run onto it. The assertions line did exactly
+    # that before this was fixed. `paste -sd` joins with a space and still terminates the last line.
+    GATE_FMT_FILES=$(grep -oE '[a-z_0-9]+\.rs' "$SCRATCH/fib-gate-fmt-sam.log" | sort -u | head -6 | paste -sd' ' -)
+    say "      files: $GATE_FMT_FILES"
+    GATE_FMT=1
+  else
+    say "    gate_fmt: clean"
+  fi
+fi
+
 # `citations` keeps its old meaning (the stage's return code) so anything already parsing it still works, and
 # `citations_checked` is the new field that makes a skip visible: 0 alongside citations=0 means nothing was
 # verified, which is the state every lane was previously reporting as green.
-say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES ==="
+say "=== assertions: no-gcc/wild=$NOGCC_RC clippy-cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES gate_tests=$GATES_RC gate_tests_ran=$GATES_RAN gate_tests_passed=$GATE_PASSED gate_clippy=$GATE_CLIPPY gate_clippy_ran=$GCLIPPY_RAN gate_fmt=$GATE_FMT ==="
 FAIL=0
-for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$CITEST_RC" "$BARE_RC" "$ORPHAN_RC" "$PINS_RC" "$LOCKS_RC"; do
+for rc in "$TEST_RC" "$CLIPPY_RC" "$RELEASE_RC" "$NOGCC_RC" "$COLD_RC" "$DOC_RC" "$FEAT_RC" "$FOOT_RC" "$BANNER_RC" "$CITE_RC" "$CITEST_RC" "$BARE_RC" "$ORPHAN_RC" "$PINS_RC" "$LOCKS_RC" "$GATES_RC" "$GATE_CLIPPY"; do
   [ "$rc" -eq 0 ] || FAIL=1
 done
 [ "$LOCKS_RAN" -eq 1 ] || { say "    coordination stage did not produce a board -> not a pass"; FAIL=1; }
+# Same shape as the coordination guard, and the same reason: `gate_tests=0` is the value a stage reports when it
+# found nothing to run, so the return code alone cannot distinguish a green sweep from no sweep. The port mirrors
+# this in `Verdicts::all_passed`, and `gate_suites_must_have_actually_run_sam` pins that it stays load-bearing.
+[ "$GATES_RAN" -eq 1 ] || { say "    gate_tests stage did not execute a suite -> not a pass"; FAIL=1; }
+[ "$GCLIPPY_RAN" -eq 1 ] || { say "    gate_clippy stage did not lint the tooling crate -> not a pass"; FAIL=1; }
 if [ "$FAIL" -ne 0 ]; then
   say "GATES: FAILED"
-  say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES assertions=FAILED"
+  say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES gate_tests=$GATES_RC gate_tests_ran=$GATES_RAN gate_tests_passed=$GATE_PASSED gate_clippy=$GATE_CLIPPY gate_clippy_ran=$GCLIPPY_RAN gate_fmt=$GATE_FMT assertions=FAILED"
   exit 1
 fi
 say "GATES: all passed (fmt drift is reported but not fatal)"
 # The success line previously omitted fmt and banner, so a log reading of the passing form could not
 # tell whether those stages had run at all. Both lines now carry the identical field set.
-say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES"
+say "PIPELINE_COMPLETE test=$TEST_RC clippy=$CLIPPY_RC release=$RELEASE_RC linker=$NOGCC_RC clippy_cold=$COLD_RC doc=$DOC_RC features=$FEAT_RC fmt=$FMT_RC footprint=$FOOT_RC banner=$BANNER_RC citations=$CITE_RC citations_checked=$CITE_CHECKED cite_selftest=$CITEST_RC cite_selftest_ran=$CITEST_RAN bare_citations=$BARE_RC bare_checked=$BARE_CHECKED bare_files=$BARE_FILES orphan=$ORPHAN_RC pins=$PINS_RC coordination=$LOCKS_RC coordination_ran=$LOCKS_RAN collisions=$COLLISIONS stale_lanes=$STALE_LANES gate_tests=$GATES_RC gate_tests_ran=$GATES_RAN gate_tests_passed=$GATE_PASSED gate_clippy=$GATE_CLIPPY gate_clippy_ran=$GCLIPPY_RAN gate_fmt=$GATE_FMT"
