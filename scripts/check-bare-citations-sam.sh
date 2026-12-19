@@ -64,14 +64,14 @@ if [ -z "$up" ] || [ ! -d "$up" ]; then
 fi
 
 exts=" hpp h hh cpp cc cxx rs md toml txt sh py yml yaml json "
-# The existing gate's own regex, read from that file rather than retyped, so the two tools cannot drift apart
-# on what counts as a qualified citation.
-CITE_RE=$(sed -n "s/^cite_re='\(.*\)'$/\1/p" "$root/scripts/check-citations-sam.sh")
-[ -n "${CITE_RE:-}" ] || { echo "check-bare-citations: no cite_re in check-citations-sam.sh" >&2; exit 2; }
-# Token pattern: a dotted name optionally followed by :NNN, or a bare :NNN. Kept as a string, not an awk
-# literal - gawk 5.4.1 mis-parses an anchored alternation regex embedded in a program that also has a bracket
-# class containing `/`, which is why the pattern arrives through -v.
-tok_re='[A-Za-z0-9_+-]*\.[A-Za-z]+(:[0-9]+)?|:[0-9]+'
+# Nothing is read out of `check-citations-sam.sh` any more. An earlier revision extracted that file's `cite_re=`
+# and exited 2 on an empty extraction, making this gate depend on that script while never using its value: no line
+# below expands `CITE_RE`, and the patterns are not equivalent (port doc 4.2). A/B on the live corpus at `0fa47c9`:
+# a corrupt `cite_re='BROKEN(((X'` gave a byte-identical run, and deleting that file leaves this sweep at rc 0.
+# Token patterns live inline in the two awk passes below, passed via `-v` because gawk 5.4.1 mis-parses an
+# anchored alternation inside a program with a bracket class containing `/`. A `tok_re` variable here was passed to
+# nothing and is gone. The second awk's pattern also matches a bare `:NNN`, which is the whole point of this gate;
+# the `exts` list above is what restricts a name to a citable file.
 
 scanned=0; sum_total=0; sum_bad=0; any_bad=0
 show=0; lo=1; hi=0; files=(); ranged=0; explicit=0
@@ -308,7 +308,7 @@ done
 printf 'check-bare-citations: %s file(s) scanned, %s citation(s), %s range failure(s)\n' \
   "$scanned" "$sum_total" "$sum_bad"
 # A sweep that opened its whole file list and found nothing is the same silent-success failure as an empty
-# single-file run, just at aggregate scale: a broken CITE_RE or tokenizer regression yields zero citations
+# single-file run, just at aggregate scale: an awk or tokenizer regression yields zero citations
 # repo-wide. Guarded on scanned rather than on ${#files[@]}, because zero files opened is also exit 2.
 [ "$scanned" -gt 0 ] || { printf 'check-bare-citations: opened no files\n' >&2; exit 2; }
 [ "$sum_total" -gt 0 ] || { printf 'check-bare-citations: ZERO citations across %s files\n' "$scanned" >&2; exit 2; }

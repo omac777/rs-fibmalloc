@@ -684,14 +684,33 @@ The quote screen is equivalent, so it is not the blocker. Two things are, and bo
   `quote-build` stage, runs `fib-quote-sam --selftest` at `run-gates-sam.sh:368` and `fib-quote-sam --full`
   at `run-gates-sam.sh:412`, and the shell script is no longer called from anywhere in the harness.
 
-  What still blocks deleting `check-citations-sam.sh` is a coupling found while doing that rewiring.
-  `check-bare-citations-sam.sh:69` reads `cite_re` out of that file with `sed` rather than duplicating it,
-  deliberately, so the two citation tools could not disagree about what counts as a qualified reference.
-  Deleting the file makes the bare-citation stage exit 2 for want of that regex, which is a live gate turning
-  into a skip. The Rust port of the bare checker already carries its own equivalent pattern (`bare.rs:79`
-  `TARGET_EXTS` and the citation regex documented at `bare.rs:694-702`), so the fix is not to preserve the
-  extraction but to retire the shell bare stage with it. Until that is settled, a comment line pointing here is
-  the only thing keeping the script, and deleting it would be an unproven change to a green gate.
+  A coupling found during that rewiring appeared to block deleting `check-citations-sam.sh`, and an earlier
+  revision of this section described it wrongly, so the correction is worth keeping. It was true that
+  `check-bare-citations-sam.sh` read `cite_re` out of that file and exited 2 when the extraction came back empty,
+  and that deleting the file therefore turned a live gate into a skip. It was not true that the two tools shared a
+  grammar through it: 4.2 had already established that nothing expands `CITE_RE` after the guard. So it was a
+  presence assertion dressed as a shared pattern, and the fix is to delete four dead lines rather than to retire
+  the bare stage along with the ranged one. Proven by A/B on the live corpus rather than by reading: a deliberately
+  corrupt `cite_re='BROKEN(((X'` produced a byte-identical run, and with the extraction gone a faithful `git rm`
+  leaves the sweep at rc 0 reporting 44 files and 6269 citations, where the present tree reports 45 and 6276. The
+  same test on a second dead variable, `tok_re`, is why the comment now names the two awk passes instead.
+
+  What still blocks deletion, in order of how likely each is to bite:
+
+  1. `live_shell_subset_parity_sam` in `fibmalloc-sam-tools/tests/quote_gate_sam.rs` asserts the shell script
+     exists and is *not* `#[ignore]`d, so it runs in the default `cargo test` and removing the file fails the suite
+     for everyone. The assert message says so deliberately, and the instruction in it is right: the gate retires in
+     the same commit that removes the script, and its failure must not be softened into a skip.
+     `full_tree_live_parity_sam` and the byte-comparison selftest gate return early instead, so those two are
+     already safe.
+  2. The lane worktrees carry their own unwired copies. `mutate-head-sam` and `mutate-verify-sam` each still exec
+     the shell checker from their own `scripts/run-gates-sam.sh`, from a revision that predates the rewiring, and
+     their runners are 478 lines against master's 623, so the stage moved. They are separate trees, so nothing
+     breaks today, and they will need the same wiring when they merge. No coordinates are quoted for them here on
+     purpose: a bare `:NNN` in this file resolves against the master runner and would name the wrong line.
+  3. Deleting the file drops 7 citations and one file from the bare sweep's own count, because the sweep scans
+     `scripts`. That is correct behaviour, not a regression, but it means the bare stage's reported total moves
+     when the script goes, which is worth stating so nobody reads it as a broken scanner.
 
 ### 5.3 On "no more shell or python"
 
