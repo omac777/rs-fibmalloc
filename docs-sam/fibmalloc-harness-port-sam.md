@@ -64,10 +64,10 @@ The runner also does three things a naive port would drop:
 
 | shell / python | lines | Rust engine | lines | state |
 |---|---|---|---|---|
-| `check-citations-sam.sh` | 422 | `citation.rs` | 2552 | Rust has drift + shift, shell has quote screen |
-| `check-bare-citations-sam.sh` | 316 | `bare.rs` | 1596 | both present and live |
-| `check-topology-footprint-sam.sh` | 69 | `topology.rs` | 598 | Rust is a strict superset, see 2.3 |
-| `gen-mutate-rounds-sam.py` | 837 | `mutate_rounds.rs` | 2702 | generated *by* the python today |
+| `check-citations-sam.sh` | 422 | `quote.rs` + `citation.rs` | 1384 + 2675 | quote screen ported to `quote.rs`, byte-exact; `citation.rs` adds drift + shift |
+| `check-bare-citations-sam.sh` | 316 | `bare.rs` | 1631 | both present and live |
+| `check-topology-footprint-sam.sh` | 69 | `topology.rs` | 666 | Rust is a strict superset, see 2.3 |
+| `gen-mutate-rounds-sam.py` | 837 | `mutate_rounds.rs` | 2834 | generated *by* the python today |
 | `mutate-*.py` | 2417 | `mutate.rs` | 2315 | retired already |
 | `locks-sam.sh` | 462 | none | - | needs a port |
 | `gen-rlib-dis-sam.sh` | 96 | none | - | probe aid, not a gate |
@@ -79,8 +79,9 @@ pieces, so this is a continuation of an existing direction, not a new one.
 ## 2. Measured behaviour, which is the thing to preserve
 
 A baseline run is kept outside the tree at `target/.harness-baseline-sam/` in the parent
-workspace, four files: `bare.txt`, `footprint.txt`, `citations-full.txt`, `runner.txt` (all four
-reproduced on 2026-12-18). The important numbers:
+workspace: `bare.txt`, `footprint.txt`, `citations-full.txt`, `runner.txt`, plus the two quote
+captures `quote-full-sam.txt` and `quote-show-sam.txt` used by the gates in 2.2.1. The important
+numbers, as captured on 2026-12-18:
 
 ```
 check-citations:     3270 citations; out_of_range=0 unvendored=376 absent=85 quote_spans=445 quote_mismatch=104
@@ -93,6 +94,15 @@ These are not one set of numbers expressed twice. The shell counts "citations" a
 the Rust engine counts clusters and coordinates as two, and the bare checker counts a third
 thing again. **Do not try to make the counts equal.** Parity has to be proven per finding
 for the concrete cases in section 3, not by totals.
+
+The citation line above has been overtaken twice since, by work on the tree rather than by work on
+the screen: a later clean run from `rs-fibmalloc`, which is where `run-gates-sam.sh` stands, gave
+3357 citations with 122 absent, and the capture now on disk gives 3374 with 128. Citations rose
+because the tree gained documents and source comments, and `absent` rose for the same reason plus
+the CWD effect in 4.3. What has *not* moved across any of the three captures is the quote screen:
+`quote_spans=445` and `quote_mismatch=104` are identical in all of them. That stability is the
+property the gates are built on, and it is why they pin those two numbers as absolutes and treat
+the inventory numbers as floors. See 5.2.1.
 
 ### 2.1 The most important fact in this document
 
@@ -140,7 +150,7 @@ The three, each verified separately against its own log:
 `pins`, `orphan-modules`, and `coordination` pass. `stale_lanes=2` is reported and not treated
 as a failure.
 
-### 2.2 Capability the shell has and Rust does not: the quote screen
+### 2.2 The quote screen: was shell-only, now ported and byte-exact
 
 `check-citations-sam.sh` extracts every backticked identifier near a citation and asks whether
 that identifier appears on or near the cited line. It reports 104 misses over 445 checked spans,
@@ -172,6 +182,113 @@ nearby, and real-macro cases. Two of its six fixture lines exist only to prove t
 macro inside a call went unreported. That self-test is a behavioural specification with a proven
 bug history. Port the screen to match the specification, then keep check 11 as a Rust test. Do not
 declare `AnchorMiss` equivalent to it without running the fixture through both.
+
+#### 2.2.1 Where the port actually landed
+
+The screen now exists as `fibmalloc-sam-tools/src/quote.rs` with a CLI at
+`src/bin/fib-quote-sam.rs` and a gate at `tests/quote_gate_sam.rs`. It is a *separate* engine from
+`citation.rs`'s `AnchorMiss`, deliberately: the two count different things (see the table above) and
+folding them would destroy the only property that makes either checkable. `AnchorMiss` remains a
+soft finding in the coordinate audit; the quote screen is the port of the shell's screen.
+
+Equivalence is proven at the strongest level the interface allows. From `rs-fibmalloc`, which is
+where the runner stands:
+
+| comparison | shell | Rust | result |
+|---|---|---|---|
+| stdout, no `SHOW` | 615 lines | 615 lines | byte-identical |
+| stderr | upstream header | upstream header | byte-identical |
+| merged `> log 2>&1`, as the runner captures | the same line count with `SHOW=1` | the same line count with `--show` | byte-identical |
+| summary line | six numbers | six numbers | identical |
+| durable screen counters | `quote_spans=445 quote_mismatch=104` | same | identical |
+| wall clock | 237 s | 0.57 s | ~415x |
+
+Only the last two rows are stable claims. The first four assert a *relation* between two programs, and that is
+what the port guarantees; the number of lines and the citation totals inside those lines are properties of a
+growing corpus that includes this document, so writing them down here moves them. That is the reason 5.2.1
+exists and the reason the whole-tree gates check invariants and the live shell rather than absolutes. The two
+quote-screen counters are the exception: they held at 445 and 104 across every edit made while writing this
+section, because the prose being added cites C++ coordinates the screen does not check.
+
+Four gates hold the byte-level claim, and they are deliberately split by how durable each comparison is.
+`fixture_parity_sam` runs the shell's own fixture, which is static, so it can be pinned byte for byte.
+`full_tree_parity_sam` checks invariants over the live whole-tree run: the two durable screen counters,
+coverage floors on the inventory counters, agreement between the summary numbers and the events they
+summarise, and the field names parsed back out of the summary text.
+`full_tree_output_matches_captured_shell_log_sam` and `full_tree_show_output_matches_captured_shell_log_sam`
+diff against captures, but only over the quote screen's own durable output, because the rest of a capture is
+citation inventory. Reordering is caught by `show_placement_rule_rejects_a_reorder_and_accepts_the_shell_shape_sam`,
+which plants both the correct and the hoisted ordering, and by `live_shell_subset_parity_sam`, which compares
+against the running shell rather than against a file.
+
+Three things had to be true before any of that could hold, and each was a defect found by measurement
+rather than by reading:
+
+1. **The citation regex does not accept every dotted path.** A line mentioning
+   `target/.harness-baseline-sam/` was being read as citing `target/.h`, which inflated the citation
+   count by one and produced a spurious `ABSENT`. Measured against `grep -oE` directly: the extension
+   dot must be preceded by at least one name character *within its own path segment*, so `/.h:1` and
+   `.h:1` yield nothing while `a.b.h:1` and `a..h:1` both yield a citation. Fixing the segment guard
+   is what took the totals from 3358/123 to 3357/122.
+
+2. **Ordering is `sort -u`'s, not byte order's, and it is load-bearing.** The first sorted candidate
+   decides *which file a coordinate is compared against*, and the sorted doc list decides print order.
+   Byte order and the ambient `en_US.UTF-8` collation disagree on two names that differ only in case,
+   and they disagreed on 8 of 615 output lines on this tree. `sort -u` puts
+   `atomic.hpp:10` before `__backoff.hpp:9`; `LC_ALL=C sort -u` puts them the other way round. So the
+   screen resolves the locale from `LC_ALL`, then `LC_COLLATE`, then `LANG`, maps the POSIX spelling
+   to a BCP-47 tag (`en_US.UTF-8` to `en-US`; a codeset or modifier is dropped rather than silently
+   half-honoured), and runs ICU's collation algorithm with `AlternateHandling::Shifted`. That agrees
+   with `sort -u` on every one of the corpus's 378 multi-citation lines, and on the specific tie classes
+   byte order gets wrong (byte order diverges on 29 of them): the gate
+   `sort_unique_matches_live_sort_over_the_corpus_sam` re-runs the comparison against the live `sort`
+   on every run, so the claim stays a measurement rather than a number that can go stale. The
+   `icu_collator` and `icu_locale` dependencies are pinned with `=` because a
+   minor collation change would move a verdict silently, which is the worst possible failure for a
+   gate. `C`, `POSIX`, and `C.UTF-8` still take plain byte order, because that is what `sort` does
+   there, and a fallback to byte order is available for a locale with no collation data.
+
+   One divergence from glibc is known and deliberately not patched. Where two names are equal once
+   punctuation is ignored, glibc ranks the punctuated spelling first (`a-b.hpp` before `ab.hpp`) while
+   ICU ranks on the unshifted spelling. It cannot be fixed with a byte-order tiebreak, because glibc is
+   not using byte order either (`axyz` sorts before `a-z-y-x` there). No such pair occurs anywhere in
+   the current corpus, so it is recorded rather than guessed at.
+
+3. **The C++ token walk's `lead` is the *immediate* preceding punctuation run, not the span prefix.**
+   The shell recomputes `${tok%%[A-Za-z0-9_]*}` on whatever is left after earlier tokens were consumed.
+   Taking the whole prefix instead makes an earlier `(` look like it belongs to a later token, so
+   `pow2(NEXT_SIZE) and DIRECT_CACHE_BINS` reads as if `DIRECT_CACHE_BINS` were in argument position and
+   the screen reports a fabrication against prose that merely names a macro. This was a real bug in the
+   port, not in the shell: measured with a faithful re-run of the shell's own walk, the last token's lead
+   is a single space. `cxx_tokens` now returns the run, and a gate pins the whole walk.
+
+#### 2.2.2 A hole the port exposed: the failing verdict had no test
+
+`out_of_range` is the only count the shell can fail a build on without an opt-in flag (`exit $((oor > 0))`,
+the last line of the script). It is also the only verdict the port had no test for, for the simple reason
+that the live corpus never produces it: no citation names a resolved file with a coordinate past the end of
+*every* candidate, so `out_of_range=0` in every capture ever taken and no fixture covered it either. A branch
+that has never run can be wrong in either direction and nothing would notice, and "wrong in the reporting
+direction" is the interesting one: an unreported out-of-range coordinate is precisely the defect this check
+exists to catch, which is how the retired `mpsc_free.hpp:490-494` citation survived (citation-check:ignore; see the header of
+`citation.rs`, and note that the `absent` verdicts *do* name files that cannot be found at all, so the zero
+here is about resolved files only).
+
+Two gates now plant it. `out_of_range_needs_the_number_past_every_candidate_sam` puts two files of
+different length under one basename and requires that only a number past *both* is reported, which is the
+`max_lines` over all candidates rather than over the chosen one - the subtlety that makes the check safe to
+fail a build on, since it only ever asserts "wrong whatever the author meant". It also pins that one citation
+with two bad numbers reports once, matching the shell's `break`. And
+`out_of_range_renders_with_single_space_after_the_tag_sam` pins the one place the output tags are not
+uniformly padded: `ABSENT` is followed by seven spaces because the script pads to twelve columns, while
+`OUT_OF_RANGE` is fourteen characters and gets exactly one literal space. A uniform padding rule there would
+read better and break the byte diff.
+
+The shell's `SHOW=1` block sits at `:404-408`, *after* the quote screen closes at `:403`, so a cited-line
+row follows the verdict for its own citation rather than preceding it. The port reproduces that placement,
+and it also reproduces the empty-tail case: the range check is satisfied by the largest candidate but
+`sed -n "${first}p"` reads the chosen one, so `abc_rigor.hpp:128` prints a padded citation, one space, and
+nothing. Trailing whitespace on that row is part of the interface, because the runner captures it.
 
 ### 2.3 Capability the Rust has and the shell lost: the `cgu.0` assumption
 
@@ -229,7 +346,7 @@ directory. `citation.rs` resolves fine in `fib-citation-sam`, through `TOOLS_DIR
 > So the crate is scanned, from here, as a directory outside the root.
 
 Confirmed by running both on the same name: `fib-citation-sam --show citation.rs` resolves to
-`fibmalloc-sam-tools/src/citation.rs` at 2552 lines, unambiguously, where the shell prints
+`fibmalloc-sam-tools/src/citation.rs` unambiguously, where the shell prints
 `ABSENT`. Baseline already had 13 such lines from other documents, so this is established practice,
 not a new mistake, and the Rust engine is strictly more correct here. Path-qualified citations into
 that crate behave differently again, see 4.3.
@@ -250,7 +367,7 @@ So for all three quality stages the tools crate is invisible:
 
 | stage | command | reaches |
 |---|---|---|
-| test | `cargo test --workspace --all-targets` | `fibmalloc-core` only: 376 + 11 + 11 = 398. The other 188 across six gate suites never run |
+| test | `cargo test --workspace --all-targets` | `fibmalloc-core` only: 376 + 11 + 11 = 398. The other 230 across seven gate suites never run |
 | clippy | `cargo clippy --workspace --all-targets -- -D warnings` | `fibmalloc-core` only |
 | clippy-cold | same in a fresh target dir | `fibmalloc-core` only |
 | fmt | `cargo fmt -p fibmalloc-core -- --check` | one named package, by design |
@@ -507,21 +624,67 @@ logic, and the gate is built on the runner's own output rather than on invented 
 | killed versus failed | ported | 137 to SIGKILL, 143 to SIGTERM, and a nonzero exit that is not a signal stays a failure |
 | both summary lines | ported | byte-for-byte against the real `=== assertions: ... ===` and `PIPELINE_COMPLETE ...` |
 | fatal versus reported-only fields | ported | `fmt` drift cannot fail a run, and perturbing each of the 15 fatal fields alone does |
+| quote screen (gap G2) | ported, byte-exact | `quote_gate_sam`: fixture verdicts, whole-tree invariants, live-shell subset diff, the capture diffs over durable output, and an `#[ignore]` whole-tree live diff that passes; see 2.2.1 |
 | subprocess orchestration | not ported | needs the `fib-gates-sam` binary, step 4 |
-| quote screen, locks, arena | not ported | steps 2 and 3, gaps G2, G3, G13 |
+| locks, arena ledger, generator | not ported | steps 2 and 3, gaps G3, G13 |
 
-21 tests in `runner_gate_sam`, and the crate holds 188 across all six suites.
+21 tests in `runner_gate_sam`, and the crate holds 230 across all seven suites (228 run, 2 ignored
+surveys: the whole-tree live citation diff here and the drift count in `citation_gate_sam`).
 
 1. Land the two missing stages first, `doc` and `feature-run-batch`, as Rust, because they are
-   the only checks catching three real failures right now. Highest value, lowest risk.
-2. Port `locks-sam.sh` board, then `pins`, then `orphan-modules`. Self-contained, no parity debate.
-3. Port the quote screen against the `quote-selftest-sam.md` fixture. Keep check 11's assertions.
+   the only checks catching three real failures right now. Highest value, lowest risk. Done.
+2. Port the quote screen against the `quote-selftest-sam.md` fixture, keeping check 11's assertions.
+   Done, and it went further than the step asked: the whole `:331-408` screen is ported, not just the
+   fixture-visible part, and parity is proved against the live shell rather than only the fixture.
+   See 2.2.1.
+3. Port `locks-sam.sh` board, then `pins`, then `orphan-modules`. Self-contained, no parity debate.
 4. Build `fib-gates-sam`, a Rust runner that runs all sixteen checks in the same order, emits the
    same `=== assertions: ... ===` and `PIPELINE_COMPLETE ...` shapes, keeps per-stage log paths,
    exit codes and durations, and preserves the killed-versus-failed distinction.
-5. Compare old and new on the same tree. Record both in this document.
+5. Compare old and new on the same tree. Record both in this document. Done for the quote screen.
 6. Delete the shell and python, and repair the 17 line citations plus 135 filename mentions
-   counted in 5.4.
+   counted in 5.4. Not done for `check-citations-sam.sh`; see 5.2.1 for what stands in the way.
+
+### 5.2.1 What retiring the citation script depends on
+
+The quote screen is equivalent, so it is not the blocker. Two things are, and both are about the
+*shape* of the retirement rather than the correctness of the port:
+
+- **The script is its own oracle.** `SELFTEST=1` re-runs it over `quote-selftest-sam.md` and asserts
+  the fixture counts and the specific names (`check-citations-sam.sh:113-145`). The port reproduces
+  all of it as `fixture_parity_sam`, so this dependency disappears with the script; it is listed
+  because deleting the script silently deletes a test if the port had not covered it.
+- **The corpus contains the harness.** `default_docs` screens `docs-sam/**.md` and
+  `fibmalloc-core/src/**.rs`, and those are the files a port writes to. Editing this document moves
+  the totals: adding 15 citations to section 2 moved the first line from 3357 citations with 122 absent
+  to 3372 with 129 while leaving `quote_spans=445 quote_mismatch=104` untouched. So any
+  whole-tree gate that pins absolute totals is a gate that fails on documentation work, which trains
+  people to skip it. `citation_gate_sam` already reached that conclusion and made its drift count
+  `#[ignore]` for exactly this reason.
+
+  This one is now handled. The quote gates are stated as invariants that hold under corpus growth (the
+  durable screen counters pinned, the inventory counters floored, and every summary number required to
+  equal the count of the events it claims to summarise), plus byte parity against the *live* shell on a
+  bounded four-document subset that runs on every invocation, with the full-tree live diff kept as a
+  survey you select explicitly. The subset exists because a whole-tree shell run measures 4 m 11 s on
+  this box against 0.57 s for the port, so comparing against the live oracle has to be scoped to be
+  affordable in a suite; one `SHOW=1` run of the subset yields both the plain and the merged log, since
+  dropping the indented `SHOW` rows reproduces the plain stream exactly.
+
+  The whole-tree live comparison exists as `full_tree_live_parity_sam` and is selected explicitly:
+
+  ```sh
+  cargo test -p fibmalloc-sam-tools --release --test quote_gate_sam -- \
+      full_tree_live_parity --ignored --nocapture
+  ```
+
+  It passes on the current tree: the merged `SHOW` log and the canonicalised upstream header are
+  byte-identical to the running shell's. With that, neither dependency above blocks retirement any more.
+  What is left before deleting `check-citations-sam.sh` is wiring, not proof: `run-gates-sam.sh:263` runs
+  the script under `SELFTEST=1` and `:289` captures its log, and both have to point at
+  `fib-quote-sam` first, since `run-gates-sam.sh` is itself still a shell script that this port has not
+  replaced (gap G1). Deleting the checker while the runner calls it would break the pipeline rather than
+  retire a gate.
 
 ### 5.3 On "no more shell or python"
 
