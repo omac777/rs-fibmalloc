@@ -681,8 +681,8 @@ The quote screen is equivalent, so it is not the blocker. Two things are, and bo
   It passes on the current tree: the merged `SHOW` log and the canonicalised upstream header are
   byte-identical to the running shell's. With that, neither dependency above blocks retirement any more.
   The remaining step was wiring, not proof, and the wiring is now done: the runner builds the port in a
-  `quote-build` stage, runs `fib-quote-sam --selftest` at `run-gates-sam.sh:355` and `fib-quote-sam --full`
-  at `run-gates-sam.sh:399`, and the shell script is no longer called from anywhere in the harness.
+  `quote-build` stage, runs `fib-quote-sam --selftest` at `run-gates-sam.sh:368` and `fib-quote-sam --full`
+  at `run-gates-sam.sh:412`, and the shell script is no longer called from anywhere in the harness.
 
   What still blocks deleting `check-citations-sam.sh` is a coupling found while doing that rewiring.
   `check-bare-citations-sam.sh:69` reads `cite_re` out of that file with `sed` rather than duplicating it,

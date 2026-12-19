@@ -206,7 +206,7 @@ docs-sam/                the analysis this port is built from
 real Rust APIs, so the checker is the same language as the code it audits and its own logic is testable
 rather than shell-quoted. This is a correctness rule, not a style preference: a checker in a second language
 is a second place for a defect to live, and these shell checkers have already produced one misreport that is
-documented in the runner itself - `run-gates-sam.sh:439-444` records that a checker killed by a signal
+documented in the runner itself - `run-gates-sam.sh:452-457` records that a checker killed by a signal
 returned rc=137, which the old `else` arm mapped onto "out-of-range citation(s)", sending a lane hunting for
 violations that did not exist in the log.
 
@@ -221,7 +221,7 @@ The migration is partly done and this README states which part:
   superseded: each Rust gate header names the shell script it replaced, and `topology_gate_sam.rs:1` is
   literally `// Rust replacement for the retired scripts/check-topology-footprint-sam.sh`. The files were never
   deleted, so `run-gates-sam.sh` still invokes them and their return codes are still in the `FAIL` loop at
-  `run-gates-sam.sh:598`. This tree therefore audits citations and footprint twice, once in shell and once in
+  `run-gates-sam.sh:611`. This tree therefore audits citations and footprint twice, once in shell and once in
   Rust, and **either** implementation can turn a green build red. That is the concrete cost of the duplication:
   a bug in a checker that is supposed to be retired is still a build failure. `locks-sam.sh` is lane-claim
   coordination, not an audit, and has no Rust equivalent yet.
@@ -465,8 +465,8 @@ is costed. It also states what did not get better.
 * **Exit status as a type, not a string to interpret.** `fib-citation-sam.rs:16-21` documents `0` clean, `1`
   hard findings, `2` the audit did not run, and keeps the third case separate because "checked and clean" and
   "did not check" read identically at a terminal. A shell stage can only hand back an integer, so the runner
-  re-derives the rest from log text: `CITE_CHECKED` at `run-gates-sam.sh:402` is one of nine such scraping
-  passes. One inference was wrong, and the comment that fixes it says so: `run-gates-sam.sh:439-444` records that
+  re-derives the rest from log text: `CITE_CHECKED` at `run-gates-sam.sh:415` is one of nine such scraping
+  passes. One inference was wrong, and the comment that fixes it says so: `run-gates-sam.sh:452-457` records that
   a stage killed by a signal is not a stage that found violations, because the old `else` arm mapped every
   nonzero rc except 2 onto `OUT_OF_RANGE`, so a 137 from `SIGKILL` read as a citation failure and sent a lane
   hunting for violations the log did not contain. A signal death and a violation are different variants here, so
