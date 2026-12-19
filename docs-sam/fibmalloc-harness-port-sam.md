@@ -639,7 +639,7 @@ because it turns a recoverable stale-catalogue failure into a dead end.
 ### 4.6 A vacuity guard written as `grep -c ... || echo 0` cannot fire
 
 Found while adding the `gate_clippy` stage, and it applies to the pre-existing `clippy-cold` stage too. The
-file warns against exactly this at `run-gates-sam.sh:68`, and then both `Checking` counters were written that
+file warns against exactly this at `run-gates-sam.sh:68`, and then both lint-unit counters were written that
 way anyway:
 
     cold_linted=$(grep -cE "^ *Checking " "$COLD_LOG" || echo 0)
@@ -669,6 +669,36 @@ is not a syntax error and is not wrong most of the time: it fails only in the ze
 rare branch. The `grep -c` quirk is already spelled out at `run-gates-sam.sh:68`, yet the two counters written
 after it, `cold_linted` and `GCLIPPY_UNITS`, ignored it, which is the case for running the lint rather than
 reading it.
+
+### 4.7 `cargo test` fails fast per target, so one failing suite hides the suites behind it
+
+The first run of `gate_tests` proved the stage works and immediately showed it was under-reporting. A quote
+parity test failed, and the stage said `202 passing` rather than `245 passing`, because cargo stops starting
+test binaries after the first target fails. The log had five `Running tests/...` lines instead of seven: the
+suites that exercise the runner contract and the footprint gate never executed, and nothing in the stage said
+so. `GATE_PASSED` was a true count of the tests that ran and a false count of the tests that gate.
+
+Two changes, and both are needed because they fail in different directions. `--no-fail-fast` makes the run
+complete, so a failure in one suite no longer suppresses the evidence from six others; that is what makes the
+`4 failed of 202 passing` line list all seven suites' verdicts instead of truncating. The binary-count guard
+makes an incomplete run a violation rather than a smaller pass, which covers what `--no-fail-fast` cannot:
+a crate that fails to compile starts zero binaries, and a stage that only sums `test result:` lines reports
+`0 passed, 0 failed` and looks like a build problem rather than a checked-nothing problem.
+
+The total-based floor that already existed almost caught this and did not: 202 clears a floor of 200. A floor
+sized to a test total is also self-defeating, since it has to be re-tuned every time a test is added and
+degrades into a number chosen to pass. The binary count is a lower bound of seven instead. Masking can only
+ever reduce it, so a bound is enough to catch the failure mode, and adding an eighth suite cannot produce a
+false violation; it just means the bound and the prose below both want raising, which is the right way for a
+new gate to announce itself.
+
+Verified against both logs on disk: the masked run counts 5 and is refused, the complete run counts 7 and
+reports `ok, 245 passed, 0 failed, 7/7 binaries`. Extracting the pattern against real cargo output mattered
+more than it sounds like it should - the first version anchored on `Running <path>/tests/...` and matched
+nothing, because cargo prints `Running tests/x.rs`. That version would have reported 0 of 7 on every run,
+which fails loudly rather than silently, but only because the guard was checked against real output instead of
+against an assumption about the format. A guard written against a guessed log format is the checked-nothing
+bug in a new costume.
 
 ## 5. The port
 

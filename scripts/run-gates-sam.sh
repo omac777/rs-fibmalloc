@@ -707,13 +707,18 @@ else
   # committing, where HEAD==tree makes it compare every coordinate rather than none.
   GATES_RAN=1
   FIBMALLOC_REPO="$PROJECT_DIR" FIBMALLOC_RLIB="$RLIB_PATH" \
-    cargo test --offline --release --manifest-path "$GATES_SRC/Cargo.toml" -j $JOBS \
+    cargo test --offline --release --no-fail-fast --manifest-path "$GATES_SRC/Cargo.toml" -j $JOBS \
       -- --skip gate_drift_against_head_sam > "$GATE_LOG" 2>&1
   GATES_RC=$?
   # Denominator, so `gate_tests=0` cannot be read as a pass when the filter matched nothing.
   GATE_SUM=$(sed -e 's/\x1b\[[0-9;]*m//g' "$GATE_LOG" | awk -F'[ ;]+' '/^test result:/{for(i=1;i<=NF;i++){if($i=="passed")p+=$(i-1);if($i=="failed")f+=$(i-1)}}END{print p+0" "f+0}')
   GATE_PASSED=${GATE_SUM% *}
   GATE_FAILED=${GATE_SUM#* }
+  # How many gate binaries actually executed. cargo stops at the first failing test target unless asked
+  # otherwise, so a suite that fails can mask the suites behind it: the first such run reported 202 passing
+  # and simply never ran runner_gate_sam or topology_gate_sam. Counting targets catches that at any total.
+  GATE_BINS=$(sed -e 's/\x1b\[[0-9;]*m//g' "$GATE_LOG" | grep -oE 'Running +tests/[a-z_]+_gate_sam\.rs' | tr -d ' ' | sort -u | wc -l)
+  GATE_BINS=${GATE_BINS:-0}
   if [ "$GATES_RC" -ge 128 ]; then
     # A killed suite finished nothing; its findings are unknown rather than clean.
     say "    gate_tests -> ABORTED, cargo test died on signal $((GATES_RC - 128)) (rc=$GATES_RC); NO conclusion."
@@ -730,6 +735,12 @@ else
       grep -E '^(test .* FAILED|failures:|error\[|error:)' "$GATE_LOG" | head -20 | sed -e 's/^/      /' | tee -a "$SUMMARY"
     fi
     GATES_RC=1
+  elif [ "$GATE_BINS" -lt 7 ]; then
+    # Seven gate suites exist. Fewer than seven ran, so the count below describes a partial sweep even if it
+    # is large enough to clear the floor, and a partial sweep is not evidence about the suites it skipped.
+    say "    gate_tests -> VIOLATION, only $GATE_BINS of 7 gate binaries ran (fail-fast or a build error masked the rest)"
+    printf '%s\n' "GATE SUITES PARTIAL: $GATE_BINS of 7 binaries ran" >> "$SUMMARY"
+    GATES_RC=1
   elif [ "${GATE_PASSED:-0}" -lt 200 ]; then
     # The suites total over 240 tests. A run that reports far fewer means a filter or a compile skip quietly
     # narrowed the scope, which is the checked-nothing failure mode this harness keeps having to relearn.
@@ -737,7 +748,7 @@ else
     printf '%s\n' "GATE SUITES SUSPECT: only $GATE_PASSED passed" >> "$SUMMARY"
     GATES_RC=1
   else
-    say "    gate_tests -> ok, $GATE_PASSED passed, $GATE_FAILED failed (drift-vs-HEAD excluded by design)"
+    say "    gate_tests -> ok, $GATE_PASSED passed, $GATE_FAILED failed, $GATE_BINS/7 binaries (drift-vs-HEAD excluded by design)"
   fi
 fi
 
