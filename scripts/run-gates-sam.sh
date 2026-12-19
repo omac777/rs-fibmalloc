@@ -136,7 +136,7 @@ rm -rf "$SCRATCH/fibclippy-cold-sam"
 # lint failure in a member crate would leave this stage green while proving nothing about that member.
 CARGO_TARGET_DIR=$SCRATCH/fibclippy-cold-sam cargo clippy --workspace --all-targets -j $JOBS -- -D warnings > "$COLD_LOG" 2>&1
 COLD_RC=$?
-cold_linted=$(grep -cE "^ *Checking " "$COLD_LOG" || echo 0)
+cold_linted=$(grep -cE "^ *Checking " "$COLD_LOG" 2>/dev/null || true); cold_linted=${cold_linted:-0}
 say "    clippy-cold -> rc=$COLD_RC units_checked=$cold_linted"
 if [ "$cold_linted" -eq 0 ]; then
   say "    CLIPPY-COLD: VIOLATION, nothing was checked, so a clean result proves nothing"
@@ -761,7 +761,8 @@ else
     cargo clippy --offline --release --manifest-path "$GATES_SRC/Cargo.toml" --all-targets -j $JOBS \
       -- -D warnings > "$GCLIPPY_LOG" 2>&1
   GATE_CLIPPY=$?
-  GCLIPPY_UNITS=$(grep -cE '^ *Checking ' "$GCLIPPY_LOG" || echo 0)
+  GCLIPPY_UNITS=$(grep -cE '^ *Checking ' "$GCLIPPY_LOG" 2>/dev/null || true)
+  GCLIPPY_UNITS=${GCLIPPY_UNITS:-0}
   if [ "$GCLIPPY_UNITS" -eq 0 ]; then
     say "    gate_clippy -> VIOLATION, nothing was checked, so a clean result proves nothing"
     GATE_CLIPPY=1

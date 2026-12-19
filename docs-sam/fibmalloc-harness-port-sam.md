@@ -636,6 +636,40 @@ ported against the real path, or those two instructions are retargeted in the co
 script. A "run this to fix it" pointer at something that cannot run is worse than no generator,
 because it turns a recoverable stale-catalogue failure into a dead end.
 
+### 4.6 A vacuity guard written as `grep -c ... || echo 0` cannot fire
+
+Found while adding the `gate_clippy` stage, and it applies to the pre-existing `clippy-cold` stage too. The
+file warns against exactly this at `run-gates-sam.sh:68`, and then both `Checking` counters were written that
+way anyway:
+
+    cold_linted=$(grep -cE "^ *Checking " "$COLD_LOG" || echo 0)
+
+`grep -c` prints the `0` itself *and* exits nonzero when it matched nothing, so the `||` branch runs on top
+of output grep already produced. The assignment captures both: `"0\n0"`. The guard below it then fails in
+the one situation it exists for:
+
+    [ "0\n0" -eq 0 ]   # bash: integer expression expected -> the test is false -> no violation
+
+A silent error makes `[` evaluate false, so "nothing was checked" was reported as checked-and-clean. This
+is the checked-nothing defect in its purest form: the guard, not the check, was the thing that never ran.
+The fix is what `run-gates-sam.sh:70` already does for the error and warning counts - `|| true` keeps the
+number grep printed, and `${var:-0}` covers the case where nothing was printed at all:
+
+    GCLIPPY_UNITS=$(grep -cE '^ *Checking ' "$GCLIPPY_LOG" 2>/dev/null || true)
+    GCLIPPY_UNITS=${GCLIPPY_UNITS:-0}
+
+Both sites are fixed. Verified by extracting the guard: on a log with no `Checking` line it now fires, on a
+log with two it counts 2 and stays silent, and the old form is shown above doing neither. `clippy-cold`
+reports `units_checked=1` before and after the change, which is expected rather than suspicious: the workspace
+has one lintable member, and the fallback branch is only reached at zero matches, so a nonzero count cannot
+be affected by the fix. Measured behaviour is otherwise unchanged.
+
+Only two sites had it, and one of them (`cold_linted`) predates G12. The pattern is easy to miss because it
+is not a syntax error and is not wrong most of the time: it fails only in the zero-match case, which is the
+rare branch. The `grep -c` quirk is already spelled out at `run-gates-sam.sh:68`, yet the two counters written
+after it, `cold_linted` and `GCLIPPY_UNITS`, ignored it, which is the case for running the lint rather than
+reading it.
+
 ## 5. The port
 
 ### 5.1 Rule
@@ -658,7 +692,7 @@ logic, and the gate is built on the runner's own output rather than on invented 
 | orphan module detection | ported | catches an undeclared file, accepts `pub(crate)`, scoped and path-attribute declarations |
 | killed versus failed | ported | 137 to SIGKILL, 143 to SIGTERM, and a nonzero exit that is not a signal stays a failure |
 | both summary lines | ported | byte-for-byte against the real `=== assertions: ... ===` and `PIPELINE_COMPLETE ...` |
-| fatal versus reported-only fields | ported | `fmt` drift cannot fail a run, and perturbing each of the 15 fatal fields alone does |
+| fatal versus reported-only fields | ported | `fmt` and `gate_fmt` drift cannot fail a run, and perturbing each of the 17 fatal fields alone does |
 | quote screen (gap G2) | ported, byte-exact | `quote_gate_sam`: fixture verdicts, whole-tree invariants, and the capture diffs over durable output (byte parity against the live shell was established before retirement and is now preserved transitively); see 2.2.1 |
 | subprocess orchestration | not ported | needs the `fib-gates-sam` binary, step 4 |
 | locks, arena ledger, generator | not ported | steps 2 and 3, gaps G3, G13 |
