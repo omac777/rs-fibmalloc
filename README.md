@@ -401,8 +401,8 @@ submodule.
 That is a dependency decision, not tidiness. Those tools need `regex`, `nom`, and `walkdir`, and the allocator
 must ship with `libc` and nothing else, so the two cannot be the same crate. `scripts/run-gates-sam.sh` here
 still runs the library's own stages: test, clippy, the cold clippy pass, `cargo doc`, the rustfmt drift check,
-the rlib footprint proof, the linker evidence and banner checks, the feature-profile builds, and the
-citation stages driven by the shell checkers listed in §Harness language.
+the rlib footprint proof, the linker evidence and banner checks, the feature-profile builds, the citation screens
+now run by `fib-quote-sam` and `fib-bare-sam`, and the gate suites themselves via `gate_tests`, `gate_clippy`.
 
 The dependency points one way: `fibmalloc-sam-tools` depends on `fibmalloc-core`, never the reverse. The
 tools read the library's real type layout rather than restating its constants, so a constant that moves in
