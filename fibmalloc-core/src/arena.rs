@@ -5970,6 +5970,114 @@ impl Arena {
             self.state.drop_spare();
         }
     }
+
+    /// Return a block to the arena, `pop` (`:1091`-`:1108`).
+    ///
+    /// ```cpp
+    /// bool
+    /// pop(byte *p) noexcept
+    /// {
+    ///   __fib_gate::owner access{ __gate };
+    ///   return !p || release(p, 0, false);
+    /// }
+    ///
+    /// bool
+    /// pop(chunk c) noexcept
+    /// {
+    ///   __fib_gate::owner access{ __gate };
+    ///   return !c.ptr || release(c.ptr, c.len, false);
+    /// }
+    ///
+    /// bool
+    /// pop(byte *p, usize n) noexcept
+    /// {
+    ///   return pop({ p, n });
+    /// }
+    /// ```
+    ///
+    /// This is one of the two places the port's gate proof becomes a real value rather than a document. The
+    /// module doc (`arena.rs:66`) has `Arena` own the gate and its methods take `(&mut ArenaState, &Owner<'_>)`;
+    /// [`ArenaState::release`] is deliberately gate-free, and its deviation note (`arena.rs:5156`-`:5165`) says
+    /// the token appears when U8 adds the free entry points. It appears here: `_access` is acquired before any
+    /// field is touched and held until `release` returns, which is the same scope the C++ opens at `:1093` and
+    /// `:1100`. The token is re-entrant (`gate.rs:326`), so a caller already holding the gate nests rather
+    /// than deadlocks. The plan's §9 chain table records `resize` reaching `pop` at `:1192` and `:1215` that
+    /// way, and `Owner::new` is where the re-entry test happens.
+    ///
+    /// # Deviations
+    ///
+    /// 1. The three C++ overloads collapse into one Rust function, because they differ only in the pointer and
+    ///    length pair they hand `release`: `pop(byte*)` passes `0` for the length (`:1095`), `pop(chunk)` passes
+    ///    `c.len` (`:1102`), and `pop(byte*, usize)` builds the chunk and forwards (`:1107`-`:1108`). A single
+    ///    `claimed` parameter expresses all three, so callers that have a chunk pass `c.ptr, c.len` and callers
+    ///    that have a bare pointer pass `p, 0`. This is the name-collapse the lane ledger already describes
+    ///    (`docs-sam/fibmalloc-arena-lane-sam.md:2570`).
+    /// 2. `!p ||` becomes the early return `if p.is_null() { return true; }`, keeping upstream's short-circuit:
+    ///    a null pointer is reported as a successful no-op, `release` is not called, and the gate stays held
+    ///    only for the duration of the null test.
+    /// 3. `#[must_use]` is added where upstream has no `[[nodiscard]]`. Upstream can drop the result silently; a
+    ///    Rust caller that ignores a `bool` free-acceptance answer would usually be wrong, and the lint is the
+    ///    only place the port can express "the caller has to look at this". [`ArenaState::release`] already
+    ///    carries it for the same reason.
+    #[must_use]
+    pub fn pop(&mut self, p: *mut u8, claimed: usize) -> bool {
+        // `:1093`, `:1100`. The owner scope is opened before the null test, so both upstream arms are inside it.
+        let _access = self.gate.acquire();
+        // Deviation 2. `:1095`/`:1102`: `!p || ...`, null is success without a release call.
+        if p.is_null() {
+            return true;
+        }
+        // `:1095`/`:1102`. `retire` is false, `range` is none, so `release` resolves the region itself (`:718`).
+        self.state.release(p, claimed, false, None)
+    }
+
+    /// Return a block to the arena and retire it, `ts_pop` (`:1111`-`:1128`).
+    ///
+    /// ```cpp
+    /// bool
+    /// ts_pop(byte *p) noexcept
+    /// {
+    ///   __fib_gate::owner access{ __gate };
+    ///   return p && release(p, 0, true);
+    /// }
+    ///
+    /// bool
+    /// ts_pop(chunk c) noexcept
+    /// {
+    ///   __fib_gate::owner access{ __gate };
+    ///   return c.ptr && release(c.ptr, c.len, true);
+    /// }
+    ///
+    /// bool
+    /// ts_pop(byte *p, usize n) noexcept
+    /// {
+    ///   return ts_pop({ p, n });
+    /// }
+    /// ```
+    ///
+    /// The `ts_` prefix is upstream's thread-safe spelling, and it marks the difference in the *third* argument
+    /// rather than in any locking: `pop` passes `retire = false` (`:1095`, `:1102`) and `ts_pop` passes
+    /// `retire = true` (`:1115`, `:1122`), which is the flag [`ArenaState::release`] threads through to the
+    /// window accounting at `:807`. Both take the same owner scope, because ownership of the gate is not what
+    /// distinguishes them.
+    ///
+    /// # Deviations
+    ///
+    /// 1. Same overload collapse as [`Self::pop`]'s deviation 1.
+    /// 2. `p &&` becomes the early return `if p.is_null() { return false; }`. Note the polarity flip against
+    ///    `pop`: a null pointer is a *failure* for `ts_pop` (`:1115`) and a success for `pop` (`:1095`), and the
+    ///    two must not be made to agree.
+    /// 3. `#[must_use]` for the reason [`Self::pop`]'s deviation 3 gives.
+    #[must_use]
+    pub fn ts_pop(&mut self, p: *mut u8, claimed: usize) -> bool {
+        // `:1113`, `:1120`.
+        let _access = self.gate.acquire();
+        // Deviation 2. `:1115`/`:1122`: `p && ...`, null is refused without a release call.
+        if p.is_null() {
+            return false;
+        }
+        self.state.release(p, claimed, true, None)
+    }
 }
 
 impl Default for Arena {

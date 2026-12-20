@@ -9516,3 +9516,74 @@ fn release_spare_drops_the_retained_mapping() {
     assert!(a.state.spare.base.is_null(), "idempotent");
     unsafe { drain_windows(&mut a.state) };
 }
+
+// U8a: the public free-entry surface. `pop` (`arena.hpp:1091`-`:1108`) and `ts_pop` (`:1111`-`:1128`) are the
+// gate-owning wrappers the plan names as "where the token appears" (`arena.rs:5165`). Each collapses upstream's
+// three overloads into one Rust function (see the deviation notes on the methods), so what can be tested here is
+// the wrapper's own behaviour, not `ArenaState::release`'s internals, which U6 already covered.
+//
+// Deliberately profile-robust: none of these reads a field whose value changes under `run-batch` (batch adoption
+// changes how many pages a window claim maps, `runs.hpp:261`-`:270`), so they pass in the default and the
+// `--all-features` profiles alike. They assert on the grant `allocate` returns, the booleans `pop`/`ts_pop`
+// report, and the gate flag, none of which depend on magazine sizing.
+
+#[test]
+fn pop_and_ts_pop_disagree_on_null_in_the_upstream_direction() {
+    // `:1095` is `!p || release(...)`: null frees successfully. `:1115` is `p && release(...)`: null is refused.
+    // The two short-circuit before the release call, so neither may boot a fresh arena. This is the polarity flip
+    // the methods' deviation 2 warns against "fixing" into agreement.
+    let _s = serialise();
+    for n in [0usize, 4096] {
+        let mut a = Arena::new();
+        assert!(a.pop(core::ptr::null_mut(), n), "`:1095`/`:1102` treat null as success (n={n})");
+        assert!(!a.state.provisioned, "null pop must not reach `release`, so no boot");
+        assert!(
+            !a.ts_pop(core::ptr::null_mut(), n),
+            "`:1115`/`:1122` treat null as failure (n={n})"
+        );
+        assert!(!a.state.provisioned, "and null ts_pop must not boot either");
+        // The wrapper must not leave the owner scope it opened at `:1093`/`:1113` held.
+        assert!(!a.gate.is_active(), "the owner guard unwinds on both null paths");
+    }
+}
+
+#[test]
+fn pop_returns_an_owned_grant_and_reports_it_back_as_not_ours() {
+    // A real small grant, freed through the `pop(byte*)` spelling (`claimed` = 0, `:1095`). `release` returns
+    // true on acceptance (`:729`-`:819`) and false once the slot is no longer live, which is the double-free
+    // answer U6's `has(slot)` test at `arena.rs:5237` produces. The grant size is the class-0 small result
+    // (`allocate(FIB_UNIT - 1)` -> len 4096 per `allocate_tier_boundaries_are_exclusive_then_inclusive`), which
+    // does not depend on the profile, so it is safe to witness here.
+    let _s = serialise();
+    let mut a = Arena::new();
+    let c = a.allocate(FIB_UNIT - 1);
+    assert!(!c.ptr.is_null(), "the arena must serve a small request");
+    assert_eq!(c.len, 4096, "measured class grant for n=4095");
+    assert!(a.pop(c.ptr, 0), "`:1095` accepts a pointer it owns");
+    assert!(!a.gate.is_active(), "`:1093` owner scope closes when `pop` returns");
+    assert!(!a.pop(c.ptr, 0), "a second free of the same slot is refused");
+    assert!(!a.gate.is_active(), "even on the refusal path the guard unwinds");
+    unsafe { drain_windows(&mut a.state) };
+}
+
+#[test]
+fn ts_pop_retires_an_owned_grant_and_rejects_a_foreign_pointer() {
+    // `ts_pop` differs from `pop` only in `retire = true` (`:1115`/`:1122`), so its own wrapper behaviour is the
+    // same accept/refuse answer plus the null polarity the previous test pins. A heap pointer that is not in any
+    // region must come back false from `release`'s ownership check (`:719`), reached through the wrapper.
+    let _s = serialise();
+    let mut a = Arena::new();
+    let c = a.allocate(FIB_UNIT - 1);
+    assert!(!c.ptr.is_null());
+    assert!(a.ts_pop(c.ptr, c.len), "`:1122` accepts a chunk it owns");
+    assert!(!a.gate.is_active(), "owner scope closed");
+
+    // A live foreign allocation: not null, not ours. `lookup` may or may not resolve it, but `release`'s owner
+    // comparison (`:719`) rejects it either way, so the wrapper reports false.
+    let mut foreign = 0u8;
+    let fp = &mut foreign as *mut u8;
+    assert!(!a.ts_pop(fp, 0), "a pointer outside every reservation is refused (`:719`)");
+    assert!(!a.pop(fp, 0), "and `pop` refuses it too, distinct from its null-success arm");
+    assert!(!a.gate.is_active(), "no path here leaks the owner scope");
+    unsafe { drain_windows(&mut a.state) };
+}
