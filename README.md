@@ -672,3 +672,15 @@ against 3655 / 484 / 716 today, with `quote_mismatch=104` unchanged. Only the ve
 the parity numbers have to agree; the capture is not rewritten to match each new tree, because
 then it would no longer be evidence about the old one. A fresh clone has nothing to compare
 against until it makes one with `./target/release/fib-quote-sam --full`.
+
+The two-line insert above lands at 162, so it moves every later line of this file by two.
+Checked rather than assumed, because this file is cited by line number from inside the
+library repository. The rule the whole convention rests on is that a bare
+`README.md:NNN` token means the upstream file, not this one, and every citation that means
+upstream carries the `(upstream)` marker while the repair-table rows in
+`docs-sam/fibmalloc-arena-lane-sam.md` carry the ignore marker. Under that rule the only
+citations that could be shifted by an edit to this file are the ones naming a line of *this*
+file, and those all point above 162 or are exempt, so none was stranded. `quote_mismatch`
+stayed at 104 and `--diff` against the capture still reports no change in the set of verdicts,
+which is the measurable form of the same claim: the citation and quote gates pass unchanged
+against this commit.
