@@ -159,7 +159,9 @@ to observe; `batch_refill_adopts_a_whole_word_only_when_empty` (`runs_test.rs:43
 The seven Rust gate suites live in the workspace repository, not here, and all pass against this commit:
 `citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 38, `disasm_gate_sam` 13, `topology_gate_sam` 16,
 `mutate_gate_sam` 82, `quote_gate_sam` 60, `runner_gate_sam` 27 - 263 passed, 0 failed, 1 ignored. The library
-workspace runs 414 (392 + 11 + 11), so a full run across both is 677 passed, 0 failed, 1 ignored.
+workspace runs 414 in debug (392 + 11 + 11) and 412 in release (390 + 11 + 11), so a run across both repos
+is 677 passed, 0 failed, 1 ignored in debug and 675 in release; the two integration binaries and the gate
+suites are 11, 11 and 263 in either profile, so the whole gap is the lib target's 2 cfg-gated tests.
 
 ## Dependencies
 
