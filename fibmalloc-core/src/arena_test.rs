@@ -9587,3 +9587,543 @@ fn ts_pop_retires_an_owned_grant_and_rejects_a_foreign_pointer() {
     assert!(!a.gate.is_active(), "no path here leaks the owner scope");
     unsafe { drain_windows(&mut a.state) };
 }
+
+// ---------------------------------------------------------------------------
+// U8b: the queue entry points - `Arena::push`, `ArenaState::hot_pop`,
+// `ArenaState::hint_pop`, `ArenaState::pop_known`, `ArenaState::containing_block`.
+//
+// Every expected value below was measured against this build, not reasoned out
+// from the C++, and three of them contradict what the C++ first suggests: a
+// `pop` straight after a successful `hot_pop` returns *false* (`:731` refuses
+// before `:738` clears hot), `allocate` already stamps the hint tag, so
+// `hint_pop` hits a fresh grant without any test-side `remember_hint`, and a
+// direct `pop_known` parks the region in `direct_cache` instead of unmapping it.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn hot_pop_accepts_only_the_outstanding_slot() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let c = a.allocate(64);
+        let (_, _, run) = whole_grant(&a.state, &c);
+        let slot = usize::try_from((*run).index(c.ptr)).unwrap_or(usize::MAX);
+        let cap = usize::try_from((*run).capacity).unwrap_or(0);
+
+        // `arena.rs:5583` - a foreign address is refused and changes nothing.
+        let foreign = (c.ptr as usize + 64) as *mut u8;
+        assert!(!a.state.hot_pop(foreign), "only hot.ptr is the hot slot");
+        assert!(!a.state.hot.available, "a refused pop leaves available alone");
+        assert_eq!(a.state.hot.ptr, c.ptr, "a refused pop leaves the address alone");
+
+        // `arena.rs:5589` - `!hot.available` is part of the test, and a grant from
+        // `allocate` is *outstanding*, so available is already false here: the
+        // pointer matches, so this is the hit, not a refusal.
+        assert_eq!(a.state.hot.ptr, c.ptr, "allocate adopted the grant into hot");
+        assert!(!a.state.hot.available, "an outstanding grant is not available");
+        assert!((*run).has(slot), "the slot is live before the pop");
+        assert!(a.state.hot_pop(c.ptr), "the outstanding slot is accepted");
+        assert!(a.state.hot.available, "an accepted slot is armed for reuse");
+        assert!(!(*run).has(slot), "the free bit moved");
+        assert_eq!(
+            slot,
+            usize::try_from(a.state.hot.slot).unwrap_or(usize::MAX),
+            "hot.slot is the run's index"
+        );
+
+        // `arena.rs:5589` again - armed means nobody holds it, so a second pop of
+        // the same address is refused.
+        assert!(!a.state.hot_pop(c.ptr), "an armed slot has no holder");
+        assert!(a.state.hot.available, "the refusal changed nothing");
+
+        // `arena.rs:5595` - `r.temporal` is refused ahead of the cls split, so a
+        // laundered run never comes back through hot. Reaching that arm needs
+        // `available` false again, which is what the reuse arm of `push` does.
+        assert_eq!(a.push(cap).ptr, c.ptr, "reuse re-arms the slot as outstanding");
+        // U8b has no way to build a temporal run (`launder` is deferred with
+        // `sync_remote`), so the flag is set directly and restored. Nothing else
+        // reads `temporal` between the two writes and the run is not freed.
+        (*run).temporal = true;
+        assert!(!a.state.hot_pop(c.ptr), "a temporal run is refused");
+        // The reuse arm at `arena.rs:6623` re-marked the slot live, so "refused"
+        // means the live bit is still set: the refusal undid nothing.
+        assert!((*run).has(slot), "the refusal freed nothing");
+        (*run).temporal = false;
+        assert!(a.state.hot_pop(c.ptr), "clearing it lets the same pointer pop");
+        assert!(a.state.hot.available, "and the pop is the real thing");
+
+        assert!(a.push(cap).ptr == c.ptr);
+        assert!(a.pop(c.ptr, c.len), "the re-granted slot releases");
+        drain_windows(&mut a.state);
+    }
+}
+
+#[test]
+fn pop_after_hot_pop_is_refused_before_the_hot_clear() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let c = a.allocate(64);
+        let (_, _, run) = whole_grant(&a.state, &c);
+        let slot = usize::try_from((*run).index(c.ptr)).unwrap_or(usize::MAX);
+        let cap = usize::try_from((*run).capacity).unwrap_or(0);
+        assert!(a.state.hot_pop(c.ptr), "hot_pop claims the outstanding slot");
+        assert!(a.state.hot.available, "the slot is armed");
+
+        // Measured: false. `release` tests the slot at `arena.hpp:731`
+        // (`i < 0 || !r->has(i)`) and returns *before* the hot clear at `:738`, so
+        // an already-armed hot record survives the refusal. Nothing is freed twice,
+        // which is the property worth pinning: `hot_pop` took the only ownership of
+        // that slot, so release has to refuse it.
+        assert!(!a.pop(c.ptr, c.len), "a slot hot_pop already freed is not freed twice");
+        assert_eq!(a.state.hot.ptr, c.ptr, "the refusal left hot armed");
+        assert!(a.state.hot.available, "the refusal left hot armed");
+        assert!(!(*run).has(slot), "the slot is free exactly once");
+
+        // Re-marking it live is what lets a later release take it, and the way to
+        // re-mark is `push`'s reuse arm at `arena.rs:6623`.
+        let back = a.push(cap);
+        assert_eq!(back.ptr, c.ptr, "push hands back the armed slot");
+        assert!(!a.state.hot.available, "the reuse arm makes it outstanding again");
+        assert!((*run).has(slot), "and re-marks the slot live");
+        assert!(a.pop(c.ptr, c.len), "now release owns it");
+        assert!(a.state.hot.ptr.is_null(), "`:738` cleared hot on the release");
+        assert!(!a.state.hot.available, "and cleared the whole record");
+
+        drain_windows(&mut a.state);
+    }
+}
+
+#[test]
+fn hint_pop_hits_a_fresh_grant_without_an_explicit_stamp() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let c = a.allocate(64);
+        let (_, _, run) = whole_grant(&a.state, &c);
+        let page = (c.ptr as usize) / FIB_UNIT;
+        let idx = hint_index(page) as usize;
+        let slot = usize::try_from((*run).index(c.ptr)).unwrap_or(usize::MAX);
+
+        // Measured, and it is the surprise of this unit: the grant path already
+        // calls `remember_hint` on its way out, so the tag is live for a fresh
+        // grant and `hint_pop` hits without any test-side stamping.
+        assert_eq!(a.state.hints.peek(idx).tag, page + 1, "the grant armed its own hint");
+        assert!(a.state.hint_pop(c.ptr), "a fresh grant pops through the hint");
+        assert!(!(*run).has(slot), "the hint path freed the slot");
+        assert!(!a.state.hot.available, "and it does not touch the hot record");
+
+        // `arena.rs:5722` - the tag still matches but the run no longer has the
+        // slot, so `r.has(slot)` refuses. This is the double-free guard.
+        assert_eq!(a.state.hints.peek(idx).tag, page + 1, "a pop does not clear the tag");
+        assert!(!a.state.hint_pop(c.ptr), "a slot already free is refused");
+
+        // `arena.rs:5719` - `r.temporal` is refused ahead of the cls split, with the
+        // same set-and-restore argument used in the `hot_pop` test above.
+        let c2 = a.allocate(64);
+        let (_, _, run2) = whole_grant(&a.state, &c2);
+        let s2 = usize::try_from((*run2).index(c2.ptr)).unwrap_or(usize::MAX);
+        (*run2).temporal = true;
+        assert!(!a.state.hint_pop(c2.ptr), "a temporal hint run is refused");
+        assert!((*run2).has(s2), "the refusal freed nothing");
+        (*run2).temporal = false;
+        assert!(a.state.hint_pop(c2.ptr), "clearing it lets the same pointer pop");
+        assert!(!(*run2).has(s2), "and that one freed it");
+
+        // A tag that cannot match is refused without dereferencing anything, which
+        // is why `hint_pop` is safe on a pointer we never granted.
+        let bogus = 0x1_0000_0000usize as *mut u8;
+        assert!(!a.state.hint_pop(bogus), "an unmatched tag is refused, no deref");
+
+        drain_windows(&mut a.state);
+    }
+}
+
+#[test]
+fn hint_pop_routes_a_whole_grant_through_the_address_test() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        // A rank-tier grant gives a run with `cls == 0`, which is the arm at
+        // `arena.rs:5712`: `r.address == p && r.used && cache_whole(r)`.
+        let w = a.allocate(FIB_UNIT * 2);
+        let (_, _, wr) = whole_grant(&a.state, &w);
+        assert_eq!((*wr).cls, 0, "a two-page grant is a whole run");
+        assert_ne!((*wr).used, 0, "and it is in use");
+        let wrn = NonNull::from(&mut *wr);
+
+        // `arena.rs:5713` - the address test first: a whole run has exactly one
+        // thing to return, so an interior pointer is refused even with its own hint
+        // stamped for it.
+        let interior = (w.ptr as usize + FIB_UNIT) as *mut u8;
+        remember_hint(&mut a.state.hints, interior, wrn);
+        assert!(!a.state.hint_pop(interior), "a whole run only pops its address");
+
+        assert!(a.state.hint_pop(w.ptr), "the whole grant pops through the hint");
+        assert_eq!((*wr).used, 0, "the run is no longer in use");
+
+        // `arena.rs:5714` - `cache_whole` parked it, which is the witness that this
+        // was a whole-run cache rather than a slot cache.
+        let ri = rank_index(2);
+        assert!(a.state.parked[ri].is_some(), "cache_whole parked the run");
+
+        // A second pop of the same address: the tag still matches, `r.used` is 0.
+        assert!(!a.state.hint_pop(w.ptr), "an unused whole run is refused");
+
+        drain_windows(&mut a.state);
+    }
+}
+
+#[test]
+fn pop_known_reuses_the_known_region_and_refuses_a_second_free() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let c = a.allocate(64);
+        let (win, _, run) = whole_grant(&a.state, &c);
+        let reg = NonNull::from(&mut (*win).region);
+        let slot = usize::try_from((*run).index(c.ptr)).unwrap_or(usize::MAX);
+        let idx = hint_index((c.ptr as usize) / FIB_UNIT) as usize;
+        let tag = a.state.hints.peek(idx).tag;
+
+        // `arena.rs:5826` - the region is handed in, so no lookup happens on the way
+        // down. Classed arm: free the slot, keep the hint, return true.
+        assert!(a.state.pop_known(c.ptr, c.len, reg), "the grant is inside the region we named");
+        assert!(!(*run).has(slot), "the slot came free");
+        assert_eq!(a.state.hints.peek(idx).tag, tag, "the hint was already stamped");
+
+        // `arena.rs:5885` - the same pointer again: `r.has(s)` is false, and the
+        // classed arm refuses *outright* rather than falling through to `release`
+        // (`arena.hpp:1039`). That distinction is the whole point of the branch.
+        assert!(!a.state.pop_known(c.ptr, c.len, reg), "a free slot is not freed twice");
+
+        // `arena.rs:5845` - a page inside the region with no run on it is not a
+        // grant, so there is no fast path: `release` gets the pointer and refuses it
+        // too, because `run_at` misses there as well.
+        let mut bare_page = FIB_UNITS;
+        for pg in 0..FIB_UNITS {
+            if (*win).start[pg].load(Ordering::Relaxed) == 0 {
+                bare_page = pg;
+                break;
+            }
+        }
+        assert!(bare_page < FIB_UNITS, "the window has an unclaimed page");
+        let none = ((*win).region.base as usize + bare_page * FIB_UNIT) as *mut u8;
+        assert!(!a.state.pop_known(none, 64, reg), "a page with no run holds no grant");
+
+        // The contract, stated here because the code does not check it: `range` must
+        // name the region that contains `p`. Upstream has no owner test on `range`
+        // either (`:1031`) and its `run_at` is a bare index into `w.runs`, so a
+        // foreign region is an out-of-bounds read there. Our `run_at` debug-asserts
+        // the span instead (`arena.rs:4687`), which makes the same contract audible
+        // in a debug build; every real caller resolves `range` from `p` first.
+        drain_windows(&mut a.state);
+    }
+}
+
+#[test]
+fn pop_known_on_a_direct_grant_lands_in_direct_cache() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    let d = a.allocate(700_000);
+    unsafe {
+        let reg = NonNull::new(crate::region::lookup(d.ptr).cast_mut()).unwrap();
+        assert!((*reg.as_ptr()).direct, "a 700 kB grant is direct");
+        assert_eq!((*reg.as_ptr()).base, d.ptr, "and base and address coincide");
+        assert!(!(*reg.as_ptr()).frozen.load(Ordering::Relaxed));
+
+        // Measured, and it corrected the plan: a direct `pop_known` does not unmap.
+        // `arena.rs:5833` skips the fast path for `direct`, so `:5897` hands the
+        // pointer to `release`, whose direct arm caches the descriptor in
+        // `direct_cache` (`arena.hpp:769`-`:772`). `mapped_bytes` does not move, so
+        // the cache entry is the witness, not a counter.
+        let live_before = a.state.direct_cache.iter().filter(|x| x.is_some()).count();
+        let mapped_before = a.state.mapped_bytes.load(Ordering::Relaxed);
+        assert!(a.state.pop_known(d.ptr, d.len, reg), "the direct grant is released");
+        let live_after = a.state.direct_cache.iter().filter(|x| x.is_some()).count();
+        assert_eq!(live_after, live_before + 1, "release parked the direct region");
+        assert_eq!(
+            a.state.mapped_bytes.load(Ordering::Relaxed),
+            mapped_before,
+            "a cached direct region stays mapped"
+        );
+
+        // `arena.hpp:725` - `p != d.base || !d.live` refuses the second free. This
+        // is the guard that stops a double free from corrupting the cache.
+        assert!(
+            !a.state.pop_known(d.ptr, d.len, reg),
+            "a dead direct region refuses a second release"
+        );
+
+        drain_windows(&mut a.state);
+    }
+}
+
+#[test]
+fn containing_block_maps_a_slot_to_its_grant_base() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        // `arena.rs:5957` - no region, no answer.
+        assert!(ArenaState::containing_block(None, core::ptr::null_mut()).is_null());
+        let bogus = 0x1_0000_0000usize as *mut u8;
+        assert!(ArenaState::containing_block(None, bogus).is_null());
+
+        let c = a.allocate(64);
+        let (win, _, run) = whole_grant(&a.state, &c);
+        let reg = NonNull::from(&mut (*win).region);
+
+        // `arena.rs:5992` - the base maps to itself.
+        assert_eq!(ArenaState::containing_block(Some(reg), c.ptr), c.ptr);
+
+        // `arena.rs:5999` - every interior offset below the stride maps back, which
+        // is the entire purpose of the function: free by interior pointer.
+        let stride = usize::from((*run).stride);
+        assert_eq!(stride, 64, "a 64-byte class has a 64-byte stride");
+        for off in [1usize, 16, 31, 32, 63] {
+            let interior = (c.ptr as usize + off) as *mut u8;
+            assert_eq!(
+                ArenaState::containing_block(Some(reg), interior),
+                c.ptr,
+                "offset {off} inside a {stride}-byte slot must map to the grant"
+            );
+        }
+
+        // `arena.rs:5996` - past the run's slot array there is no containing block:
+        // the bound is `stride * slots`, not the window.
+        let slots = usize::from((*run).slots);
+        let beyond = (c.ptr as usize + stride * slots) as *mut u8;
+        assert!(
+            ArenaState::containing_block(Some(reg), beyond).is_null(),
+            "beyond the run's slots there is nothing to map"
+        );
+
+        assert!(a.pop(c.ptr, c.len));
+        drain_windows(&mut a.state);
+    }
+}
+
+#[test]
+fn containing_block_maps_only_allocated_slots() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let c = a.allocate(64);
+        let (win, _, run) = whole_grant(&a.state, &c);
+        let reg = NonNull::from(&mut (*win).region);
+        let stride = usize::from((*run).stride);
+        let slots = usize::from((*run).slots);
+
+        // `arena.rs:6004` - the tail test is `d < capacity && r->has(slot)`. A free
+        // slot has no owner, so an interior pointer into one is not a block.
+        let mut hits = 0;
+        for s in 0..slots {
+            let p = (c.ptr as usize + s * stride) as *mut u8;
+            let got = ArenaState::containing_block(Some(reg), p);
+            if (*run).has(s) {
+                assert_eq!(got, c.ptr, "allocated slot {s} resolves to its grant");
+                hits += 1;
+            } else {
+                assert!(got.is_null(), "free slot {s} must not resolve to a block");
+            }
+        }
+        assert_eq!(hits, 1, "exactly the granted slot is allocated");
+
+        // And an unclassed run: `r->cls` is 0, so the slot split is skipped and the
+        // only bound is the capacity. That contrasts with the null the classed run
+        // gave one stride past its array above.
+        let w = a.allocate(FIB_UNIT * 2);
+        let (wwin, _, wrun) = whole_grant(&a.state, &w);
+        assert_eq!((*wrun).cls, 0, "a rank grant is unclassed");
+        let wreg = NonNull::from(&mut (*wwin).region);
+        let cap = usize::try_from((*wrun).capacity).unwrap_or(0);
+        assert_eq!(ArenaState::containing_block(Some(wreg), w.ptr), w.ptr);
+        assert_eq!(
+            ArenaState::containing_block(Some(wreg), (w.ptr as usize + cap - 1) as *mut u8),
+            w.ptr,
+            "the last byte of the capacity maps to the base"
+        );
+        assert!(
+            ArenaState::containing_block(Some(wreg), (w.ptr as usize + cap) as *mut u8).is_null(),
+            "one past the capacity does not"
+        );
+
+        assert!(a.pop(w.ptr, w.len));
+        assert!(a.pop(c.ptr, c.len));
+        drain_windows(&mut a.state);
+    }
+}
+
+#[test]
+fn containing_block_on_a_direct_region_tracks_live() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    let d = a.allocate(700_000);
+    unsafe {
+        let reg = NonNull::new(crate::region::lookup(d.ptr).cast_mut()).unwrap();
+
+        // `arena.rs:5965` - the direct arm is an acquire load of `live` answering
+        // with the region's base, not with the pointer handed in.
+        assert!((*reg.as_ptr()).direct);
+        assert_eq!(
+            ArenaState::containing_block(Some(reg), d.ptr),
+            (*reg.as_ptr()).base,
+            "a live direct region answers with its base"
+        );
+        assert_eq!(ArenaState::containing_block(Some(reg), d.ptr), d.ptr);
+
+        // `arena.rs:5979` - no `run_at`, no slot arithmetic, so an interior offset
+        // still answers with the base: only one object lives in the region.
+        let interior = (d.ptr as usize + 4096) as *mut u8;
+        assert_eq!(ArenaState::containing_block(Some(reg), interior), d.ptr);
+
+        // `arena.rs:5972` - once the region is dead the answer is null, and that is
+        // the store `release` makes at `arena.hpp:756`.
+        assert!(a.state.pop_known(d.ptr, d.len, reg));
+        assert!(
+            ArenaState::containing_block(Some(reg), d.ptr).is_null(),
+            "a released direct region is not live"
+        );
+        assert!(ArenaState::containing_block(Some(reg), interior).is_null());
+
+        drain_windows(&mut a.state);
+    }
+}
+
+#[test]
+fn push_reuses_the_hot_slot_then_spills_to_the_magazine() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let c = a.allocate(64);
+        let (_, _, run) = whole_grant(&a.state, &c);
+        let cap = usize::try_from((*run).capacity).unwrap_or(0);
+        assert_eq!(cap, 64, "a 64-byte grant has a 64-byte capacity");
+        assert!(a.state.hot_pop(c.ptr), "arm the slot");
+
+        // `arena.rs:6623` - the reuse arm. `n == capacity` is the boundary case
+        // deliberately chosen: upstream's test is `capacity - n <= n / 2 + 31`
+        // (`:964`), which for `n == capacity` reads `0 <= 63` and passes.
+        let r = a.push(cap);
+        assert_eq!(r.ptr, c.ptr, "push hands back the outstanding hot slot");
+        assert_eq!(r.len, cap, "and reports the run's capacity, not the request");
+        assert!(!a.state.hot.available, "the reuse arm clears available (`:965`)");
+        assert!((*run).has(0), "the slot is live again");
+
+        // `arena.rs:6661` - a request the block cannot satisfy spills instead: the
+        // hot block goes to its magazine and the caller gets something else.
+        assert!(a.state.hot_pop(c.ptr), "arm it again");
+        let big = a.push(cap * 4);
+        assert!(!big.ptr.is_null(), "a spill still satisfies the request");
+        assert_ne!(big.ptr, c.ptr, "a spill cannot return the block it spilled");
+        assert_eq!(a.state.hot.ptr, big.ptr, "the new grant became hot");
+        assert!(!a.state.hot.available, "and it is outstanding");
+
+        // The magazine is the hand-off: `spill_hot` parked `c`, so a later push of
+        // the same size takes it back through `arena.rs:6670` rather than selecting
+        // a run, and adopts it as the new hot slot with `available` false, which is
+        // what `:976` writes.
+        let back = a.push(cap);
+        assert_eq!(back.ptr, c.ptr, "the spilled slot came back from the magazine");
+        assert_eq!(back.len, cap, "with the run's capacity");
+        assert_eq!(a.state.hot.ptr, c.ptr, "push adopts the cached entry as hot");
+        assert!(!a.state.hot.available, "adopted means outstanding, not available");
+
+        assert!(a.pop(big.ptr, big.len), "the spill's grant releases");
+        assert!(a.pop(c.ptr, c.len), "and so does the reused one");
+        drain_windows(&mut a.state);
+    }
+}
+
+#[test]
+fn push_takes_a_parked_whole_run_for_a_rank_request() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        // Make a whole run and park it the way a free does: hot_pop on a `cls == 0`
+        // grant takes the `:995`-`:997` arm, which nulls hot.ptr and calls
+        // `cache_whole`. Measured: `parked` gains the run and hot loses its pointer.
+        let w = a.allocate(FIB_UNIT * 2);
+        let (_, _, wr) = whole_grant(&a.state, &w);
+        assert_eq!((*wr).cls, 0, "a two-page grant is a whole run");
+        assert!(a.state.hot_pop(w.ptr), "the whole grant pops through hot");
+        assert!(a.state.hot.ptr.is_null(), "the whole arm drops the pointer");
+        assert!(!a.state.hot.available, "and does not arm a slot for it");
+        let ri = rank_index(2);
+        assert!(a.state.parked[ri].is_some(), "cache_whole parked it");
+
+        // `arena.rs:6723` - the rank arm finds it. Upstream's
+        // `if ( auto *r = parked[rank] ) return take_parked(*r, rank);` at `:982` is
+        // the whole of this branch, so a hit is expected, not a fall-through.
+        let got = a.push(FIB_UNIT * 2);
+        assert_eq!(got.ptr, w.ptr, "push took the parked run");
+        assert_eq!(got.len, usize::try_from((*wr).capacity).unwrap_or(0), "the whole capacity");
+        assert!(a.state.parked[ri].is_none(), "take_parked removed it");
+
+        // Freeing it parks it again, which is the loop the queue exists for.
+        assert!(a.pop(got.ptr, got.len), "the whole run releases");
+        assert!(a.state.parked[ri].is_some(), "and re-parks");
+
+        drain_windows(&mut a.state);
+    }
+}
+
+#[test]
+fn push_refuses_zero_and_falls_through_on_a_queue_miss() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        // `arena.rs:6599` - the arm is `n != 0 && n < FIB_UNIT`, so 0 skips the
+        // queue entirely and lands in `allocate`, which also refuses 0.
+        assert!(a.push(0).ptr.is_null(), "a zero request is not served");
+        assert!(a.state.hot.ptr.is_null(), "and nothing was adopted into hot");
+
+        // A rank request with nothing parked is a miss, not a refusal: upstream's
+        // `if ( auto *r = parked[rank] )` at `:982` just falls through to `:985`, so
+        // the caller still gets a block, from `allocate`.
+        let q = a.push(FIB_UNIT * 2);
+        assert!(!q.ptr.is_null(), "a queue miss still satisfies the request");
+        assert_eq!(q.len, FIB_UNIT * 2, "the whole two pages");
+        assert!(a.pop(q.ptr, q.len));
+
+        // Past the direct tier there is no queue arm at all, since the bound is
+        // `(FIB_UNIT..=FIB_DIRECT_LIMIT).contains(&n)` at `arena.rs:6711`.
+        let over = crate::config::FIB_DIRECT_LIMIT + FIB_UNIT;
+        let big = a.push(over);
+        assert!(!big.ptr.is_null(), "the fallback serves an oversize request");
+        assert!(big.len >= crate::config::FIB_DIRECT_LIMIT, "and grants the size asked");
+        assert!(a.pop(big.ptr, big.len), "which releases back through the same door");
+
+        drain_windows(&mut a.state);
+    }
+}
+
+#[test]
+fn push_reenters_the_gate_it_narrowed() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        // Deviation 2 is the gate. `push` takes an owner scope for the queue arms
+        // and releases it before calling `allocate`, which takes its own owner
+        // (`arena.rs:6410`). Upstream keeps one scope across both (`:957`). A miss
+        // on every queue arm is therefore a *re-entry* here, so this test is the
+        // proof that narrowing the scope did not turn a fall-through into a
+        // deadlock: it returns, and it returns a grant.
+        let q = a.push(FIB_UNIT * 2);
+        assert!(!q.ptr.is_null(), "a queue miss re-acquires the gate for allocate");
+        // And the small tier, which reaches the same tail through the magazine and
+        // active-run arms before it falls through.
+        let s = a.push(48);
+        assert!(!s.ptr.is_null(), "the small tier falls through the same way");
+        assert!(a.pop(q.ptr, q.len));
+        assert!(a.pop(s.ptr, s.len));
+        drain_windows(&mut a.state);
+    }
+}
+
+/// The `parked` index for a whole grant of `pages` units: the same table lookup
+/// `push` performs at `arena.rs:6721`, clamped so a test can name the slot.
+fn rank_index(pages: usize) -> usize {
+    let ri = usize::from(crate::topology::RANKS[pages]);
+    if ri < RANK_COUNT { ri } else { RANK_COUNT - 1 }
+}

@@ -5520,6 +5520,507 @@ impl ArenaState {
         true
     }
 
+    /// Try to cache the hot slot on a free of `p`, `__hot_pop` (`arena.hpp:988`-`:1006`).
+    ///
+    /// ```cpp
+    /// if constexpr ( hot_enabled ) {
+    ///   if ( p == hot.ptr && !hot.available ) {
+    ///     auto &r = *hot.run;
+    ///     if ( r.temporal ) return false;
+    ///     if ( !r.cls ) {
+    ///       hot.ptr = nullptr;
+    ///       return cache_whole(r);
+    ///     }
+    ///     if ( r.set(hot.slot, false) )
+    ///       purge(*r.window);
+    ///     else
+    ///       hot.available = true;
+    ///     return true;
+    ///   }
+    /// }
+    /// return false;
+    /// ```
+    ///
+    /// The hot slot is one deep and holds the last slot `take_slot` handed out, so a slot freed in the
+    /// usual short window between an allocation and its free returns to the run without walking the
+    /// magazine arrays at all. `!hot.available` is the *outstanding* flag: [`Self::take_slot`] sets all
+    /// four members with `available` false (`arena.rs:3891`) when it hands a slot out, and this is the
+    /// only place that flag comes back true (`arena.hpp:1002`).
+    ///
+    /// Upstream opens no owner scope here, unlike [`Self::push`] (`arena.hpp:957`): the only caller is
+    /// `consume` (`arena.hpp:1386`), which runs on the owner path already. Hence no `Arena`-level
+    /// wrapper, and the `&Owner` proof stays at the public entry points that do take the gate.
+    ///
+    /// # Deviations
+    ///
+    /// 1. **`hot.run` is an `Option<NonNull<Run>>`, so the implicit C++ dereference at `:993` becomes a
+    ///    match arm.** A `hot.ptr` that equals `p` with no run recorded is representable in Rust and
+    ///    nonsensical; `spill_hot` (`arena.rs:3350`) makes the same choice for the same shape - assert
+    ///    in debug, return `false` in release, rather than dereference a null.
+    /// 2. **A run with no window is refused instead of panicking.** Upstream's `r.set(hot.slot, false)`
+    ///    (`:999`) reaches `window->live_objects` unconditionally (`fib_runs.hpp:302`), and
+    ///    `purge(*r.window)` (`:1000`) dereferences the same field. `Run::set` takes the window as an
+    ///    argument here precisely so that coupling is visible (`runs.rs:415`), so the missing-window case
+    ///    is an arm with an assert. `cache_slot` (`arena.rs:3736`) treats it as impossible for the same
+    ///    reason.
+    /// 3. **`slot` is widened from `u32` to `usize` for `Run::set`.** Upstream's `hot.slot` is
+    ///    `unsigned` (`arena.hpp:51`) and `set` takes an `unsigned` (`fib_runs.hpp:164`); this port's
+    ///    `set` takes `usize` (see [`Self::cache_slot`]'s `slot: usize` parameter at `arena.rs:3733`). The
+    ///    widening here goes through `usize::try_from(..).unwrap_or(usize::MAX)`, the identical form
+    ///    [`Self::hint_pop`] (`arena.rs:5745`) and [`Self::pop_known`] (`arena.rs:5880`) use when they hand
+    ///    `cache_slot` an `i32` slot, so an out-of-range `u32` lands on deviation 2's bound test instead of
+    ///    truncating.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "first production caller is U9's consume (`arena.hpp:1386`), not ported yet"
+        )
+    )]
+    fn hot_pop(&mut self, p: *mut u8) -> bool {
+        // `:991`. `if constexpr`: the conjunction is constant, so no branch survives into the binary.
+        if const { HOT_ENABLED } {
+            // `:992`. Both halves are needed: `p == hot.ptr` alone is true for a slot that is still
+            // outstanding, and returning it then would double-cache it.
+            if p == self.hot.ptr && !self.hot.available {
+                // Deviation 1, `:993`.
+                let Some(mut run_ptr) = self.hot.run else {
+                    debug_assert!(false, "hot_pop: hot.ptr matched but hot.run is null");
+                    return false;
+                };
+                // SAFETY: `hot.run` names the run `take_slot` last granted from (`arena.hpp:522`), which
+                // is live for as long as `hot` holds it: `evict` clears `hot` when it classifies that
+                // run's window (`arena.rs:2449`-`:2472`), so a purged window cannot leave `hot` pointing
+                // at freed storage. The `&mut Run` cannot alias `&mut self` for the standing reason in
+                // this module: run storage is mapped separately from `ArenaState`.
+                let r = unsafe { run_ptr.as_mut() };
+                // `:994`. A temporal run belongs to the launder path; caching it would hand a live
+                // object back to the free machinery.
+                if r.temporal {
+                    return false;
+                }
+                if r.cls == 0 {
+                    // `:995`-`:997`. A whole grant is slot 0, so caching it parks the whole run. The
+                    // pointer is dropped first: upstream clears `hot.ptr` and nothing else, which leaves
+                    // `run` and `slot` stale but unread, because every reader is gated on `available`
+                    // (see the HotSlot note at `arena.rs:467`).
+                    self.hot.ptr = core::ptr::null_mut();
+                    // `:997`. Deviation-free: `cache_whole` already returns false for a rank outside
+                    // `parked` (`arena.rs:4313`) rather than indexing it, which is where upstream's
+                    // `parked_count[rank]` read (`arena.hpp:565`) would run past the array end.
+                    return self.cache_whole(r);
+                }
+                // `:998`-`:1003`. `set` reports whether the window became empty; an emptied trimmed
+                // window is given back, otherwise the slot is simply marked free.
+                let slot = usize::try_from(self.hot.slot).unwrap_or(usize::MAX); // Deviation 3.
+                // Deviation 2. `hot.slot` is a `u32` from a run of at most `RUN_SLOTS` slots
+                // (`config.rs:167`), so the bound is a corruption guard against a slot written by a
+                // non-`take_slot` path; `set` indexes `live[slot]` unguarded, exactly as upstream does
+                // (`fib_runs.hpp:299`).
+                let Some(mut wp) = r.window else {
+                    // Deviation 2.
+                    debug_assert!(false, "hot_pop: classed run at rank {} has no window", r.rank);
+                    return false;
+                };
+                if slot >= crate::config::RUN_SLOTS {
+                    debug_assert!(false, "hot_pop: hot.slot {slot} is outside the run's slots");
+                    return false;
+                }
+                // SAFETY: `wp` is `r.window`, the live tracked window this run was granted from. Shared
+                // borrow only, because `set` writes just the `live_objects` counter. `r` is the receiver:
+                // `Run::set` is a method on the run that takes the window as an argument (`runs.rs:415`),
+                // which is the coupling deviation 2 above is about.
+                let became_empty = { r.set(slot, false, unsafe { wp.as_ref() }) };
+                if became_empty {
+                    // `:1000`. Recycle, matching upstream's default for `purge` (`arena.hpp:1325`); the
+                    // `recycle` argument is explicit here because our `purge` has no default (see the
+                    // convention note above [`Self::purge`] at `arena.rs:2712`).
+                    // SAFETY: `wp` is a live window linked in `windows`; `purge` unmaps it, discharging
+                    // its own contract rather than assuming it.
+                    unsafe { self.purge(wp.as_mut(), true) };
+                } else {
+                    // `:1002`. The slot is free and the window is still mapped, so the hot record becomes
+                    // reusable rather than being dropped.
+                    self.hot.available = true;
+                }
+                // `:1003`. True means "the free is accounted for", which is why the caller in `consume`
+                // (`:1386`) returns without consulting the hint table or `release`.
+                return true;
+            }
+        }
+        // `:1006`. Either `hot_enabled` is off or `p` is not the hot pointer; the caller falls through to
+        // `hint_pop`.
+        false
+    }
+
+    /// Try the hint table on a free of `p`, `__hint_pop` (`arena.hpp:1009`-`:1024`).
+    ///
+    /// ```cpp
+    /// if constexpr ( hot_enabled ) {
+    ///   const auto page = reinterpret_cast<uintptr_t>(p) / __fib_unit;
+    ///   const auto &hint = hints[hint_index(page)];
+    ///   if ( hint.tag == page + 1 ) {
+    ///     auto &r = *hint.run;
+    ///     if ( r.temporal ) return false;
+    ///     if ( !r.cls ) return r.address == p && r.used && cache_whole(r);
+    ///     const int slot = r.index(p);
+    ///     if ( slot >= 0 && r.has(slot) ) return cache_slot(p, r, unsigned(slot));
+    ///   }
+    /// }
+    /// return false;
+    /// ```
+    ///
+    /// The hint table is a 256-entry direct-mapped cache from page to run (`arena.rs:218`,
+    /// `arena.rs:253`), stamped `page + 1` so tag 0 means empty (`arena.hpp:75`), written by
+    /// [`remember_hint`] (`arena.hpp:71`-`:76`). It lets a free skip the region lookup entirely, at the
+    /// cost of a possible stale hit - which is why every arm re-tests the run rather than trusting the
+    /// tag.
+    ///
+    /// # Deviations
+    ///
+    /// 1. **`hint.run` is an `Option<NonNull<Run>>`, so `:1014`'s dereference becomes a match arm.** A
+    ///    tag can only be set by `remember_hint`, which always stores `Some`, so a tagged-but-runless hint
+    ///    means corruption. Asserted, not dereferenced.
+    /// 2. **`slot` is bounds-checked before `has`.** Upstream passes the `int` straight to `r.has(slot)`
+    ///    (`:1020`), which indexes `live[slot]` (`fib_runs.hpp:299`). [`crate::runs::Run::index`] already
+    ///    returns -1 for anything past `slots` and for a `p` that matches no slot (`runs.rs:462`), so the
+    ///    negative test does most of the work; the bound is against a corrupted `stride`/`reciprocal`
+    ///    pair, and it is cheap next to the `has` load it guards.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "first production caller is U9's consume (`arena.hpp:1386`), not ported yet"
+        )
+    )]
+    fn hint_pop(&mut self, p: *mut u8) -> bool {
+        if const { HOT_ENABLED } {
+            // `:1011`. A bare address division, never a dereference, so any `p` is arithmetically legal
+            // here - the same property that lets `remember_hint` be tested on computed addresses.
+            let page = (p as usize) / FIB_UNIT;
+            // `:1012`. A read of a slot that may name a run this arena no longer owns, which is what the
+            // tag test below exists to catch.
+            let hint = self.hints.peek(hint_index(page) as usize);
+            // `:1013`. `page + 1`, not `page`: tag 0 is the empty state.
+            if hint.tag == page + 1 {
+                // Deviation 1, `:1014`.
+                let Some(mut hp) = hint.run else {
+                    debug_assert!(false, "hint_pop: hint tag set at page {page} with no run");
+                    return false;
+                };
+                // SAFETY: `hp` is a run this arena passed to `remember_hint`. Staleness is the real
+                // hazard and the tag cannot detect a run whose *storage* was unmapped, because
+                // `evict` clears the whole hint table on a whole-window eviction (`arena.hpp:1236`,
+                // whose port is `arena.rs:2475`) and `purge` clears it outright (`arena.rs:2721`-`:2722`).
+                // So every hint cleared by unmapping is cleared before the pages go.
+                let r = unsafe { hp.as_mut() };
+                // `:1015`.
+                if r.temporal {
+                    return false;
+                }
+                if r.cls == 0 {
+                    // `:1016`. Three conditions and a short-circuit order, all load-bearing: the address
+                    // must match because a whole grant occupies the run's base and the tag is not a
+                    // per-slot identity; `used` must be set because a hint survives after the run's only
+                    // grant was already cached, and caching it twice would park it twice.
+                    // `cache_whole` takes `&mut Run`, so `r` cannot be a shared borrow here; upstream's
+                    // `r.address == p && r.used && cache_whole(r)` has no such distinction.
+                    let matched = r.address == p && r.used != 0;
+                    return matched && self.cache_whole(r);
+                }
+                // `:1017`-`:1019`.
+                let slot = r.index(p);
+                if slot >= 0 {
+                    let s = usize::try_from(slot).unwrap_or(usize::MAX);
+                    // Deviation 2.
+                    if s < crate::config::RUN_SLOTS && r.has(s) {
+                        // `:1019`. The run is named by a hint, not by the caller's borrow, so `hp` is
+                        // re-derived for `cache_slot`'s `&mut Run`.
+                        return self.cache_slot(p, unsafe { hp.as_mut() }, s);
+                    }
+                }
+            }
+        }
+        // `:1023`. Not in the table, stale, temporal, or not a live slot: `consume` falls through to
+        // `pop_known` (`arena.hpp:1388`).
+        false
+    }
+
+    /// Free a pointer whose region is already resolved, `__pop_known` (`arena.hpp:1026`-`:1045`).
+    ///
+    /// ```cpp
+    /// if constexpr ( hot_enabled ) {
+    ///   if ( !range->direct && !range->frozen ) {
+    ///     auto *r = run_at(range, p);
+    ///     if ( r && !r->cls && r->address == p && r->used && !r->temporal ) {
+    ///       remember_hint(p, r);
+    ///       if ( cache_whole(*r) ) return true;
+    ///     }
+    ///     if ( r && r->cls && !r->temporal ) {
+    ///       const int slot = r->index(p);
+    ///       if ( slot < 0 || !r->has(slot) ) return false;
+    ///       remember_hint(p, r);
+    ///       return cache_slot(p, *r, unsigned(slot));
+    ///     }
+    ///   }
+    /// }
+    /// return release(p, size, false, false, range);
+    /// ```
+    ///
+    /// The point of the function is the fast path: a free that already knows its region skips the
+    /// `__fib_lookup` inside `release` (`arena.hpp:718`), which is the only reason `release`'s `range`
+    /// parameter exists. The two arms cache the slot or park the run and remember the hint for next time.
+    ///
+    /// # Deviations
+    ///
+    /// 1. **No `Arena` wrapper takes the gate, because upstream opens no owner scope here** (`:1027` has
+    ///    no `__fib_gate::owner`). Its only caller is `consume` (`arena.hpp:1388`), on the owner path.
+    ///    Passing the `Owner` proof down would therefore be a parameter with nothing to prove, which is
+    ///    the reason `release` itself stays gate-free (see the note above it at `arena.rs:5160`) rather
+    ///    than this function gaining one.
+    /// 2. **`frozen` is an `AtomicBool` here, so the test is a load.** Upstream reads `range->frozen`
+    ///    directly (`:1030`); `region.rs:83` made it atomic for the borrow-free sharing this port needs.
+    ///    `release` reads it the same way, with `Relaxed`, whose justification lives there.
+    /// 3. **`release` is called without the `remote` argument.** Upstream writes
+    ///    `release(p, size, false, false, range)` (`:1044`). The fourth `false` is `remote`, which
+    ///    `release` discards with `(void)remote` (`arena.hpp:753`), and our `release` has no such
+    ///    parameter (see the U8a note at [`Self::pop`]). The `range` is forwarded as `Some`, which is the
+    ///    whole purpose of this function.
+    /// 4. **A missing run falls through to `release` instead of dereferencing null.** Upstream's guards
+    ///    all test `r &&`, so no arm dereferences a null `run_at` result; the fall-through at `:1044` is
+    ///    upstream's own behaviour for `r == nullptr`, and it is kept verbatim.
+    /// 5. **No region-level `run_at` overload is landed.** Upstream's `run_at(range, p)` (`arena.hpp:666`)
+    ///    is a `static_cast` to window plus the same page index this port already has as `run_at(w, p)` at
+    ///    [`Self::run_at`] (`arena.rs:4683`), so the two lines are composed here rather than landing as a
+    ///    second overload that would add no ledger name.
+    /// 6. **A null window yields `false`, not a panic.** `window_of` maps null to null (`arena.rs:6040`)
+    ///    and `range` is a `NonNull`, so this arm is unreachable; `release` uses `expect` at the same
+    ///    composition (`arena.rs:5230`) and this does not, because a fast path that cannot find its run
+    ///    should fall back rather than abort a free. `release` is still reached in release builds through
+    ///    deviation 4's arm for the genuinely-resolvable cases.
+    /// 7. **`unsafe fn`, with the contract stated below.** `clippy::not_unsafe_ptr_arg_deref` denies a
+    ///    public *safe* function that dereferences a raw pointer argument, and this body dereferences both
+    ///    `p` (through `run_at`'s page arithmetic and the `live[]` bytes) and `range`. [`Self::release`]
+    ///    escapes the lint only because its dereferences sit behind an is-null test on `p`; there is no
+    ///    such test here, because upstream's whole point in `__pop_known` is to skip the checks a cold free
+    ///    needs. Marking it `unsafe` is the honest resolution rather than an `#[allow]`: the caller asserts
+    ///    that `p` points at a live grant belonging to the region `range` names, which is exactly what
+    ///    `consume` knows at `:1388` and what `release` re-derives from the directory.
+    /// # Safety
+    ///
+    /// `p` must be dereferenceable and must point into a live grant belonging to the region `range` names,
+    /// and `range` must name a region published in the global directory. `size` is advisory - it reaches
+    /// [`Self::release`] as upstream's `size` argument, and a wrong value cannot make the free unsound,
+    /// only shorten a cached length - but `p` and `range` being inconsistent is undefined behaviour,
+    /// because the hint write and both `run_at` calls index from `p` inside `range`'s window.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "first production caller is U9's consume (`arena.hpp:1388`), not ported yet"
+        )
+    )]
+    pub unsafe fn pop_known(&mut self, p: *mut u8, size: usize, range: NonNull<Region>) -> bool {
+        if const { HOT_ENABLED } {
+            // SAFETY: `range` names a live region published in the directory, the contract `release`
+            // states for its `range` parameter (`arena.rs:5187`). Read-only here: two flags.
+            let region = unsafe { &*range.as_ptr() };
+            // `:1030`. Direct regions have no runs to cache, and a frozen window is one eviction has
+            // already claimed, so neither is worth a hint write.
+            if !region.direct && !region.frozen.load(Ordering::Relaxed) {
+                // Deviation 5. The region-level `run_at` (`arena.hpp:666`) is a cast plus the same page
+                // index this port already has at `arena.rs:4683`, so it is composed at the callsite the
+                // way `release` (`arena.rs:5229`) and `forget_temporal` (`arena.rs:4952`) do rather than
+                // landing as a second overload.
+                // SAFETY: `range` is not `direct` (tested above), which is `window_of`'s stated contract
+                // (`arena.rs:6046`), and it is live per the note on `region` above.
+                let mut wp = match NonNull::new(unsafe { window_of(range.as_ptr()).cast_mut() }) {
+                    Some(w) => w,
+                    // Deviation 6.
+                    None => return false,
+                };
+                let mut rp = match Self::run_at(unsafe { wp.as_mut() }, p) {
+                    Some(r) => r,
+                    // Deviation 4: `:1031`-`:1044`, no run means no fast path, so fall through.
+                    None => return self.release(p, size, false, Some(range)),
+                };
+                // `:1032`-`:1036`. A whole grant: cache the run and record the hint first, because
+                // `cache_whole` can park it and a parked run is exactly what a future free wants to find
+                // without a lookup.
+                {
+                    // SAFETY: `rp` is a run inside the window `wp` resolves to, live because the window
+                    // is live and `run_at` read a published `start[]` marker for it.
+                    let r = unsafe { rp.as_ref() };
+                    if r.cls == 0 && r.address == p && r.used != 0 && !r.temporal {
+                        // `:1033`. `remember_hint` takes `NonNull<Run>`; `rp` already is one.
+                        // SAFETY: `hints` is this arena's own table and `rp` names a live run, which is
+                        // the contract `remember_hint` states at `arena.rs:356`.
+                        unsafe { remember_hint(&mut self.hints, p, rp) };
+                        // `:1034`-`:1035`. Only a successful cache is a completed free; if the run is
+                        // not parkable (`arena.rs:4322`), the free still has to reach `release`.
+                        // `cache_whole` needs `&mut Run`, so `r` is re-derived rather than borrowed on
+                        // both sides of the call.
+                        if self.cache_whole(unsafe { &mut *rp.as_ptr() }) {
+                            return true;
+                        }
+                    }
+                }
+                // `:1037`-`:1042`. A classed run: the slot must be live, and a dead or out-of-range slot
+                // is refused *outright* rather than falling through to `release` (`:1039`), because a
+                // run that has a slot at this offset is definitely the owner of `p` and definitely does
+                // not consider this one live.
+                // SAFETY: same `rp` and same reasoning as the shared borrow above.
+                let r = unsafe { rp.as_mut() };
+                if r.cls != 0 && !r.temporal {
+                    let slot = r.index(p);
+                    if slot < 0 {
+                        return false;
+                    }
+                    let s = usize::try_from(slot).unwrap_or(usize::MAX);
+                    // Deviation 2. `has` indexes `live[]` unguarded (`runs.rs:398`); `RUN_SLOTS` is the
+                    // bound `index` already implies but which a corrupted `stride` could break.
+                    if s >= crate::config::RUN_SLOTS || !r.has(s) {
+                        return false;
+                    }
+                    // `:1041`, then `:1042`.
+                    // SAFETY: as above for `remember_hint`.
+                    unsafe { remember_hint(&mut self.hints, p, rp) };
+                    return self.cache_slot(p, r, s);
+                }
+            }
+        }
+        // `:1044`. The tail: retire false, and the resolved range handed down so `release` does not
+        // repeat the lookup.
+        self.release(p, size, false, Some(range))
+    }
+
+    /// The block base a pointer came from, `__containing_block` (`arena.hpp:1047`-`:1065`).
+    ///
+    /// ```cpp
+    /// if ( !range ) return nullptr;
+    /// if ( range->direct ) {
+    ///   auto *d = static_cast<__fib_direct *>(range);
+    ///   return micron::atom::load(&d->live, micron::atomic_acquire) ? d->base : nullptr;
+    /// }
+    /// auto *r = run_at(range, p);
+    /// if ( !r ) return nullptr;
+    /// usize d = uintptr_t(p) - uintptr_t(r->address);
+    /// unsigned slot = 0;
+    /// if ( r->cls ) {
+    ///   if ( d >= usize(r->stride) * r->slots ) return nullptr;
+    ///   slot = d / r->stride;
+    ///   d -= usize(slot) * r->stride;
+    /// }
+    /// return d < r->capacity && r->has(slot) ? p - d : nullptr;
+    /// ```
+    ///
+    /// This is the only one of the five that is `static` upstream (`:1047`), so it is an associated
+    /// function here: it touches no arena state at all, only the region, the run and the slot liveness
+    /// bytes. Nothing calls it in the shipped profile yet - upstream's callers are the doctor walk and
+    /// the diagnostic size query, both unported - which is what the visibility below is for.
+    ///
+    /// # Deviations
+    ///
+    /// 1. **`pub(crate)`, not `pub`.** Upstream declares it under `public:` (`arena.hpp:858` is the last
+    ///    label before it). It stays crate-visible so `arena_test.rs` can reach it while it has no public
+    ///    caller; promoting it is a one-word change when `size_of_alloc` lands. The ledger counts
+    ///    `fn containing_block(` regardless of visibility, so this does not hide the port.
+    /// 2. **`range` is an `Option<NonNull<Region>>`.** Upstream's first line tests the raw pointer for
+    ///    null (`:1050`); the type carries that instead.
+    /// 3. **Read-only, hence [`Self::run_at_shared`].** Upstream's `static` gives it no `this`, and every
+    ///    field it reads (`address`, `cls`, `stride`, `slots`, `capacity`, `has`) is readable without
+    ///    mutation. `run_at` returns `NonNull<Run>` and so requires `&mut Window` for aliasing reasons
+    ///    (see deviation 1 on it, above its signature at `arena.rs:4667`), which is unnecessary here.
+    /// 4. **`d` is computed with wrapping subtraction.** Upstream's `usize` difference wraps on a `p`
+    ///    below `r->address` (`:1057`) and the later tests reject the huge value; a plain Rust `-` would
+    ///    panic on the same input in a debug build. This is the identical choice and stated reason as
+    ///    [`crate::runs::Run::index`] (`runs.rs:453`), which can also see such a pointer.
+    /// 6. **The return is `p.wrapping_sub(d)`** - `*mut u8` in, `*mut u8` out, so no cast pair is needed
+    ///    around it. Upstream writes `p - d` on a `byte *` (`:1064`), which wraps on a `p` below its own
+    ///    block base; the bound tests above make that unreachable through the ported surface, but a plain
+    ///    Rust `-` would panic on it. `wrapping_sub` is this port's established form for exactly this
+    ///    pointer difference: [`Self::run_at`] computes its page offset with it (`arena.rs:4686`), as does
+    ///    [`Self::run_at_shared`] (`arena.rs:4727`) and `evict`'s window-membership test
+    ///    (`arena.rs:2431`).
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "upstream callers are the doctor walk and size_of_alloc, both unported"
+        )
+    )]
+    pub(crate) fn containing_block(range: Option<NonNull<Region>>, p: *mut u8) -> *mut u8 {
+        let Some(rp) = range else {
+            // `:1050`.
+            return core::ptr::null_mut();
+        };
+        // SAFETY: `range` names a live region published in the directory, the contract `release` states
+        // for the same parameter (`arena.rs:5187`). Deviation 3: a shared borrow, because everything
+        // below reads - two flags on the region, then run fields and liveness bytes.
+        let region = unsafe { &*rp.as_ptr() };
+        if region.direct {
+            // `:1052`-`:1053`. Deviation-free: container-of instead of `static_cast`, as elsewhere
+            // (`arena.rs:5217`), and `base` is the region's own field so no second cast is needed.
+            // SAFETY: `direct_of` requires a `direct` region, which the test above just established
+            // (`arena.rs:6098`).
+            let d = unsafe { &*direct_of(region as *const Region).cast::<Direct>() };
+            // `:1053`. Acquire, pairing with the release store `release` performs at `arena.hpp:756`
+            // (and the one `whole` performs at `:627`). A freed-but-cached descriptor reads not-live,
+            // which is what stops a stale pointer from being reported as a block.
+            return if d.live.load(Ordering::Acquire) {
+                d.region.base
+            } else {
+                core::ptr::null_mut()
+            };
+        }
+        // `:1055`. The same composition as `pop_known`; `region` is not `direct` per the branch above.
+        // SAFETY: `window_of`'s contract is a null region or one embedded in a live `Window`
+        // (`arena.rs:6046`), established by that branch and the `range` contract.
+        let w = unsafe { &*window_of(region as *const Region).cast::<Window>() };
+        let Some(r) = Self::run_at_shared(w, p) else {
+            // `:1056`.
+            return core::ptr::null_mut();
+        };
+        // Deviation 4, `:1057`.
+        let mut d = (p as usize).wrapping_sub(r.address as usize);
+        let mut slot = 0usize;
+        if r.cls != 0 {
+            // `:1060`-`:1062`. A classed run: the offset must lie inside the stride array, then it
+            // decomposes into a slot index plus the residual distance from that slot's address.
+            if d >= usize::from(r.stride) * usize::from(r.slots) {
+                return core::ptr::null_mut();
+            }
+            slot = d / usize::from(r.stride);
+            d -= slot * usize::from(r.stride);
+        }
+        // `:1064`. `d` is now the distance from `p` back to the block it belongs to, and the grant is
+        // only real if that distance is inside the block's capacity and the slot is live. For a whole
+        // grant `slot` stayed 0 and `d` is the offset from the run's base.
+        // Deviation 5. `slot` indexes `live[]` unguarded in `has` (`runs.rs:398`). Upstream relies on
+        // the division above, which cannot exceed `slots - 1` given the bound at `:1060`, and
+        // `Run::index` states the same coincidence for `stride == 0` (`runs.rs:455`): a whole run
+        // reaches slot 0 only for `d == 0`. The bound is asserted rather than trusted.
+        debug_assert!(
+            slot < crate::config::RUN_SLOTS,
+            "containing_block: slot {slot} is outside the run's live array"
+        );
+        if slot < crate::config::RUN_SLOTS
+            && d < usize::try_from(r.capacity).unwrap_or(usize::MAX)
+            && r.has(slot)
+        {
+            // `:1064`. Walking back from `p` to the block base. Same provenance reasoning as
+            // `window_of` (`arena.rs:6056`): an address inside the same object, so `cast` arithmetic
+            // rather than a `usize` round trip. Deviation 6: `wrapping_sub`, not `sub`.
+            p.wrapping_sub(d)
+        } else {
+            core::ptr::null_mut()
+        }
+    }
+
     /// Release the retained spare mapping, `drop_spare` (`:98`-`:104`).
     ///
     /// Upstream's guard is `if ( spare.base )` (`:100`) - a raw-pointer null test, not a length test - and the
@@ -5969,6 +6470,275 @@ impl Arena {
             // `:894`-`:895`. `:903`'s `if ( last.ptr )` filter belongs to `__adopt_worker`, not here.
             self.state.drop_spare();
         }
+    }
+
+    /// Allocate from the reuse queues first, `push` (`arena.hpp:954`-`:986`).
+    ///
+    /// ```cpp
+    /// __fib_gate::owner access{ __gate };
+    /// if constexpr ( __default_launder ) return launder(n);
+    /// if constexpr ( hot_enabled ) {
+    ///   if ( n && n < __fib_unit ) {
+    ///     if ( hot.available ) {
+    ///       auto &r = *hot.run;
+    ///       // a request over capacity wraps past the reuse limit
+    ///       if ( usize(r.capacity) - n <= n / 2 + 31 ) {
+    ///         hot.available = false;
+    ///         r.set(hot.slot, true);
+    ///         return { hot.ptr, r.capacity };
+    ///       }
+    ///       spill_hot();
+    ///     }
+    ///     const auto [cls, magazine] = __fib_classes_by_size.entries[(n - 1) / 32];
+    ///     auto &cache = recent[magazine];
+    ///     if ( !cache.empty() ) {
+    ///       const auto entry = cache.take();
+    ///       entry.run->set(entry.slot, true);
+    ///       hot = { entry.ptr, entry.run, entry.slot, false };
+    ///       return { entry.ptr, entry.run->capacity };
+    ///     }
+    ///     if ( auto *r = active[cls] ) return take_slot(r);
+    ///   } else if ( n >= __fib_unit && n <= __fib_direct_limit ) {
+    ///     const auto rank = __fib_ranks.entries[(n + __fib_unit - 1) / __fib_unit];
+    ///     if ( auto *r = parked[rank] ) return take_parked(*r, rank);
+    ///   }
+    /// }
+    /// return allocate(n);
+    /// ```
+    ///
+    /// This is the allocation side's counterpart to [`Self::pop`]: `pop` fills the caches by returning
+    /// slots and parking runs, `push` empties them by handing the same storage straight back. It is the
+    /// fourth tier of lookup, between the hot slot and a fresh grant: reuse (this function), then
+    /// [`Self::allocate`] (`arena.rs:6352`), which is where a miss ends up.
+    ///
+    /// # Deviations
+    ///
+    /// 1. **`if constexpr ( __default_launder )` is an empty branch, not a call.** `LAUNDER` is
+    ///    `false` on this profile and the const assertion at `config.rs:454` pins it, so the arm cannot
+    ///    be taken. Unlike the `if const { !HOT_ENABLED }` guards (convention note at `arena.rs:2712`),
+    ///    the launder body cannot be left un-transcribed as a fall-through, because falling through
+    ///    *changes behaviour*: upstream never reaches `:959` when laundering. So the branch is kept and its
+    ///    body is a debug assertion rather than a call. `launder` (`arena.hpp:1068`-`:1088`) is unported -
+    ///    it is one of the four `sync_remote` callers, which is why it is deferred to U12 with the rest of
+    ///    them - and upstream's body ends in `check_oom`/`abort_state` (`harden.hpp:17`-`:23`), which calls
+    ///    `sys_exit` for the whole process. A no-op stub would be a silent stub, and inventing an abort
+    ///    would make a policy decision the port was never given, so the arm is left empty. The two U12
+    ///    deferrals are recorded in the lane doc.
+    /// 2. **The owner scope covers the queue path, not `allocate`.** Upstream opens it first (`:957`) so
+    ///    the whole body including the `allocate` tail runs inside it. Rust cannot: `Owner<'g>` borrows
+    ///    `self.gate`, so holding one across `self.allocate()` would need `&mut self` while the gate is
+    ///    borrowed - the restriction the module's shape note describes (`arena.rs:66`) applies to
+    ///    `&mut ArenaState`, not to a `&mut Arena` method that reaches the gate field again. The token
+    ///    therefore drops at the end of the queue block and `allocate` acquires its own. Re-entry is inert:
+    ///    `gate.rs:339`-`:341` returns with `outer = false` without touching `active`, and
+    ///    `gate.rs:374`-`:378` then stores nothing, so `allocate`'s `boot` call (`arena.hpp:938`) stays a
+    ///    no-op exactly as upstream's is.
+    ///
+    ///    Deviation 2 has one real consequence, not a cosmetic one. The scope's release point moves
+    ///    earlier: for a thread with no outer owner, which is every caller upstream has because `allocate`
+    ///    (`:825`) opens no scope and `push` is itself the outermost owner-bearing entry, upstream clears
+    ///    `active` after `allocate` returns and this port clears it before. Releasing early is the safe
+    ///    direction, and it is worth naming because the alternative was to drop the scope altogether, which
+    ///    would lose the property the gate exists for. While the token is held no foreign thread can enter,
+    ///    so the queue mutations below (a `take_slot` unlink from `windows`, the `live[]` stores, the
+    ///    `parked` removal) are never observed mid-write. Narrowing keeps that guarantee for the part of the
+    ///    body that needs it and gives up only the duration. For a thread that already held an outer owner
+    ///    both scopes are inert and the behaviour is identical to upstream.
+    /// 3. **`take_slot` is called with an explicit 0.** Upstream writes `take_slot(r)` (`:979`) and gets
+    ///    `requested = 0` from its default argument (`:500`). Our `take_slot` has no default because the
+    ///    value feeds `Lengths::get` (`arena.rs:3898`), so the default is written out at the callsite.
+    /// 4. **A run with no window is refused in the two arms that reach `set`.** `Run::set` takes the
+    ///    window as an argument (`runs.rs:415`) to make `window->live_objects` visible, which means a
+    ///    missing window has nowhere to go; the assert-and-grant-anyway shape is `take_slot`'s
+    ///    (`arena.rs:3867`-`:3872`) and it is reused here. The slot still comes back because the
+    ///    magazine entry was already removed - dropping the grant would leak it.
+    /// 5. **`capacity` is read through `usize::try_from`.** Upstream's is a `u32` returned as a `usize`
+    ///    (`:967`, `:977`); the same form `take_slot` uses at `arena.rs:3904`.
+    /// 6. **`entry.slot` is narrowed from `usize` to the `u32` `HotSlot` holds.** `CachedSlot.slot` is a
+    ///    `usize` (`runs.rs:601`) and `HotSlot.slot` is a `u32` (`arena.rs:485`), which is
+    ///    `take_slot`'s identical `slot as u32` at `arena.rs:3894`. A magazine entry came from a run with
+    ///    at most `RUN_SLOTS` slots, so the value always fits.
+    /// 7. **The rank arm's index is written as `div_ceil`.** Upstream spells
+    ///    `__fib_ranks.entries[(n + __fib_unit - 1) / __fib_unit]` at `:981`. `clippy::manual_div_ceil`
+    ///    fires on that transcription and the gate runs `-D warnings`, so the port writes
+    ///    `n.div_ceil(FIB_UNIT)`. That is exactly the same arithmetic: `(n + u - 1) / u` is the definition
+    ///    of division-ceiling, the identity holds for every `n` including 0, and the sum cannot overflow
+    ///    because the tier bound caps `n` at `FIB_DIRECT_LIMIT`. Note the operand: it is `div_ceil(n, u)`,
+    ///    not `div_ceil(n + u - 1, u)`, which would add one to every exact multiple of the unit. `allocate`
+    ///    went the same route for the same lint (`arena.rs:6416`, where the operand carries the diagnostic
+    ///    term); the lane records the precedent at `docs-sam/fibmalloc-arena-lane-sam.md:1039`. What is
+    ///    *not* unified is the diagnostic term itself: `allocate` adds `FIB_DIAGNOSTIC` (`:837`) and `push`
+    ///    does not (`:981`), and that difference stays visible in the code.
+    /// 8. **The two tier bounds are written as one `contains` test.** Upstream has
+    ///    `n >= __fib_unit && n <= __fib_direct_limit` at `:980`; `clippy::manual_range_contains` fires
+    ///    under the gate's `-D warnings`, so the port writes
+    ///    `(FIB_UNIT..=FIB_DIRECT_LIMIT).contains(&n)`. Same predicate, same inclusive bounds, and the
+    ///    keeps the `crate::config::` qualification every other code site in this module uses for it
+    ///    (`arena.rs:4243`, `arena.rs:6411`).
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "first production caller is U9's path into the queue surface, not ported yet"
+        )
+    )]
+    pub fn push(&mut self, n: usize) -> Chunk {
+        if const { crate::config::LAUNDER } {
+            // Deviation 1. `LAUNDER` is const-false (`config.rs:454`), so this arm compiles away in every
+            // build; the assertion guards a profile that changes the pin, and `launder` is deferred to
+            // U12 rather than stubbed.
+            debug_assert!(
+                false,
+                "push: launder(n) is unported and LAUNDER is pinned false (config.rs:454)"
+            );
+        }
+        if const { HOT_ENABLED } {
+            // `:957`. Deviation 2: the token covers the queue path; `allocate` below takes its own.
+            let _access = self.gate.acquire();
+            if n != 0 && n < FIB_UNIT {
+                // `:960`-`:979`. The small tier: hot slot, then this capacity's magazine, then the
+                // active run for the class.
+                if self.state.hot.available {
+                    // `:961`-`:970`. An available hot slot is one `hot_pop` just freed (`:1002`), so the
+                    // same block can be handed straight back if the new request nearly fills it. The
+                    // arithmetic is upstream's, kept wrapping: a request over capacity is meant to wrap
+                    // past the limit rather than saturate, which is what the `:963` comment says.
+                    let reuse = match self.state.hot.run {
+                        Some(hp) => {
+                            // SAFETY: `hot.run` names the live run that granted this slot; the
+                            // `evict`-clears-`hot` invariant is stated on [`Self::hot_pop`]'s
+                            // deviation 1. Read-only: one `u32` field.
+                            let cap = usize::try_from(unsafe { hp.as_ref() }.capacity)
+                                .unwrap_or(usize::MAX);
+                            cap.wrapping_sub(n) <= n / 2 + 31
+                        }
+                        None => {
+                            // Cannot happen through the ported surface: every writer of
+                            // `available = true` also holds a run. Asserted rather than dereferenced.
+                            debug_assert!(false, "push: hot.available set with no hot run");
+                            false
+                        }
+                    };
+                    if reuse {
+                        // `:965`. Claim it: from here the slot is outstanding again.
+                        self.state.hot.available = false;
+                        let slot = usize::try_from(self.state.hot.slot).unwrap_or(usize::MAX);
+                        // Deviation 6's inverse.
+                        let mut grant = Chunk::EMPTY;
+                        if let Some(mut hp) = self.state.hot.run {
+                            if slot < crate::config::RUN_SLOTS {
+                                // SAFETY: as above. `set` takes `&self` and writes only the
+                                // `live_objects` counter, so the shared window borrow is sound.
+                                let r = unsafe { hp.as_mut() };
+                                if let Some(wp) = r.window {
+                                    let _ = r.set(slot, true, unsafe { wp.as_ref() });
+                                } else {
+                                    // Deviation 4.
+                                    debug_assert!(
+                                        false,
+                                        "push: hot run at rank {} has no window",
+                                        r.rank
+                                    );
+                                }
+                                // `:967`. The block's full capacity, not the shortened request, which is
+                                // what makes this a reuse rather than a fresh grant.
+                                grant = Chunk {
+                                    ptr: self.state.hot.ptr,
+                                    len: usize::try_from(r.capacity).unwrap_or(usize::MAX), // Deviation 5.
+                                };
+                            } else {
+                                debug_assert!(
+                                    false,
+                                    "push: hot.slot {slot} is outside the run's slots"
+                                );
+                            }
+                        }
+                        return grant;
+                    }
+                    // `:969`. The hot block is too big for this request, so its owner loses it to its
+                    // own magazine and the request takes the cache path below.
+                    self.state.spill_hot();
+                }
+                // `:971`. Same index bound as `allocate`'s `:835` (see `arena.rs:6381`): `n` is in
+                // `1..FIB_UNIT`, so `(n - 1) / 32` is `0..=127` against 128 entries (`config.rs:172`).
+                let entry_meta = crate::runs::CLASSES_BY_SIZE[(n - 1) / 32];
+                let cls = entry_meta.cls;
+                let mag = usize::from(entry_meta.magazine);
+                // `:972`-`:978`. A cached slot of this capacity needs no run selection at all; the
+                // `magazine` half of the table entry exists for exactly this line.
+                if mag < self.state.recent.len() && !self.state.recent[mag].empty() {
+                    let cached = self.state.recent[mag].take();
+                    // SAFETY: a magazine only ever holds runs that were live when they were stored
+                    // (`store_slot` at `arena.rs:3241`), and an entry whose window is purged does not
+                    // survive the purge, which is `spill_hot`'s and `cache_slot`'s contract.
+                    let mut rp = cached.run;
+                    if let Some(wp) = unsafe { rp.as_ref() }.window {
+                        // `:975`. Mark the slot live again before handing it out.
+                        // SAFETY: same; `set` takes `&self`.
+                        let _ =
+                            unsafe { rp.as_mut() }.set(cached.slot, true, unsafe { wp.as_ref() });
+                    } else {
+                        // Deviation 4.
+                        debug_assert!(
+                            false,
+                            "push: cached slot's run at rank {} has no window",
+                            unsafe { rp.as_ref() }.rank
+                        );
+                    }
+                    // `:976`. Adopted as the new hot slot, not available, exactly as `take_slot` records
+                    // it at `arena.rs:3891`.
+                    self.state.hot = HotSlot {
+                        ptr: cached.ptr,
+                        run: Some(rp),
+                        slot: cached.slot as u32, // Deviation 6.
+                        available: false,
+                    };
+                    // `:977`. The run's capacity, which is the block size; `take_slot` would have
+                    // consulted `lengths` for a shortened grant but this path returns the whole block.
+                    return Chunk {
+                        ptr: cached.ptr,
+                        len: usize::try_from(unsafe { rp.as_ref() }.capacity).unwrap_or(usize::MAX), // Deviation 5.
+                    };
+                }
+                // `:979`. Deviation 3. The `if let` is the faithful form of `if ( auto *r = active[cls] )`;
+                // the `Option` is why the port has no null test to write.
+                if let Some(mut ap) = self.state.active[usize::from(cls)] {
+                    // SAFETY: `active[cls]` names a live run or is `None`; `unlink_run` clears the link
+                    // when the run dies (`arena.rs:1840`).
+                    return self.state.take_slot(unsafe { ap.as_mut() }, 0);
+                }
+            } else if (FIB_UNIT..=crate::config::FIB_DIRECT_LIMIT).contains(&n) {
+                // `:980`-`:982`. The whole tier, from the parked list for the rank. Deviation 8 covers the
+                // combined bound; deviation 7 covers the index below.
+                // Deviation 7. Upstream indexes `__fib_ranks` by `(n + unit - 1) / unit` here (`:981`) and
+                // by `(n + diagnostic + unit - 1) / unit` in `allocate` (`:837`); the first is spelled
+                // `n.div_ceil(FIB_UNIT)` below because clippy rewrites it. The difference between the two
+                // sites is the diagnostic band, which is 0 unless `DOCTOR` (`config.rs:120`), and
+                // `allocate`'s comment at `arena.rs:6386` records why no clamp is needed: the same
+                // `topology.rs:268` finding applies, and the table has `FIB_UNITS + 1` entries
+                // (`topology.rs:272`) against an index capped at `FIB_UNITS` by the tier bound.
+                let ri = usize::from(crate::topology::RANKS[n.div_ceil(FIB_UNIT)]);
+                if ri < RANK_COUNT {
+                    if let Some(mut pp) = self.state.parked[ri] {
+                        // `:982`. Same read `whole` makes at `arena.rs:4020`; `take_parked` pops the head
+                        // it was given, so the value read here is what keeps the pop consistent.
+                        // SAFETY: `park` only links live runs into `parked` (`arena.rs:2016`-`:2018`).
+                        return self.state.take_parked(unsafe { pp.as_mut() }, ri);
+                    }
+                } else {
+                    debug_assert!(
+                        false,
+                        "push: rank {ri} for {n} bytes is outside the {RANK_COUNT}-entry parked table"
+                    );
+                }
+            }
+            // `:983`-`:984`. A queue miss with the scope still open. `_access` drops at the end of this
+            // block, before the tail below, which is deviation 2's ordering.
+        }
+        // `:985`. Upstream's tail runs inside `:957`'s scope; here the scope has closed and `allocate`
+        // opens its own (deviation 2).
+        self.allocate(n)
     }
 
     /// Return a block to the arena, `pop` (`:1091`-`:1108`).
