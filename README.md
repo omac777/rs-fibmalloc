@@ -658,10 +658,15 @@ counting lines in a buffer until the nearest occurrence came into view:
 * `--triage` adds, for every verdict, the nearest occurrence of the claimed identifier to
   the cited line and how far away it is, distinguishing a symbol that is not in the file at
   all from a target file that could not be resolved.
-* `--diff <baseline>` compares the current verdict stream with a captured one, so parity
-  with a retired shell is a report rather than two `wc -l` results being believed equal.
+* `--diff <baseline>` compares the current `QUOTE_MISMATCH` verdict set with a captured one,
+  ignoring every other line a capture holds, so parity with a retired shell is a report
+  rather than two `wc -l` results being believed equal.
 
 The parity capture lives at `../target/.harness-baseline-sam/quote-full-sam.txt` in the workspace
-repository. `target/` is gitignored, so `tests/quote_gate_sam.rs` skips the byte diff rather
-than failing when the capture is absent: the screen is reproducible, and recapturing is one
-`--full` run, but a fresh clone has nothing to compare against until someone makes it.
+repository. `target/` is gitignored, so `tests/quote_gate_sam.rs` skips that comparison rather
+than failing when the capture is absent. The capture is of the shell run before U8b's prose, so
+its summary totals are lower than a current run renders: 3381 citations / 444 spans / 628 lines
+against 3655 / 484 / 716 today, with `quote_mismatch=104` unchanged. Only the verdict set and
+the parity numbers have to agree; the capture is not rewritten to match each new tree, because
+then it would no longer be evidence about the old one. A fresh clone has nothing to compare
+against until it makes one with `./target/release/fib-quote-sam --full`.
