@@ -8,14 +8,13 @@ This is a port of the *algorithm*, not a translation of the C++: no upstream
 header is compiled here, and the micron dependency that blocks a native riscv64
 build of upstream is removed rather than ported.
 
-Current state as of `6d822ad`: **phase 4 of 7, in progress.** The data
+Current state as of `5f7236f`: **phase 4 of 7, in progress.** The data
 structures underneath the allocator are complete, the per-thread arena exists,
 and the cross-thread free *queue* exists. The arena now has its allocation
 side: `boot`, `allocate` and `release` landed in `6d822ad` and `e19f148`, so
-there is something to allocate from when driven directly. What has not landed
-is the queue side the entry points push to and pop from - `push`, `pop`,
-`ts_pop`, `consume` and the rest of the drain path - so no free block can
-reach another thread yet, and nothing is wired up as a `GlobalAlloc`.
+there is something to allocate from when driven directly, and U8a added the free
+entry points `pop` and `ts_pop`. `push` and the drain path - `consume`,
+`drain_inbox`, `sync_remote` - are not here yet, so nothing crosses threads.
 
 ## Status
 
@@ -36,13 +35,14 @@ There is **no working allocator yet**: nothing implements `GlobalAlloc`, and no
 `malloc` symbol is defined anywhere in the crate (verified: zero `no_mangle`,
 zero `extern "C"`, zero `GlobalAlloc` in `fibmalloc-core/src/`). Phases 1 to 3
 are the data structures underneath it; phase 4 is the arena those structures
-serve. The arena's own entry points have landed; what remains of phase 4 is the
-queue side they delegate to, and the remote path.
+serve. The arena's own entry points have landed, plus U8a's `pop` and `ts_pop`;
+what remains of phase 4 is `push`, the rest of the queue, and the remote path.
 
 The phase 4 lane splits `U8` the same way `U7` split, and for the same reason: some bodies are realizable now
-and some call into U12. `launder` calls `sync_remote`, and `__maybe_drain` calls `__remote_drain`; both are
-remote-side work that has no representation here yet, so U8a takes the local queue bodies and leaves those two
-blocked rather than stubbing a callee that will be rewritten in a later phase.
+and some call into U12. U8a took the six `pop`/`ts_pop` declarations, which delegate straight to `release`. The
+`push`, `__hot_pop`, `__hint_pop`, `__pop_known`, `__containing_block` set is landable next: each reaches a run via
+`run_at(range, p)` (`arena.hpp:666`), composable from `window_of` (`arena.rs:5607`) plus `run_at` (`arena.rs:4683`).
+Only `launder` (`sync_remote`) and `__maybe_drain` (`__remote_drain`) wait on U12, and neither was stubbed.
 
 `va.rs` sits in Phase 3 rather than 4 because region lookup cannot be separated from it: `__fib_lookup`
 (`fib_region.hpp:112`) reads the reservation base on every pointer, so the address map needs the reservation
@@ -63,7 +63,7 @@ tested, and mutation-swept before the next.
 * `mpsc.rs` (596 lines) - `mpsc_free.hpp` in full: the bounded multi-producer / single-consumer free ring,
   `push`/`pop`/`ready_at`/`maybe_nonempty`/`drain`/`drain_snapshot`. Wired into the arena as
   `ArenaState::inbox` (`arena.rs:941`, a `MpscFreeQueue<64>`, size proven to be 4,224 bytes by an
-  assertion at `arena.rs:6116`).
+  assertion at `arena.rs:6224`).
 * The arena state and its window machinery: `ArenaState` with the full declared field set, `prepare_window`,
   `advance_window`, `sync_ranks`, `untrack_window`, `discard_window`, `evict`.
 * The allocator entry points: `Arena::allocate`, `Arena::release`, `Arena::boot`, `Arena::release_spare`,
@@ -73,24 +73,24 @@ tested, and mutation-swept before the next.
   `publish_run`, `new_small`, `drop_spare`, `purge`, plus `take_slot`, `cache_slot`, `cache_whole`, `small`.
 * Addressing, classification and grants: `bin`, `whole`, `temporal_key`, `run_at`, `run_at_shared`, `extent`,
   `hint_index`, `remember_hint`, `window_of`/`direct_of` region narrowing, `account`, `dedicated`, `drop_direct`.
-* `arena_test.rs` (9,495 lines) as a separate module, rather than a `#[cfg(test)] mod tests` inside
+* `arena_test.rs` (9,589 lines) as a separate module, rather than a `#[cfg(test)] mod tests` inside
   `arena.rs`.
 
-**Not landed**, measured by name-matching upstream's member functions against `arena.rs`: **42 of the 74**
+**Not landed**, measured by name-matching upstream's member functions against `arena.rs`: **44 of the 74**
 non-diagnostic functions in `arena.hpp` exist here. Reproduce with `scripts/arena-ledger-sam.sh`, which prints
 the denominator, the landed count and every gap name. (93 two-space-indented top-level lines carry a paren, 6 of
 them data or deleted operators (`:34`, `:39`, `:61`, `:83`, `:862`, `:864`); 87 lines give 78 distinct names once
 the `pop`, `ts_pop` and `freeze` overloads collapse, and 74 after the 4 in `#if defined(ABCMALLOC_DOCTOR_HELP)`.
 The denominator counts *names*, not declarations: the collapsed overloads are separate upstream functions, so
-the real gap is larger than 32 by however many overload sets the queue still lacks.
-The 32 remaining gaps, in full, are the queue side and the remote side. Queue side: `push`, `pop`, `ts_pop`,
-`__hot_pop`, `__hint_pop`, `__pop_known`, `resize`, `freeze`, `launder`, `present`, `has_provenance`,
-`containing_block`, `available_buffer`, `is_valid_block`, `reset_page`, `size_of_alloc`, `shared_size_of_alloc`,
-`total_usage`, `total_usage_of_class`, `reclaim_subtree`. Remote side: `__remote_push`, `__remote_drain`,
-`consume`, `drain_inbox`, `drain_remote`, `sync_remote`, `pop_overflow`, `__poll_remote`, `__maybe_drain`,
+the real gap is larger than 30 by however many overload sets the queue still lacks.
+The 30 remaining gaps, in full, are the queue side and the remote side. Queue side: `push`, `__hot_pop`,
+`__hint_pop`, `__pop_known`, `resize`, `freeze`, `launder`, `present`, `has_provenance`, `containing_block`,
+`available_buffer`, `is_valid_block`, `reset_page`, `size_of_alloc`, `shared_size_of_alloc`, `total_usage`,
+`total_usage_of_class`, `reclaim_subtree`. Remote side: `__remote_push`, `__remote_drain`, `consume`,
+`drain_inbox`, `drain_remote`, `sync_remote`, `pop_overflow`, `__poll_remote`, `__maybe_drain`,
 `__adopt_worker`, `__release_worker_cache`. Plus one non-gap: `__arena()`, which is already upstream-`= default`
 and needs no body. The allocator entry points are *not* in that list: `allocate`, `release` and `boot` landed in
-`e19f148` and `6d822ad`, which is what the 36 became 42.
+`e19f148` and `6d822ad`, and U8a's `pop`/`ts_pop` took the 42 to 44.
 
 The anchor on this section deserves a note, because it had gone stale before this correction, and the way it
 went stale is worth recording. `12ceefc` wrote "Current state as of `9deb4c3`" at a time when the page also read
@@ -120,7 +120,7 @@ All counts measured on this board, not quoted from a log.
 
 | Target | release | debug |
 |---|---|---|
-| `fibmalloc-core` unit tests | 374 passed, 0 failed | 376 passed, 0 failed |
+| `fibmalloc-core` unit tests | 377 passed, 0 failed | 379 passed, 0 failed |
 | `tests/gate_test.rs` | 11 passed, 0 failed | 11 passed, 0 failed |
 | `tests/mpsc_test.rs` | 11 passed, 0 failed | 11 passed, 0 failed |
 | doc tests | 0 | 0 |
@@ -128,13 +128,13 @@ All counts measured on this board, not quoted from a log.
 The 2-test release/debug difference is not a skip or a failure: `arena_test.rs` has exactly two
 `#[cfg(debug_assertions)]` tests (`window_of_rejects_a_direct_region`, `direct_of_rejects_a_window_region`)
 that assert the narrowing guards panic on a mismatched region tag. Those guards compile away in release, so
-the tests cannot pass there. 376 `#[test]` attributes in `fibmalloc-core/src` name real tests; a 377th grep
-hit at `arena.rs:5991` is prose about the convention, not a test, and the release binary runs 374 of them.
+the tests cannot pass there. 379 `#[test]` attributes in `fibmalloc-core/src` name real tests; a 380th grep
+hit at `arena.rs:6099` is prose about the convention, not a test, and the release binary runs 377 of them.
 
 The seven Rust gate suites live in the workspace repository, not here, and all pass against this commit:
 `citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 38, `disasm_gate_sam` 13, `topology_gate_sam` 16,
 `mutate_gate_sam` 82, `quote_gate_sam` 47, `runner_gate_sam` 27 - 250 passed, 0 failed, 1 ignored. The library
-workspace runs 398 (376 + 11 + 11), so a full release run across both is 648 passed, 0 failed, 1 ignored.
+workspace runs 401 (379 + 11 + 11), so a full release run across both is 651 passed, 0 failed, 1 ignored.
 
 ## Dependencies
 

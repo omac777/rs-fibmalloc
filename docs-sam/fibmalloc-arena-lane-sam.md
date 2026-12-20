@@ -2573,3 +2573,78 @@ Two smaller notes from the same pass:
   The sum was already right; the error was in the re-check, not the original. The reason the page can be checked
   at all is that it lists every component alongside the total, which is what let the arithmetic be caught by
   redoing it rather than by trusting it.
+
+## 29. U8a landed: `pop` and `ts_pop`, and choosing the slice by callee readiness
+
+U8 is the queue-side surface: the block from `push` through the last `ts_pop` overload, `arena.hpp:955`-`:1128`,
+which the plan extends with one more body further down the file, `__maybe_drain` at `:1499`-`:1504`. The unit
+was split by what each body calls, not by how the declarations group in the header.
+
+**The scoping correction, first.** The initial plan had `__containing_block` deferred as "blocked on a missing
+region-level `run_at`". That was wrong. Upstream's `run_at(range, p)` (`:666`) is four lines: cast the region to
+a window, take the page index of `p` against `w->base`, read `w->start[page]`, return `&w->runs[first - 1]`. Both
+of its parts are already landed here: `window_of` (`arena.rs:5607`) narrows a region pointer to its window, and
+`ArenaState::run_at` (`arena.rs:4683`) takes exactly the window-and-pointer pair. So `__containing_block`,
+`__pop_known`, `__hint_pop` and `__hot_pop` are landable now; they were mis-classified as blocked. The genuinely
+blocked ones are `launder`, which calls `sync_remote`, and `__maybe_drain`, which calls `__remote_drain`, both
+U12 with no representation in this tree, and per the lane rule neither was stubbed.
+
+**What landed and why that slice.** The six `pop`/`ts_pop` declarations (`:1091`-`:1128`) collapse to two Rust
+methods, `Arena::pop` and `Arena::ts_pop`, each `(&mut self, p: *mut u8, claimed: usize) -> bool`. The collapse is
+honest rather than convenient: upstream's three arms of each set differ only in the pointer/length pair handed to
+`release` (`:1095` passes `0`, `:1102` passes `c.len`, `:1107`/`:1127` build a chunk and forward), so one
+`claimed` argument expresses all three. The port's ledger already counts names rather than declarations, which is
+what makes a two-method landing the correct unit of record.
+
+These two methods are also the thing `ArenaState::release`'s deviation note said was coming: "when U7/U8 add
+`Arena::free`, that is where the token appears" (`arena.rs:5165`). `ArenaState::release` is gate-free on purpose,
+and the owner scope is opened at the entry point, as upstream does at `:1093`, `:1100`, `:1113`, `:1120`. So U8a
+is the first place the `(&mut ArenaState, &Owner<'_>)` shape from shape decision 1 is exercised by a real free
+caller rather than asserted in prose. The token is re-entrant (`gate.rs:312`), which is what lets the future
+`resize` (`:1192`, `:1215`) reach `pop` through its own owner scope without the nesting being a deadlock.
+
+The null polarity is the one thing in the wrappers that must not be normalised: `pop` reports null as success
+(`!p ||`, `:1095`) and `ts_pop` reports it as failure (`p &&`, `:1115`). A test pins both directions, because a
+"cleanup" that made them agree would silently invert an upstream contract.
+
+**Citations, and the part deliberately not repaired.** `arena.rs` grew by 108 lines inserted at `:5973`, which
+moved two coordinates. `fib-citation-sam --shift fibmalloc-core/src/arena.rs` found four sites naming a moved
+line, and they are not the same kind of site:
+
+| file | coordinate | decision |
+|---|---|---|
+| `README.md:66` | `arena.rs:6116` | live pointer to the queue-size assertion, now `6224` |
+| `README.md:132` | `arena.rs:5991` | live pointer to the prose `#[test]` hit, now `6099` |
+| `fibmalloc-arena-lane-sam.md:2072` | `arena.rs:5991` | left alone |
+| `fibmalloc-arena-lane-sam.md:2313` | `arena.rs:6116` | left alone |
+
+The two lane-doc hits are inside sections 25 and 26, which record what the coordinates were *at that point in
+history* ("that line is `arena.rs:5991` in the tree section 25 describes, after U7a's insertion"). Renumbering a
+historical statement to match a tree it explicitly does not describe would turn an accurate record into a false
+one. The tool cannot tell those two cases apart from the live README pointers, so it was run in dry mode, the four
+sites were read, and only the two live ones were changed by hand. `--shift` re-running now reports exactly the
+two narrative sites, which is the check that the repair was neither missed nor over-applied.
+
+`README.md` stayed at 515 lines throughout, so the `README.md:214`/`:219`/`:223`/`:229`/`:231` citations elsewhere
+in the tree did not move. Figures were re-measured, not derived: debug lib 376 to 379, release lib 374 to 377,
+`#[test]` attributes 376 to 379, the grep total 377 to 380, the library workspace 398 to 401, the combined
+release run 648 to 651. The 2-test release/debug gap is unchanged at exactly 2, which is the profile-neutrality
+check on the three new tests.
+
+One pre-existing figure was fixed while measuring rather than carried forward: the README said
+`arena_test.rs` (9,495 lines) when `HEAD` already had 9,518 and the tree now has 9,589.
+
+**Test design note.** The three tests assert on the wrappers, not on `ArenaState::release`'s internals, because
+U6 covered those. The witnesses are the null polarity, the owner-scope release (`gate.is_active()` false after
+each call, including on the refusal path), accept-then-refuse on a double free, and foreign-pointer rejection
+through the `:719` owner check. None of them reads a counter whose value batch adoption changes, so all three are
+expected to pass in the default, `--all-features`, and release profiles without a `cfg` gate. That is a deliberate
+change from U7's test style, where four default-magazine tests had to be gated out of `run-batch`.
+
+**Ledger movement, and what section 28's numbers now mean.** `scripts/arena-ledger-sam.sh` reports 44 landed and
+30 remaining as of this commit, up from 42 and 32. Section 28's "32 remaining names understates the remaining
+declarations" is a quote of the README's then-current figure inside a section recording a past correction, so it
+was left as written rather than silently renumbered; this paragraph is where the change belongs. The gap in
+*declarations* also narrowed, since U8a took all six of the `pop`/`ts_pop` declarations rather than one overload
+of each, which is the case the earlier note warned about: one name landed does not always mean the whole
+overload set landed. It did here, for these two names.
