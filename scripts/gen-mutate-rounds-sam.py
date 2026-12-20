@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate `fibmalloc-core/src/tools/mutate_rounds.rs` from the retired `scripts/mutate-*.py` harnesses.
+"""Generate `fibmalloc-sam-tools/src/mutate_rounds.rs` from the retired `scripts/mutate-*.py` harnesses.
 
 Why generated rather than hand-copied: twelve harnesses hold 332 mutants, and each anchor is a whitespace-exact
 substring of `arena.rs`. One mistyped space turns a mutant into one that matches nothing, which is precisely the
@@ -27,7 +27,21 @@ SCRIPTS = REPO / "scripts"
 PROBES = REPO / "probes-sam"
 ARENA = REPO / "fibmalloc-core/src/arena.rs"
 TEST = REPO / "fibmalloc-core/src/arena_test.rs"
-OUT = REPO / "fibmalloc-core/src/tools/mutate_rounds.rs"
+# The catalogue moved to the sibling tools crate when the Phase 4 tooling was split out of the library, and
+# this script's `OUT` was not retargeted with it. It named `fibmalloc-core/src/tools/mutate_rounds.rs`, a path
+# that does not exist, so the regeneration two places told the reader to run raised FileNotFoundError at the
+# final write, after all the reading and verification had already succeeded. `REPO` is this script's parent's
+# parent (rs-fibmalloc), so the live catalogue is one level further out, in the sibling crate.
+TOOLS = REPO.parent / "fibmalloc-sam-tools"
+OUT = TOOLS / "src/mutate_rounds.rs"
+
+if not OUT.parent.is_dir():
+    # Fail before the ~15s of scanning rather than after it, and say which of the two layouts was expected,
+    # because a renamed sibling is otherwise indistinguishable from a missing one.
+    sys.exit(
+        f"FAIL: no catalogue directory at {OUT.parent}. This script assumes the workspace layout "
+        f"rs-fibmalloc-wrkspc/{{rs-fibmalloc,fibmalloc-sam-tools}}; set up from {REPO} or pass --out."
+    )
 
 ARENA_REL = "fibmalloc-core/src/arena.rs"
 TEST_REL = "fibmalloc-core/src/arena_test.rs"
@@ -808,21 +822,19 @@ def emit():
     w("/// Mutants expected to be rejected by the type system rather than by a test.")
     w(f"pub const COMPILE_LABELLED: usize = {compile_total};")
     OUT.write_text("\n".join(L) + "\n")
-    # Format our own output. The gate runner's `cargo fmt --check` step reports drift for the whole crate, so an
-    # unformatted catalogue would look like a defect in `mutate_rounds.rs` rather than in the emitter that wrote
-    # it. Running the repo's rustfmt here makes regeneration idempotent: `git diff` after a re-run is then
-    # evidence about the *mutants*, not about line wrapping. `use_small_heuristics = Max` from rustfmt.toml keeps
-    # the dense one-entry-per-line shape that lets a reviewer scan hundreds of rows.
-    subprocess.run(
-        ["rustfmt", "--config-path", str(REPO / "rustfmt.toml"), "--edition", "2024", str(OUT)],
-        check=True,
-    )
+    # Format our own output so the tools crate's `gate_fmt` does not report drift for a file the emitter wrote.
+    # This must NOT be passed the library's rustfmt.toml: that sets `use_small_heuristics = Max`, which the
+    # tools crate has no equivalent of, so formatting the catalogue with it collapses 2834 lines to 2702 and
+    # every re-run shows a diff that is pure line-wrapping rather than evidence about the mutants. The tools
+    # crate is formatted with rustfmt's own defaults, which is what a bare `rustfmt --edition 2024` gives.
+    subprocess.run(["rustfmt", "--edition", "2024", str(OUT)], check=True)
     return total
 
 
 if __name__ == "__main__":
     total = emit()
-    print(f"wrote {OUT.relative_to(REPO)}: {total} mutants over {len(ROUNDS)} rounds")
+    # relative_to(REPO) would raise: OUT is in the sibling crate, so it is not under REPO.
+    print(f"wrote {OUT}: {total} mutants over {len(ROUNDS)} rounds")
     print()
     print(f"{'round':13s} {'n':>3s} {'eq':>3s} {'cmp':>4s} {'multi-hit':>9s} {'trimmed':>7s}  filters")
     for r in REPORT:
