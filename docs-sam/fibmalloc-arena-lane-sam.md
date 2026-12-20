@@ -1850,7 +1850,7 @@ baseline.
 Plan rows `arena.hpp:697`-`:705` and `:708`-`:713`, the first two of the five units left in U6. Ported as
 `ArenaState::forget_temporal` at `arena.rs:4918` and `ArenaState::quarantine_run` at `arena.rs:5028`, in a
 218-line pure insertion at `arena.rs:4855` (`git diff --numstat` reports 218 added, 0 deleted). Seven tests
-followed in a 216-line pure insertion at `arena_test.rs:8410`.
+followed in a 216-line pure insertion at `arena_test.rs:8419`.
 
 Neither function has a production caller yet, and both say so in a `#[allow(dead_code)]` reason clause: upstream
 reaches `forget_temporal` from `freeze` and `quarantine_run` from two arms of `release` (`:795`, `:817`), and
@@ -1976,7 +1976,7 @@ function ported so far: 107 upstream lines with seven distinct exit paths. Porte
 `arena.rs:5167`, closing at `arena.rs:5521`, inside a 450-line pure insertion at `arena.rs:5073` (`git diff
 --numstat` reports 458 added / 8 removed for the whole file; `git diff -U0` shows the 450-line insertion, and the
 remaining eight added and eight removed are line-neutral citation-shift and doc edits). Twenty-one tests followed
-in a 627-line pure insertion at `arena_test.rs:8626` (630 added / 3 removed overall, same line-neutral shape), and
+in a 627-line pure insertion at `arena_test.rs:8635` (630 added / 3 removed overall, same line-neutral shape), and
 two config constants in a 15-line pure insertion at `config.rs:318` (15 added / 0 removed, exact).
 
 `release` is the free path, so this is the unit where the port stops being able to defer the question of who is

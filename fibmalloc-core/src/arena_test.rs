@@ -7830,6 +7830,14 @@ fn take_slot_hands_out_every_slot_and_unlinks_the_run_when_none_remain() {
 
 /// Fill a granted run completely, then ask for one slot too many. Split out so `catch_unwind` covers only the
 /// call that is supposed to complain, and the window teardown still runs in the release profile.
+///
+/// Only meaningful on the stack magazine. Under `run-batch` the first `take_slot` adoption clears the run's word
+/// and moves ownership into the magazine (`runs.rs:792`), so this loop exhausts the bitmap after one take while
+/// slots remain cached, and the assert below fires as setup rather than as the refusal it is meant to observe.
+/// The same profile makes the `debug_assert` unreachable in the arm being tested, because `bits == 0` returns
+/// `Chunk::EMPTY` before it. Gating loses no coverage: `batch_refill_adopts_a_whole_word_only_when_empty`
+/// (`runs_test.rs:439`) asserts the adoption the stack profile does not have.
+#[cfg(not(feature = "run-batch"))]
 unsafe fn take_one_slot_too_many(st: &mut ArenaState) {
     let mut r = st.new_small(3).expect("a class-3 grant");
     // SAFETY: `r` came from `new_small` and is not otherwise borrowed here.
@@ -7845,6 +7853,7 @@ unsafe fn take_one_slot_too_many(st: &mut ArenaState) {
 }
 
 #[test]
+#[cfg(not(feature = "run-batch"))]
 fn take_slot_refuses_a_run_that_has_no_vacancy() {
     // Deviation 1: upstream reads `countr_zero(0)` as 64 and produces slot 128, which is past both the
     // two-word bitmap and the 128-entry `live` array. Debug builds must say so out loud.

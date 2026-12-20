@@ -145,17 +145,21 @@ The 2-test release/debug difference is not a skip or a failure: `arena_test.rs` 
 `#[cfg(debug_assertions)]` tests (`window_of_rejects_a_direct_region`, `direct_of_rejects_a_window_region`)
 that assert the narrowing guards panic on a mismatched region tag. Those guards compile away in release, so
 the tests cannot pass there. 392 `#[test]` attributes in `fibmalloc-core/src` name real tests; a 393rd grep
-hit at `arena.rs:6869` is prose about the convention, not a test, and the release binary runs 390 of them.
-Running the same suite with the `run-batch` feature gives 387 passed, 0 failed. The 5-test drop is compile-time,
-not failure: five tests carry `#[cfg(not(feature = "run-batch"))]` because they assert the default LIFO magazine
-(`arena_test.rs:7777`, `:7803`, `:7882`, `:7912`) or that batching is off (`runs_test.rs:565`), and the feature
-selects the bitmap specialisation instead. `-- --list` confirms it: 392 names in the default build, 387 there,
-none added.
+hit at `arena.rs:6873` is prose about the convention, not a test, and the release binary runs 390 of them.
+Running the same suite with the `run-batch` feature gives 384 passed, 0 failed in release and 386 passed, 0 failed
+in debug. The 6-test drop is compile-time, not failure: six tests carry `#[cfg(not(feature = "run-batch"))]`
+because they assert the default LIFO magazine (`arena_test.rs:7777`, `:7803`, `:7856`, `:7891`, `:7921`) or that
+batching is off (`runs_test.rs:565`), and the feature selects the bitmap specialisation instead. The fifth arena
+name is `take_slot_refuses_a_run_that_has_no_vacancy`: its setup drains a run by repeated `take_slot` calls, and
+under `run-batch` the first call adopts the whole word into the magazine (`runs.rs:792`) and clears the run's bitmap,
+so the loop exhausts the bitmap with slots still cached and the assert fires as setup, not as the refusal it means
+to observe; `batch_refill_adopts_a_whole_word_only_when_empty` (`runs_test.rs:439`) covers that adoption instead.
+`-- --list` confirms the drop: 392 names in the default build, 386 there, none added.
 
 The seven Rust gate suites live in the workspace repository, not here, and all pass against this commit:
 `citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 38, `disasm_gate_sam` 13, `topology_gate_sam` 16,
-`mutate_gate_sam` 82, `quote_gate_sam` 47, `runner_gate_sam` 27 - 250 passed, 0 failed, 1 ignored. The library
-workspace runs 414 (392 + 11 + 11), so a full release run across both is 662 passed, 0 failed, 1 ignored.
+`mutate_gate_sam` 82, `quote_gate_sam` 60, `runner_gate_sam` 27 - 263 passed, 0 failed, 1 ignored. The library
+workspace runs 414 (392 + 11 + 11), so a full run across both is 677 passed, 0 failed, 1 ignored.
 
 ## Dependencies
 
