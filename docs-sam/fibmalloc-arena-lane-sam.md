@@ -2613,8 +2613,8 @@ line, and they are not the same kind of site:
 
 | file | coordinate | decision |
 |---|---|---|
-| `README.md:66` | `arena.rs:6116` | live pointer to the queue-size assertion, now `6224` |
-| `README.md:132` | `arena.rs:5991` | live pointer to the prose `#[test]` hit, now `6099` |
+| `README.md:66` | `arena.rs:6116` | live pointer to the queue-size assertion, now `6224` | <!-- citation-check:ignore -->
+| `README.md:132` | `arena.rs:5991` | live pointer to the prose `#[test]` hit, now `6099` | <!-- citation-check:ignore -->
 | `fibmalloc-arena-lane-sam.md:2072` | `arena.rs:5991` | left alone |
 | `fibmalloc-arena-lane-sam.md:2313` | `arena.rs:6116` | left alone |
 
@@ -2625,8 +2625,10 @@ one. The tool cannot tell those two cases apart from the live README pointers, s
 sites were read, and only the two live ones were changed by hand. `--shift` re-running now reports exactly the
 two narrative sites, which is the check that the repair was neither missed nor over-applied.
 
-`README.md` stayed at 515 lines throughout, so the `README.md:214`/`:219`/`:223`/`:229`/`:231` citations elsewhere
-in the tree did not move. Figures were re-measured, not derived: debug lib 376 to 379, release lib 374 to 377,
+`README.md` was 515 lines when that table was written, which is why the `README.md:214`/`:219`/`:223`/`:229`/`:231` <!-- citation-check:ignore -->
+citations elsewhere in the tree did not move at the time. U8b's documentation pass took the file to 661 lines, so
+those rows are coordinates in a document that has since grown; the table above is exempted rather than renumbered.
+Figures were re-measured, not derived: debug lib 376 to 379, release lib 374 to 377,
 `#[test]` attributes 376 to 379, the grep total 377 to 380, the library workspace 398 to 401, the combined
 release run 648 to 651. The 2-test release/debug gap is unchanged at exactly 2, which is the profile-neutrality
 check on the three new tests.
