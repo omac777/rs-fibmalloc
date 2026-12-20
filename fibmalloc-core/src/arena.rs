@@ -5775,8 +5775,12 @@ impl ArenaState {
     ///
     /// # Deviations
     ///
-    /// 1. **No `Arena` wrapper takes the gate, because upstream opens no owner scope here** (`:1027` has
-    ///    no `__fib_gate::owner`). Its only caller is `consume` (`arena.hpp:1388`), on the owner path.
+    /// 1. **No `Arena` wrapper takes the gate, because upstream opens no owner scope in this body**
+    ///    (`arena.hpp:1026`-`:1028` declares none). Its only call site, inside `consume` at
+    ///    `arena.hpp:1388`, gates on the stored field `range->owner == this` rather than on a scope,
+    ///    and `consume` itself is scope-free. Of its two callers, `drain_remote` (`:1442`) does take
+    ///    the owner and `sync_remote` (`:1424`-`:1436`) does not, so an `Owner` parameter here could
+    ///    not be satisfied on every path that reaches the function.
     ///    Passing the `Owner` proof down would therefore be a parameter with nothing to prove, which is
     ///    the reason `release` itself stays gate-free (see the note above it at `arena.rs:5160`) rather
     ///    than this function gaining one.
@@ -5795,7 +5799,7 @@ impl ArenaState {
     ///    is a `static_cast` to window plus the same page index this port already has as `run_at(w, p)` at
     ///    [`Self::run_at`] (`arena.rs:4683`), so the two lines are composed here rather than landing as a
     ///    second overload that would add no ledger name.
-    /// 6. **A null window yields `false`, not a panic.** `window_of` maps null to null (`arena.rs:6040`)
+    /// 6. **A null window yields false, not a panic.** the null-map at [`window_of`] (`arena.rs:6113`)
     ///    and `range` is a `NonNull`, so this arm is unreachable; `release` uses `expect` at the same
     ///    composition (`arena.rs:5230`) and this does not, because a fast path that cannot find its run
     ///    should fall back rather than abort a free. `release` is still reached in release builds through
@@ -5860,7 +5864,7 @@ impl ArenaState {
                         // the contract `remember_hint` states at `arena.rs:356`.
                         unsafe { remember_hint(&mut self.hints, p, rp) };
                         // `:1034`-`:1035`. Only a successful cache is a completed free; if the run is
-                        // not parkable (`arena.rs:4322`), the free still has to reach `release`.
+                        // not parkable (`arena.rs:4322`), the free still has to reach release.
                         // `cache_whole` needs `&mut Run`, so `r` is re-derived rather than borrowed on
                         // both sides of the call.
                         if self.cache_whole(unsafe { &mut *rp.as_ptr() }) {
@@ -5880,7 +5884,7 @@ impl ArenaState {
                         return false;
                     }
                     let s = usize::try_from(slot).unwrap_or(usize::MAX);
-                    // Deviation 2. `has` indexes `live[]` unguarded (`runs.rs:398`); `RUN_SLOTS` is the
+                    // Deviation 2. `has` indexes `live[]` unguarded (`runs.rs:398`); `RUN_SLOTS` (`config.rs:167`) is the
                     // bound `index` already implies but which a corrupted `stride` could break.
                     if s >= crate::config::RUN_SLOTS || !r.has(s) {
                         return false;
@@ -5943,7 +5947,7 @@ impl ArenaState {
     ///    block base; the bound tests above make that unreachable through the ported surface, but a plain
     ///    Rust `-` would panic on it. `wrapping_sub` is this port's established form for exactly this
     ///    pointer difference: [`Self::run_at`] computes its page offset with it (`arena.rs:4686`), as does
-    ///    [`Self::run_at_shared`] (`arena.rs:4727`) and `evict`'s window-membership test
+    ///    [`Self::run_at_shared`] (`arena.rs:4727`) and evict's window-membership test
     ///    (`arena.rs:2431`).
     #[must_use]
     #[cfg_attr(
@@ -5979,7 +5983,7 @@ impl ArenaState {
         }
         // `:1055`. The same composition as `pop_known`; `region` is not `direct` per the branch above.
         // SAFETY: `window_of`'s contract is a null region or one embedded in a live `Window`
-        // (`arena.rs:6046`), established by that branch and the `range` contract.
+        // (`arena.rs:6087`), established by that branch and the range contract.
         let w = unsafe { &*window_of(region as *const Region).cast::<Window>() };
         let Some(r) = Self::run_at_shared(w, p) else {
             // `:1056`.
@@ -6013,7 +6017,7 @@ impl ArenaState {
             && r.has(slot)
         {
             // `:1064`. Walking back from `p` to the block base. Same provenance reasoning as
-            // `window_of` (`arena.rs:6056`): an address inside the same object, so `cast` arithmetic
+            // `window_of` (`arena.rs:6118`): an address inside the same object, so `cast` arithmetic
             // rather than a `usize` round trip. Deviation 6: `wrapping_sub`, not `sub`.
             p.wrapping_sub(d)
         } else {
@@ -6556,7 +6560,7 @@ impl Arena {
     ///    (`:967`, `:977`); the same form `take_slot` uses at `arena.rs:3904`.
     /// 6. **`entry.slot` is narrowed from `usize` to the `u32` `HotSlot` holds.** `CachedSlot.slot` is a
     ///    `usize` (`runs.rs:601`) and `HotSlot.slot` is a `u32` (`arena.rs:485`), which is
-    ///    `take_slot`'s identical `slot as u32` at `arena.rs:3894`. A magazine entry came from a run with
+    ///    take_slot's identical `slot as u32` at `arena.rs:3894`. A magazine entry came from a run with
     ///    at most `RUN_SLOTS` slots, so the value always fits.
     /// 7. **The rank arm's index is written as `div_ceil`.** Upstream spells
     ///    `__fib_ranks.entries[(n + __fib_unit - 1) / __fib_unit]` at `:981`. `clippy::manual_div_ceil`
@@ -6660,7 +6664,7 @@ impl Arena {
                     // own magazine and the request takes the cache path below.
                     self.state.spill_hot();
                 }
-                // `:971`. Same index bound as `allocate`'s `:835` (see `arena.rs:6381`): `n` is in
+                // `:971`. Same index bound as allocate's `:835` (see `arena.rs:6381`): `n` is in
                 // `1..FIB_UNIT`, so `(n - 1) / 32` is `0..=127` against 128 entries (`config.rs:172`).
                 let entry_meta = crate::runs::CLASSES_BY_SIZE[(n - 1) / 32];
                 let cls = entry_meta.cls;

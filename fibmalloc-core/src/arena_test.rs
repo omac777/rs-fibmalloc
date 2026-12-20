@@ -9762,7 +9762,7 @@ fn hint_pop_routes_a_whole_grant_through_the_address_test() {
         assert!(a.state.hint_pop(w.ptr), "the whole grant pops through the hint");
         assert_eq!((*wr).used, 0, "the run is no longer in use");
 
-        // `arena.rs:5714` - `cache_whole` parked it, which is the witness that this
+        // `arena.rs:4310` - `cache_whole` parked it, which is the witness that this
         // was a whole-run cache rather than a slot cache.
         let ri = rank_index(2);
         assert!(a.state.parked[ri].is_some(), "cache_whole parked the run");
@@ -9972,7 +9972,7 @@ fn containing_block_on_a_direct_region_tracks_live() {
         );
         assert_eq!(ArenaState::containing_block(Some(reg), d.ptr), d.ptr);
 
-        // `arena.rs:5979` - no `run_at`, no slot arithmetic, so an interior offset
+        // `arena.rs:5980` - no run_at, no slot arithmetic, so an interior offset
         // still answers with the base: only one object lives in the region.
         let interior = (d.ptr as usize + 4096) as *mut u8;
         assert_eq!(ArenaState::containing_block(Some(reg), interior), d.ptr);
@@ -10122,7 +10122,7 @@ fn push_reenters_the_gate_it_narrowed() {
 }
 
 /// The `parked` index for a whole grant of `pages` units: the same table lookup
-/// `push` performs at `arena.rs:6721`, clamped so a test can name the slot.
+/// `push` performs at `arena.rs:6725`, clamped so a test can name the slot.
 fn rank_index(pages: usize) -> usize {
     let ri = usize::from(crate::topology::RANKS[pages]);
     if ri < RANK_COUNT { ri } else { RANK_COUNT - 1 }

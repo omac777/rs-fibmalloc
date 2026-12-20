@@ -2583,7 +2583,7 @@ was split by what each body calls, not by how the declarations group in the head
 **The scoping correction, first.** The initial plan had `__containing_block` deferred as "blocked on a missing
 region-level `run_at`". That was wrong. Upstream's `run_at(range, p)` (`:666`) is four lines: cast the region to
 a window, take the page index of `p` against `w->base`, read `w->start[page]`, return `&w->runs[first - 1]`. Both
-of its parts are already landed here: `window_of` (`arena.rs:5607`) narrows a region pointer to its window, and
+of its parts are already landed here: `window_of` (`arena.rs:6112`) narrows a region pointer to its window, and
 `ArenaState::run_at` (`arena.rs:4683`) takes exactly the window-and-pointer pair. So `__containing_block`,
 `__pop_known`, `__hint_pop` and `__hot_pop` are landable now; they were mis-classified as blocked. The genuinely
 blocked ones are `launder`, which calls `sync_remote`, and `__maybe_drain`, which calls `__remote_drain`, both
@@ -2648,3 +2648,99 @@ was left as written rather than silently renumbered; this paragraph is where the
 *declarations* also narrowed, since U8a took all six of the `pop`/`ts_pop` declarations rather than one overload
 of each, which is the case the earlier note warned about: one name landed does not always mean the whole
 overload set landed. It did here, for these two names.
+
+## 30. U8b landed: the queue primitives, and five guesses the source did not support
+
+U8b took `push`, `__hot_pop`, `__hint_pop`, `__pop_known` and `__containing_block`, the set section 29
+predicted as landable now. Ledger moves 44 to 49 of 74; `scripts/arena-ledger-sam.sh` reports 49 landed and 25
+remaining, which is exactly five, and the 25 are 13 queue-side, 11 remote-side and `arena`. Code is `912bb8b`.
+
+| upstream | ours | shape |
+|---|---|---|
+| `arena.hpp:954`-`:986` | `arena.rs:6586`-`:6742` | `Arena::push`, the only public entry |
+| `arena.hpp:988`-`:1007` | `arena.rs:5581`-`:5655` | `ArenaState::hot_pop`, private |
+| `arena.hpp:1009`-`:1024` | `arena.rs:5698`-`:5749` | `ArenaState::hint_pop`, private |
+| `arena.hpp:1026`-`:1045` | `arena.rs:5826`-`:5898` | `ArenaState::pop_known`, `pub unsafe fn` |
+| `arena.hpp:1047`-`:1065` | `arena.rs:5956`-`:6022` | `ArenaState::containing_block`, `pub(crate)`, static |
+
+Each name was a single declaration upstream, checked against the header rather than assumed from U8a's case:
+`:955`, `:989`, `:1010`, `:1027`, `:1048` are the five signature lines and none has an overload partner. So no
+overload set is hiding behind a landed name, which was the caveat section 29 raised for `pop` and `ts_pop`.
+`__containing_block` is `static` upstream and is a function here rather than a method, which is also why the
+ledger matches it: it name-matches `fn containing_block(` regardless of visibility.
+
+**Five expectations that the reading got wrong, all settled by measurement.** Each was written into a test as a
+guess from the C++ and each failed when run, so the recorded value is the observed one.
+
+1. A fresh grant is already outstanding in `hot`. After `allocate` the slot reads `available = false`, not true,
+   so `hot_pop` accepts it and arms it. The guess was the reverse.
+2. A second `hot_pop` on the armed slot is refused. Only the outstanding slot is ever accepted.
+3. A direct `pop` immediately after a successful `hot_pop` on the same pointer returns false. `release` sees the
+   slot already free and bails before it reaches the `hot` clear, so the refusal happens *before* the hot clear,
+   not after. Re-marking the slot live through `push` is what makes a subsequent `pop` succeed and clear `hot`.
+4. `hint_pop` hits a fresh grant with no explicit `remember_hint` call, because the `allocate` path stamps the
+   hint itself. A test that hand-stamped first was testing the wrong thing.
+5. `pop_known` on a direct grant does not unmap. It falls through to `release` and parks the direct region in
+   `direct_cache`. The upstream `:1029`-`:1035` direct arm reads like an unmap path; it is a bookkeeping one.
+
+`recent[]` magazines turned out to be a poor witness. They are written by `push` and read by `hint_pop`, but in
+this profile the observable queue state is better read through `hot`, `parked` and `direct_cache`, so the tests
+assert on those. Passing a foreign window to `pop_known` trips our own `run_at` debug assertion, so the
+`pop_known` tests state the contract in the safety comment instead of trying to witness a violation, and the
+`unsafe fn` carries the precondition where a caller reads it.
+
+**The owner-scope deviation, which is real and named in the code.** Upstream opens one `__fib_gate::owner` for
+the whole of `push` (`:957`), covering both the queue fast path and the `allocate` fallback. Rust cannot hold
+that token across `allocate`, which takes its own, so `push` narrows the scope to the queue and re-enters the
+gate on the miss. `push_reenters_the_gate_it_narrowed` pins exactly that, because it is a behaviour difference
+from upstream rather than an implementation detail. Six numbered deviations sit in the body; the `LAUNDER` arm
+is compile-time dead under `config.rs:454` and debug-asserts if the pin flips, because `launder` needs
+`sync_remote` and is deferred to U12 rather than stubbed.
+
+**`freeze` stayed out, and why is a test-design fact not a scope choice.** Hand-flipping `frozen` violates
+`release_run`'s tracked-state invariant, so the frozen-region arm of `pop_known` cannot be reached by a
+unit test that does not first break an assertion the release path owns. It needs the reclaim path that legitimately
+produces a frozen region. Deferred with the reason recorded rather than tested falsely.
+
+**Drift this unit caused, and the correction map for the live pointers.** U8b inserted 501 lines at 5523 and 269
+more at 6475, both inside `impl ArenaState`/`impl Arena`, so every `arena.rs:NNN` citation at or above 5523 moved.
+Of the 84 `arena.rs` references in this document, 72 sit below the first insertion and still land correctly. Four
+are live pointers that need +501 and are listed here rather than edited in place, because this document is
+append-only:
+
+| written | section | now | target |
+|---|---|---|---|
+| `5534` | 25 | `6035` | `pub fn drop_spare`, the leaf `release_spare` delegates to |
+| `5607` | 29 | `6108` | `pub unsafe fn window_of` |
+| `5867` | 24 | `6368` | the `/// # Deviations` block on `allocate` (body at `:6393`) |
+| `5925` | 25 | `6426` | the second `:836` comparison |
+
+The other eight shifted references are history rather than live pointers, and each says so where it stands. Four
+(`5991`) and three (`6116`) are the repair table in section 28, whose right-hand column already carries their
+U8a-era successors `6099` and `6224`; those two themselves moved under U8b, to `6869` and `6994`, which is what
+`README.md` now cites. The table is left as written for the same reason section 28 left section 25's numbers
+alone. One more (`5743`, at `:2072`) is the prose-hit coordinate as it read when section 24 recorded it,
+annotated in the same sentence with its own supersession. Nothing in this document therefore needs a mechanical
+renumber to stay honest; the live four are the whole of it.
+
+**README.md figures, and the discovery that one table row was stale before this unit.** All five functions moved
+from gaps to landed, and the counts went 377/379 to 390/392 with `run-batch` at 387. The run-batch drop is
+compile-time, not failure: five tests are gated out of that build by `#[cfg(not(feature = "run-batch"))]`, four in
+`arena_test.rs` at `:7777`, `:7803`, `:7882`, `:7912`, which assert the default LIFO magazine, and one in
+`runs_test.rs` at `:565`, which asserts batching is off. `-- --list` gives 392 names in the default build and 387
+there with none added.
+
+Recounting the `unsafe` table for U8b found the row was already wrong before U8b touched the file. It read 7
+declarations and 91 blocks; the true figures at `5bf7237` were 9 and 123. The other five rows were exact, so the
+stale row is specific to the file every unit grows, which is the same failure mode section 28 described for the
+state anchor: a figure that only a full re-count catches, and no gate re-derives. Two claims in that section also
+failed measurement. `arena.rs` has 148 `unsafe {` blocks against 106 with a `SAFETY:` token within eight lines, so
+the page's "every block has a `// SAFETY:` comment" was false for that file and true for the other five. And the
+`#[test]` attribute count is 393 grep hits against 392 real tests, the extra one being the prose line, which is
+why the prose-line pointer had to move with the rest.
+
+Gates, all run: `cargo fmt -p fibmalloc-core --check` clean; `cargo clippy -p fibmalloc-core --all-targets --
+-D warnings` clean; 13 U8b tests pass filtered; debug lib 392, release lib 390, `run-batch` lib 387, external
+suites 11 and 11, all 0 failed. Quote screen after the README edits: 3637 citations, `out_of_range=0`,
+`quote_mismatch=116`, the README-tagged share being the two pre-existing `config.rs:313` lines the citation gate
+resolves through its `(upstream)` marker and the quote gate does not. Citation gate `hard=0`.
