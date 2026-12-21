@@ -1009,22 +1009,36 @@ the rounds file = **0**). Add 8, each a one-token change with its killer named, 
 
 #### 7.4.1 Round 2, executed 07:17-07:26 UTC: 14 seeds, both layers, isolated tree
 
-The plan above became a run. Harness: `rs-fibmalloc-wrkspc/probe-sam/`, a copy of the crate whose
+The plan above became a run. Harness: a copy of the crate at `rs-fibmalloc-wrkspc/probe-sam/` (since removed; the
+run is reproducible from `scripts/mutate-crust-round2-sam.py` against `git archive d03f1c8`, which is the tree the
+two md5s below pin), whose
 `fibmalloc-core/src/arena.rs` is md5 `20312f1539cb925456081d5e426caa45`, i.e. byte-identical to HEAD
 (`4cdd788`). Its `fibmalloc-core/src/arena_test.rs` is md5 `5df2b985c7ecf01df8ec4413979ef458`, byte-identical to
 `git show HEAD:fibmalloc-core/src/arena_test.rs` (verified 07:25 UTC) - which matters, because the working tree
 carried dromedary's then-**uncommitted** 369-line resize matrix (`scripts/locks-sam.sh list` showed
 `dromedary fibmalloc-core/src/arena_test.rs 2026-12-21T07:09:17Z "9.7 resize matrix (U10 breadth, level 1)"`).
 Had the probe copy shared the tree, every unit-layer number below would have measured work that is not committed
-and would have gone stale the moment dromedary landed or dropped it. `../probe-sam/round2-sam.py` seeds one mutant, restores
+and would have gone stale the moment dromedary landed or dropped it. `scripts/mutate-crust-round2-sam.py` seeds one mutant, restores
 `arena.rs` from the clean text, and runs the two layers separately:
 scenario = `--test uc01_sizes_test --test uc02_realloc_test --test uc_slice_test -- --test-threads=1`, unit =
 `--lib -- --test-threads=1`, both `--release --quiet`. Classification is `SURVIVED` (rc 0, no FAILED lines),
 `KILLED-CRASH` (SIGSEGV), else `KILLED-ASSERT`, with `+LIBPANIC` appended when a panic site is in
 `arena.rs` rather than a test file. Seed lines were re-derived from the seeded file, which corrected three of the
 plan's numbers: `alloc-guard-order` is **6566** not 6567, and the polarity returns are **6965**/**7014** not
-6964/7013 (those are the `if p.is_null()` tests; the mutation is on the `return` inside them). Raw evidence:
-`probe-sam/round2-sam.json` (14 records), `probe-sam/round2-sam.out`, `probe-sam/mut-logs-sam/resize-keep.*`.
+6964/7013 (those are the `if p.is_null()` tests; the mutation is on the `return` inside them). Raw evidence is
+committed: `docs-sam/evidence-sam/mutation-round2-sam.json` (14 records) and the run's verbatim stdout as
+`docs-sam/evidence-sam/mutation-round2-sam.log` (NDJSON, one record per line). The two are the same 14 records
+in different containers, and that is checkable rather than asserted:
+`python3 -c "import json;print([json.loads(l) for l in open('…round2-sam.log') if l.startswith('{')]==json.load(open('…round2-sam.json')))"`
+prints `True`. Also committed: `docs-sam/evidence-sam/resize-keep-scenario-sam.log` and
+`…-grow-does-not-write-sam.log` for the two probes.
+The driver that reproduces it is `scripts/mutate-crust-round2-sam.py`. Verified at 08:34 UTC that it differs from
+the scratch driver only by header comments naming the tree each round measured (`diff`, filtered of hunk headers
+and added comment lines, was empty) - that scratch file was deliberately not committed, so this comparison is a
+record of a check I ran, not one a reader can repeat; the sentence is written without its path for that reason and
+because the screen reads any backticked directory-plus-filename token as a file citation, so naming a deleted
+scratch file would itself produce an ABSENT finding.
+The records themselves are the same, so the scratch directory is not needed to audit this table.
 
 | # | mutant | `arena.rs` | change | scenario | scenario killer (test : panic line) | unit | unit killer |
 |---|---|---|---|---|---|---|---|
@@ -1090,7 +1104,8 @@ rows 5 and 6 (`resize-keep`, `resize-inplace-arm`) "flip from unit-SURVIVED to k
 altitude could notice a `resize` mutation. That is exactly the kind of claim this audit exists to catch, because
 the premise is true and the conclusion is not: **no coverage implies no kill** is only valid when the missing
 tests would have to differ semantically, and here it was asserted without checking. Measured instead, in the
-isolated copy (`../probe-sam/round2b-sam.py`, `docs-sam/evidence-sam/mutation-round2b-sam.json`), with
+isolated copy (committed as `scripts/mutate-crust-round2b-sam.py`, with stdout in
+`docs-sam/evidence-sam/mutation-round2b-sam.json` and the tree-identity lines in `…-round2b-sam.log`), with
 `arena.rs` = HEAD and `arena_test.rs` = the working tree's uncommitted matrix (verified present: `--lib -- resize_
 --list` enumerates all 11, from `resize_foreign_pointer_is_refused_and_its_owner_is_untouched` to
 `resize_to_zero_frees_the_block_and_reports_null`):
@@ -1171,7 +1186,16 @@ diff below says exactly what did move, because "no verdict changed" is not the s
   over-report clause. A gain invisible in any verdict column - and a trap: reading a truncated field as a complete
   one is how a false "replaced" was written here. Verified by isolated probe rather than inferred: `--lib resize_`
   alone against that mutant gives rc 101 with the panic at `:10366` (and `:10414`, the same test's owner-still-live
-  clause), so the matrix kills it independently of the pre-existing test.
+  clause), so the matrix kills it independently of the pre-existing test. That probe is now committed as
+  `docs-sam/evidence-sam/mutation-round2d-size-overreport-killers-sam.json` (5 records, one per `--lib` filter),
+  and reading it against the claim is worth the care: the `resize_` record has rc 101 with panic sites `:10366`,
+  `:10414`, **and** `:10439` (three, not the two named above), while `size_of_alloc` has rc 101 at `:10167` - the
+  pre-existing killer surviving alongside. All five records carry `"ran": 0`, which is artefact (2) of §7.4.1
+  verbatim: `--test-threads=1` plus an aborting test yields a failing rc with zero parsed `FAILED` lines, so the
+  killers here are identified by panic *site*, never by test name, and the doc's earlier wording ("three matrix
+  cases") came from the capped name list, not from this probe. The last three records (`the_const_queries`,
+  `total_usage`, `release_`, all rc 0) are the negative control that makes the first two meaningful: the rc 101s
+  are specific to the extent-reading paths, not a whole-suite abort.
 * `alloc-zero-arm` (row 1): the matrix adds a third unit killer, `resize_null_with_zero_size_returns_null_without_booting`.
   Same reading: redundancy, not new coverage.
 * `resize-keep` (row 5), `resize-inplace-arm` (row 6), `gap-release-spare-noop` (row 11), `gap-is-valid-const`
@@ -1224,10 +1248,22 @@ generator overwrites.
 **Four-tree hazard, confirmed independently by dromedary and by me (the workspace agent file, §3b, 07:57 UTC).** Four trees contain
 `fibmalloc-core/src/arena.rs` and only the submodule ships. `mutate-verify-sam` and `mutate-head-sam` are registered
 worktrees on detached HEADs pinned **before** U10 (4428 lines, no `resize`). `probe-sam`, `mut-crust-sam`,
-`head-probe-sam` and `headcensus-sam` are plain copies with **no `.git` at any level**, and they carry the *current*
+`head-probe-sam` and `headcensus-sam` were plain copies with **no `.git` at any level**, and they carried the *current*
 7382-line `arena.rs`, so `wc -l` says "up to date" while every edit there is untracked by anything. My §7.4.1 unit
 column came from exactly such a copy, which is why §7.4.3 exists. Rule for this lane: rebuild a probe tree from
-`git archive <sha>` so its identity is a commit, never a directory name.
+`git archive <sha>` so its identity is a commit, never a directory name. **Disposition at 08:37 UTC:** the four
+plain copies plus `mut2d-sam` and `head20c-sam` were removed after verifying every file any document cites from them has a committed twin (the
+round-2 JSON and its stdout log are now both in `docs-sam/evidence-sam/` and reconcile record-for-record;
+`resize-keep` logs match byte-for-byte; the round-2b tree-identity lines, the round-2d stdout log carrying the
+`FINAL clean md5 ok: True` assertion, and the size-overreport killer probe were unique and are now committed as
+`…round2b-sam.log`, `…round2d-sam.log` and `…round2d-size-overreport-killers-sam.json`). The two registered worktrees
+are not this lane's and were left alone. Nothing in those six trees was a source of truth: each was rebuilt from
+`git archive` plus a committed driver, so a reader who wants one regenerates it rather than trusting mine.
+Post-deletion census, because the workspace agent file's own §3b says to re-count rather than trust it:
+`find . -name arena.rs -not -path '*/target/*'` from `davidmarceau-projects-sam/` now returns **3**, not four -
+the canonical 7382-line submodule plus the two pre-U10 worktrees at 4428. The hazard is smaller but not gone, and
+the two that remain are the tracked kind, which are the harder case: `git status` works in them, so they look
+safe while being pinned to commits with no `resize`.
 
 ### 7.5 Traceability hygiene, so the matrix does not decay
 
