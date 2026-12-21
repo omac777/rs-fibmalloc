@@ -151,7 +151,7 @@ Each row was checked against the header text and against our side's actual type.
 | `rank_mask` (`:29`) | `u16` | `FibTree::mask()` returns `u16` (`tree.rs:111`). C++ declares `unsigned`, but `sync_ranks` only ever sets bits below `__fib_rank_count` = 13, so 16 bits is lossless and keeps the two types identical without a cast at every `tree.mask()` handoff |
 | `next_layout` (`:30`) | `usize`, seeded `PROVISIONED ? 3 : 0` | indexes `topology::LAYOUTS: [FibLayout; 4]` (`topology.rs:425`); `usize` avoids a cast at every index and matches `Window::layout: usize` (`runs.rs:513`) |
 | `parked_count[]` (`:32`) | `[usize; RANK_COUNT]` | `usize` to match `parked_count[rank]`'s decrement/compare against `2` and the §9.2 length assertion; C++ uses `unsigned` but the value is a list length |
-| run-head arrays (`:33`) | `active`/`vacant`: `[Option<NonNull<Run>>; FIB_CLASSES]`; `parked`/`quarantined`: `[Option<NonNull<Run>>; RANK_COUNT]` | `FIB_CLASSES` = 129 (`config.rs:162`), `RANK_COUNT` = 13 (`topology.rs:218`) |
+| run-head arrays (`:33`) | `active`/`vacant`: `[Option<NonNull<Run>>; FIB_CLASSES]`; `parked`/`quarantined`: `[Option<NonNull<Run>>; RANK_COUNT]` | `FIB_CLASSES` = 129 (`config.rs:167`), `RANK_COUNT` = 13 (`topology.rs:218`) |
 | direct lists (`:34`) | `Option<NonNull<runs::Direct>>` ×3 + `[Option<NonNull<Direct>>; usize::BITS as usize]` | `direct_cache` is 64 bins on riscv64 (`sizeof(usize)*8`, `:34`); `runs::Direct` exists (`runs.rs:555`) |
 | `spare` (`:36`) | `region::Region` | `runs::Window` embeds `region: Region`, so `static_cast<__fib_region &>(*w) = spare` at `:157`/`:389` becomes `w.region = spare` |
 | `last_temporal[]` (`:37`) | needs a `Chunk` type — **not yet defined anywhere in the crate** | see §3.1 |
@@ -597,7 +597,7 @@ teardown would index `active` out of bounds and the test would fail for the wron
 guards in `vacate_slot` and `list_run` are load-bearing together.
 
 `reclaim_subtree` remains unported, and not as a deferral: `SUBTREE_RECLAIM` is `false` on the shipped
-riscv64 profile (`config.rs:316`, hard-asserted off at `config.rs:463`), so upstream's
+riscv64 profile (`config.rs:321`, hard-asserted off at `config.rs:468`), so upstream's
 `if constexpr (__fib_subtree_reclaim)` at `:283`-`:284` is a compile-time no-op. It is represented by
 the comment at the `reclaim_for` call site (`arena.rs:2769`) rather than a dead call, so a future flip
 of the constant shows up as a missing symbol. U3b is complete with it absent.
@@ -775,7 +775,7 @@ has one.
 `Chunk::EMPTY` (`arena.rs:433`), `HotSlot`'s four fields (`arena.rs:478`-`:488`), and the nearest style
 models are `take_parked` (`arena.rs:3390`), which carries the same `if HOT_ENABLED` hot block at
 `:3298`-`:3308`, and `spill_hot` (`arena.rs:3343`), which is what that block calls rather than a holder of
-one itself. `FIB_DIAGNOSTIC` lives in `config.rs:120`; `whole` reached for it as `crate::config::FIB_DIAGNOSTIC`
+one itself. `FIB_DIAGNOSTIC` lives in `config.rs:125`; `whole` reached for it as `crate::config::FIB_DIAGNOSTIC`
 rather than adding an import. The follow-up this section anticipated is now done in `d43d7b0`: `whole`
 landed, and it gave `take_parked` its first production caller, so `take_parked`'s and `new_small`'s inert
 `cfg_attr(not(test), allow(dead_code, ...))` were both deleted, per section 13's measurement. Those 8
@@ -832,7 +832,7 @@ guard admits, so the edit compiled to the original expression and could only eve
 All five are profile measurements rather than test gaps, and each is written so a config change flips it to
 killable:
 
-- `capacity ignores diagnostic`: `FIB_DIAGNOSTIC` measures 0 (`config.rs:120`), so `saturating_sub(0)` is
+- `capacity ignores diagnostic`: `FIB_DIAGNOSTIC` measures 0 (`config.rs:125`), so `saturating_sub(0)` is
   the identity. Live on a profile that sets a nonzero diagnostic reserve.
 - `tier index clamp dropped`: `tier()` returns 0..=4 (`runs.rs:194`-`:206`) and `tier_bytes` is
   `[AtomicUsize; 5]` (`arena.rs:861`), so the `.min(len - 1)` cannot bind for any `u8` tier. It is
@@ -1080,7 +1080,7 @@ at its `:6504`, past the highest cited line in that file (`:1846`), so they are 
 restored clean. Identical counts under both `--lib` and `--lib --all-features`.
 
 All four survivors are `[equiv]`, but the reason differs per mutant and only two of the four reasons are
-unconditional. Measured on this build: `FIB_DIAGNOSTIC` = 0, `DOCTOR` = false (`config.rs:130`, not a feature
+unconditional. Measured on this build: `FIB_DIAGNOSTIC` = 0, `DOCTOR` = false (`config.rs:135`, not a feature
 flag), `FIB_UNITS` = 511, `RANKS.len()` = 512.
 - `dead min clamp` and `wrapping class index` are equivalent by arithmetic that holds in every configuration.
   The reachable index is at most 64, so `.min(511)` never binds, and for `n >= 1` the `wrapping_sub` is the
@@ -1573,9 +1573,9 @@ is where that manufactured gap lives (`HEAD_GAP = 64`), and it asserts the setup
 `run_at_shared` really does resolve the run for a below-address pointer - because otherwise the following 0 would
 prove nothing.
 
-**`FIB_HEAD = 0` is a property of the shipped profile, not a theorem.** `FIB_DIAGNOSTIC` (`config.rs:120`) is 0
-unless `DOCTOR` (`config.rs:130`) is on, `FIB_RZ` (`config.rs:123`) is 0 unless `REDZONE` is on, and
-`FIB_HEAD` is their sum (`config.rs:126`). `head_is_zero_in_the_shipped_profile` (`config.rs:528`) pins all three
+**`FIB_HEAD = 0` is a property of the shipped profile, not a theorem.** `FIB_DIAGNOSTIC` (`config.rs:125`) is 0
+unless `DOCTOR` (`config.rs:135`) is on, `FIB_RZ` (`config.rs:128`) is 0 unless `REDZONE` is on, and
+`FIB_HEAD` is their sum (`config.rs:131`). `head_is_zero_in_the_shipped_profile` (`config.rs:533`) pins all three
 at 0 and separately pins the gated widths (`HDR_OFFSET == 32`) so flipping a switch moves exactly one constant.
 Flipping either switch moves every run's user address and makes the header band real, which is the shape upstream
 wrote this arithmetic for.
@@ -1655,7 +1655,7 @@ three layouts, and makes **two** locator calls per page (shared at `arena_test.r
 `arena_test.rs:7174`), so 511 pages times 3 layouts times 2 forms. The window arrays it walks are
 `[Run; FIB_UNITS]` (`runs.rs:497`) and `[AtomicU16; FIB_UNITS]` (`runs.rs:505`). `FIB_UNITS` is 511 on this profile,
 defined as `(SHEET_ALIGN - FIB_GUARD) / FIB_UNIT` (`config.rs:46`) and pinned by
-`unit_count_is_511_on_this_profile` (`config.rs:500`). Every call is pointer arithmetic Miri interprets against a
+`unit_count_is_511_on_this_profile` (`config.rs:505`). Every call is pointer arithmetic Miri interprets against a
 live allocation; the other 18 tests touch a handful of pages each and the whole 18 finish in under two seconds.
 
 A third attempt at the sweep was started in this session with the two blocking tests skipped, so it ran the sweep
@@ -1977,7 +1977,7 @@ function ported so far: 107 upstream lines with seven distinct exit paths. Porte
 --numstat` reports 458 added / 8 removed for the whole file; `git diff -U0` shows the 450-line insertion, and the
 remaining eight added and eight removed are line-neutral citation-shift and doc edits). Twenty-one tests followed
 in a 627-line pure insertion at `arena_test.rs:8635` (630 added / 3 removed overall, same line-neutral shape), and
-two config constants in a 15-line pure insertion at `config.rs:318` (15 added / 0 removed, exact).
+two config constants in a 15-line pure insertion at `config.rs:323` (15 added / 0 removed, exact).
 
 `release` is the free path, so this is the unit where the port stops being able to defer the question of who is
 allowed to call it. Sections 20 and 23 could leave that open because nothing outside the arena reached them.
@@ -1999,7 +1999,7 @@ parameter nobody checks.
 ### 24.2 What the port does differently, and why each one is load-bearing
 
 1. `remote` is not ported. Upstream's only real use is the `ABC_DOCTOR` block at `:747`-`:752`, and `DOCTOR` is
-   false (`config.rs:130`, hard-asserted off at `config.rs:396`), so the parameter would be dead on arrival.
+   false (`config.rs:135`, hard-asserted off at `config.rs:401`), so the parameter would be dead on arrival.
 2. `range` becomes `Option<NonNull<Region>>` rather than a defaulted pointer, because `__pop_known` (`:1044`)
    exists precisely to avoid repeating a lookup it just performed. A test (`release_accepts_a_pre_resolved_region_and_skips_the_lookup`)
    pins that the two forms behave identically.
@@ -2088,7 +2088,7 @@ are `config.rs` citations whose target moved by `+15` with the tombstone inserti
 trimmed-content equality of `current:N` against `HEAD:config.rs:N-15` rather than by trusting the arithmetic:
 eleven cited from `arena.rs`, five from this file, four from `arena_test.rs`. The remaining six are three
 coordinates written in section 24 that name lines existing only inside this unit's own insertions
-(`arena.rs:5073`, `arena.rs:5167`, `config.rs:318`), each cited from two places, which is the gate correctly
+(`arena.rs:5073`, `arena.rs:5167`, `config.rs:323`), each cited from two places, which is the gate correctly
 reporting there is no baseline for a brand-new line. Nothing was left unexplained.
 
 The two pre-U6b coordinates in section 23's prose about the earlier U6a repair are a different case again: they
@@ -2101,7 +2101,7 @@ citations needing exemption. The run reports `ignored=16` lines and keeps `out_o
 
 One measurement note about the tool itself, worth a follow-up in the tools repo: the printed `moved to :N`
 suggestion is not the fix for these findings. `relocate` tracks where the *baseline* line's content ended up, so
-for an already-repaired citation it points one shift further on (`config.rs:463` suggests `:478`, which is where
+for an already-repaired citation it points one shift further on (`config.rs:468` suggests `:478`, which is where
 HEAD's `:463` comment now lives, not what the citation means). Taking the suggestion at face value would move a
 correct citation into a wrong one. That is also why the classification above compared content at the stated
 coordinate against `HEAD:N-15` instead of consuming the tool's numbers.
@@ -2280,7 +2280,7 @@ They fell into three shapes:
 * several names sharing one coordinate on one line, when only some of them appear within twelve lines of it;
 * a possessive formed by appending an apostrophe to an identifier, which tokenises as the shorter name and then
   fails to match the target's longer spelling. The fix is to write the name the way the target line spells it.
-  This shape was not new: it was the one `config.rs:385` had been reporting since before this unit, and fixing
+  This shape was not new: it was the one `config.rs:390` had been reporting since before this unit, and fixing
   the phrasing cleared that pre-existing row too.
 
 Both of the first two shapes are the same defect: one line making several claims against one coordinate. The
@@ -2583,7 +2583,7 @@ was split by what each body calls, not by how the declarations group in the head
 **The scoping correction, first.** The initial plan had `__containing_block` deferred as "blocked on a missing
 region-level `run_at`". That was wrong. Upstream's `run_at(range, p)` (`:666`) is four lines: cast the region to
 a window, take the page index of `p` against `w->base`, read `w->start[page]`, return `&w->runs[first - 1]`. Both
-of its parts are already landed here: `window_of` (`arena.rs:6112`) narrows a region pointer to its window, and
+of its parts are already landed here: `window_of` (`arena.rs:6275`) narrows a region pointer to its window, and
 `ArenaState::run_at` (`arena.rs:4683`) takes exactly the window-and-pointer pair. So `__containing_block`,
 `__pop_known`, `__hint_pop` and `__hot_pop` are landable now; they were mis-classified as blocked. The genuinely
 blocked ones are `launder`, which calls `sync_remote`, and `__maybe_drain`, which calls `__remote_drain`, both
@@ -2616,7 +2616,7 @@ line, and they are not the same kind of site:
 | `README.md:66` | `arena.rs:6116` | live pointer to the queue-size assertion, now `6224` | <!-- citation-check:ignore -->
 | `README.md:132` | `arena.rs:5991` | live pointer to the prose `#[test]` hit, now `6099` | <!-- citation-check:ignore -->
 | `fibmalloc-arena-lane-sam.md:2072` | `arena.rs:5991` | left alone |
-| `fibmalloc-arena-lane-sam.md:2313` | `arena.rs:6116` | left alone |
+| `fibmalloc-arena-lane-sam.md:2313` | `arena.rs:6279` | left alone |
 
 The two lane-doc hits are inside sections 25 and 26, which record what the coordinates were *at that point in
 history* ("that line is `arena.rs:5991` in the tree section 25 describes, after U7a's insertion"). Renumbering a
@@ -2659,7 +2659,7 @@ remaining, which is exactly five, and the 25 are 13 queue-side, 11 remote-side a
 
 | upstream | ours | shape |
 |---|---|---|
-| `arena.hpp:954`-`:986` | `arena.rs:6586`-`:6742` | `Arena::push`, the only public entry |
+| `arena.hpp:954`-`:986` | `arena.rs:6749`-`:6905` | `Arena::push`, the only public entry |
 | `arena.hpp:988`-`:1007` | `arena.rs:5581`-`:5655` | `ArenaState::hot_pop`, private |
 | `arena.hpp:1009`-`:1024` | `arena.rs:5698`-`:5749` | `ArenaState::hint_pop`, private |
 | `arena.hpp:1026`-`:1045` | `arena.rs:5826`-`:5898` | `ArenaState::pop_known`, `pub unsafe fn` |
@@ -2696,7 +2696,7 @@ the whole of `push` (`:957`), covering both the queue fast path and the `allocat
 that token across `allocate`, which takes its own, so `push` narrows the scope to the queue and re-enters the
 gate on the miss. `push_reenters_the_gate_it_narrowed` pins exactly that, because it is a behaviour difference
 from upstream rather than an implementation detail. Six numbered deviations sit in the body; the `LAUNDER` arm
-is compile-time dead under `config.rs:454` and debug-asserts if the pin flips, because `launder` needs
+is compile-time dead under `config.rs:459` and debug-asserts if the pin flips, because `launder` needs
 `sync_remote` and is deferred to U12 rather than stubbed.
 
 **`freeze` stayed out, and why is a test-design fact not a scope choice.** Hand-flipping `frozen` violates
@@ -2744,5 +2744,85 @@ why the prose-line pointer had to move with the rest.
 Gates, all run: `cargo fmt -p fibmalloc-core --check` clean; `cargo clippy -p fibmalloc-core --all-targets --
 -D warnings` clean; 13 U8b tests pass filtered; debug lib 392, release lib 390, `run-batch` lib 387, external
 suites 11 and 11, all 0 failed. Quote screen after the README edits: 3637 citations, `out_of_range=0`,
-`quote_mismatch=116`, the README-tagged share being the two pre-existing `config.rs:313` lines the citation gate
+`quote_mismatch=116`, the README-tagged share being the two pre-existing `config.rs:318` lines the citation gate
 resolves through its `(upstream)` marker and the quote gate does not. Citation gate `hard=0`.
+
+## 31. U9 landed: the foreign/const queries, and what the call graph actually said about U12
+
+U9 took the eight-function const block, `arena.hpp:1131`-`:1182`, and it landed as one unit: `size_of_alloc`,
+`shared_size_of_alloc`, `present`, `is_valid_block`, `has_provenance`, `total_usage`, `total_usage_of_class`,
+`available_buffer` (`arena.rs:6223`), plus a private `const_owner` helper (`arena.rs:6075`) because four of the eight
+need the owner identity and none of them can take an `Owner` token across a `&self` boundary. Code is `7918341`. The ledger moves
+49 to **57 of 74**; `scripts/arena-ledger-sam.sh` reports 17 remaining, which is 13 queue-side plus `arena` and the
+remote batch, and the remaining names are `adopt_worker arena consume drain_inbox drain_remote freeze launder
+maybe_drain poll_remote pop_overflow reclaim_subtree release_worker_cache remote_drain remote_push reset_page
+resize sync_remote`.
+
+Three things this unit settled that section 30 left open, and the first one was a claim this lane had been
+repeating without checking it.
+
+**U12 is not blocked by missing primitives; it is blocked by its own design.** The README and the section 30
+narrative both implied `consume`, `drain_inbox`, `sync_remote` and `pop_overflow` were independently landable
+names waiting on an earlier unit. Reading the actual upstream call graph says otherwise: `consume`
+(`arena.hpp:1381`) calls `__hot_pop` (`:1386`), `__hint_pop` (`:1386`), `__pop_known` (`:1388`) and `release`
+(`:1392`) - all four landed by U6b/U8b, so `consume`'s callees exist *now*. The real constraint is the other
+edge: `reset_page` (`arena.hpp:1297`, U11) calls `sync_remote()` at `arena.hpp:1308`, while `sync_remote`
+(`arena.hpp:1424`, U12) calls `consume` (`:1427`, `:1432`) and `pop_overflow` (`:1432`) and nothing in U11. So
+the dependency runs U11 -> U12 in the plan, and U12's bodies do not reach back into U11. That is a sequencing
+and test-coupling blocker, not an absent-function blocker, and saying it precisely matters because "blocked on
+missing callees" invites stubbing. `launder` (`arena.hpp:1068`, U8) calls `sync_remote()` at `arena.hpp:1075`,
+and `__maybe_drain` (`arena.hpp:1499`) calls `__remote_drain` at `:1503`; both must stay compile-time dead rather
+than fake-filled, which is the same rule section 30 recorded for the `LAUNDER` arm of `push`.
+
+**Two safe-looking queries need an `unsafe fn` refusal, recorded in the code.** `size_of_alloc` (`arena.rs:6108`)
+and `has_provenance` (`arena.rs:6169`) dereference the *region* that `lookup` returns for `p`, never `p` itself.
+Clippy's `not_unsafe_ptr_arg_deref` sees a raw-pointer argument flow into an `unsafe` block and asks for
+`unsafe fn`. Marking them `unsafe fn` would misstate the contract - there is no precondition on the caller's
+pointer beyond what the safe queries upstream have - and it would break the foreign-thread design, because the
+whole point of U9 is that a non-owner thread reaches these through `&self`. So both carry a targeted
+`#[allow(clippy::not_unsafe_ptr_arg_deref)]` (`arena.rs:6107`, `:6168`) with the reason beside it, rather than a
+crate-level suppression. The three `unsafe` blocks U9 added are at `arena.rs:6119`, `:6127`, `:6174`, and all
+three have a `// SAFETY:` line, which is why U9 moved the `arena.rs` block count to 151 and the documented count
+to 109 without adding to the 42 undocumented ones.
+
+**One test was wrong in a way only debug arithmetic shows.** `available_buffer` (`arena.rs:6223`) reads
+`free_pages`, and the first version of its test stored `free_pages = 3` on an arena that still had provisioned
+windows tracked. `untrack_window` then decremented below what was there, which is invisible in release wrapping
+and a panic in debug. The fix is to drain the windows before seeding the counter, which is also the honest
+fixture: `available_buffer` is about the unbacked reserve, not about tracked windows standing in the way.
+
+**The done-when this unit did not meet, stated rather than glossed.** Plan §9.6 predicted a two-thread test:
+one arena allocating in a loop, another spinning on the usage and validity queries. U9 shipped six single-threaded
+value and refusal tests instead, and `arena_test.rs` contains no `thread::spawn` at all, so the concurrency half of
+U9's done-when is deferred. The atomic-read property §9.6 existed to protect is exercised only through the
+owner-mismatch test (`arena_test.rs:10182`) and the fail-closed test (`:10217`), not through a race. §9.6's own
+text concedes no value assertion is possible under a race, so the deferred half buys sanitizer coverage and nothing
+else; recording it as open is what keeps the ledger honest.
+
+**Gates, all run for this unit.** `cargo +nightly fmt --check` clean; `cargo +nightly clippy --release -p
+fibmalloc-core --all-targets -- -D warnings` clean; debug lib **398**, release lib **396**, `run-batch` 392 debug
+/ 390 release, external suites 11 and 11, all 0 failed. The `#[test]` attribute count is 398 real attributes in
+`fibmalloc-core/src`; the extra grep hit is `arena.rs:7036`, prose about the const-assertion convention, which is
+why the README cites the attribute count and not the grep count. Two tests are `cfg(not(test))`-inverted so they
+compile away in release, which is the whole of the 398/396 gap. Citation gate `hard=0`; quote screen 3681
+citations, `out_of_range=0`, `quote_mismatch=104`.
+
+**The golden captures, and the policy decision they forced.** `target/.harness-baseline-sam/quote-full-sam.txt`
+and `quote-show-sam.txt` hold shell-era evidence. `CLASS_PRECISE` in `config.rs` is a 5-line insertion, so seven
+`QUOTE_MISMATCH` verdict lines legitimately moved their config.rs row by five (120->125, 260->265, 280->285,
+313->318, 463->468, and the two old-313 span rows). A full regeneration would have rewritten the capture to
+current-tree output (734 lines, `3681 citations; quote_spans=488`), which destroys the property that makes it
+evidence about the retired shell. So the surgical refresh moved only those coordinates and left every shell-era
+total intact: the capture still reads `3381 citations; out_of_range=0 unvendored=382 absent=140 quote_spans=444
+quote_mismatch=104`, and `fibmalloc-sam-tools` `tests/quote_gate_sam.rs` passes all 60 including the three
+capture comparisons. `README.md` is not in the screened scope, so README prose cannot move a verdict site. Once
+this section was appended the screen reads 3714 citations with 499 spans, `quote_mismatch` still 104, and the
+verdict *set* is unchanged, which is what the parity capture is compared against.
+
+**Drift this unit caused, and the live pointers that needed a hand.** U9 opens `size_of_alloc` at `arena.rs:6108`
+as a net 163-line insertion, and a 4-line net shift from `ae27e61` sits below it, so coordinates in the lane's
+section 30 drift table moved as follows. `drop_spare` `6035`→`6039`; the `allocate` `/// # Deviations` block `6368`→`6535`
+(the body is at `:6560`); the second `:836` comparison `6426`→`6593`. `window_of` `6108`→`6275`. README's live
+pointers are re-derived in place rather than listed, because the README is not append-only: `arena.rs:7036` and
+`:7161` are current, `:7157` was the comment line and `:7161` is the assertion. Section 30's table is left as
+written; this paragraph is its successor.

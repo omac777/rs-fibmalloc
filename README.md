@@ -8,15 +8,18 @@ This is a port of the *algorithm*, not a translation of the C++: no upstream
 header is compiled here, and the micron dependency that blocks a native riscv64
 build of upstream is removed rather than ported.
 
-Current state as of `912bb8b`: **phase 4 of 7, in progress.** The data
+Current state as of `7918341`: **phase 4 of 7, in progress.** The data
 structures underneath the allocator are complete, the per-thread arena exists,
 and the cross-thread free *queue* exists. The arena now has its allocation
 side: `boot`, `allocate` and `release` landed in `6d822ad` and `e19f148`, so
 there is something to allocate from when driven directly, U8a added the free
-entry points `pop` and `ts_pop`, and U8b added the queue primitives `push`,
-`hot_pop`, `hint_pop`, `pop_known` and `containing_block`. The inbox field and
-ring exist, but no arena path writes to it or drains it yet - that is
-`consume`, `drain_inbox`, `sync_remote` - so nothing crosses threads.
+entry points `pop` and `ts_pop`, U8b added the queue primitives `push`,
+`hot_pop`, `hint_pop`, `pop_known` and `containing_block`, and U9 added the
+foreign/const queries `size_of_alloc`, `shared_size_of_alloc`, `present`,
+`is_valid_block`, `has_provenance`, `total_usage`, `total_usage_of_class` and
+`available_buffer`. The inbox field and ring exist, but no arena path writes to
+it or drains it yet - that is the U12 batch `consume`, `drain_inbox`,
+`sync_remote` and `pop_overflow` - so nothing crosses threads.
 
 ## Status
 
@@ -37,14 +40,14 @@ There is **no working allocator yet**: nothing implements `GlobalAlloc`, and no
 `malloc` symbol is defined anywhere in the crate (verified: zero `no_mangle`,
 zero `extern "C"`, zero `GlobalAlloc` in `fibmalloc-core/src/`). Phases 1 to 3
 are the data structures underneath it; phase 4 is the arena those structures
-serve. The arena's own entry points have landed, plus U8a's `pop` and `ts_pop`
-and U8b's queue primitives; what remains of phase 4 is the queue drain, the
-inbox path, and the remote side.
+serve. The arena's own entry points have landed, plus U8a's `pop` and `ts_pop`,
+U8b's queue primitives, and U9's foreign/const queries; what remains of phase 4
+is the queue drain, the inbox path, and the remote side.
 
 The phase 4 lane splits `U8` the same way `U7` split, and for the same reason: some bodies are realizable now
 and some call into U12. U8a took the six `pop`/`ts_pop` declarations, which delegate straight to `release`.
 U8b took `push` and its four helpers: each reaches a run via `run_at(range, p)` (`arena.hpp:666`), composable
-from `window_of` (`arena.rs:6112`) plus `run_at` (`arena.rs:4683`).
+from `window_of` (`arena.rs:6275`) plus `run_at` (`arena.rs:4683`).
 Only `launder` (`sync_remote`) and `__maybe_drain` (`__remote_drain`) wait on U12, and neither was stubbed.
 
 `va.rs` sits in Phase 3 rather than 4 because region lookup cannot be separated from it: `__fib_lookup`
@@ -66,14 +69,19 @@ tested, and mutation-swept before the next.
 * `mpsc.rs` (596 lines) - `mpsc_free.hpp` in full: the bounded multi-producer / single-consumer free ring,
   `push`/`pop`/`ready_at`/`maybe_nonempty`/`drain`/`drain_snapshot`. Wired into the arena as
   `ArenaState::inbox` (`arena.rs:941`, a `MpscFreeQueue<64>`, size proven to be 4,224 bytes by an
-  assertion at `arena.rs:6994`).
+  assertion at `arena.rs:7161`).
 * The arena state and its window machinery: `ArenaState` with the full declared field set, `prepare_window`,
   `advance_window`, `sync_ranks`, `untrack_window`, `discard_window`, `evict`.
 * The free queue's address side: `Arena::push`, `ArenaState::hot_pop`, `ArenaState::hint_pop`,
   `ArenaState::pop_known`, `ArenaState::containing_block`, landing in `912bb8b`. `push` takes the hot slot or a
   `recent[]` magazine before falling back to `allocate`, and `hint_pop` hits a grant through the page-to-run hint
-  table. The inbox is still inert: no landed function pushes to or drains it, because `present`, `consume`,
-  `drain_inbox` and `sync_remote` are not here.
+  table. The inbox is still inert: no landed function pushes to or drains it, because the remote driver (`consume`,
+  `drain_inbox`, `sync_remote`, `pop_overflow`, `__remote_push`) is not here.
+* The const/foreign queries: `ArenaState::size_of_alloc`, `shared_size_of_alloc`, `present`, `is_valid_block`,
+  `has_provenance`, `total_usage`, `total_usage_of_class`, `available_buffer`, plus the private `const_owner` helper,
+  landing in `7918341`. All take `&self` and use their pointer argument as an address only (owner identity, page
+  division, range subtraction), which is what lets a foreign thread read a shared arena through them without an
+  `Owner` token.
 * The allocator entry points: `Arena::allocate`, `Arena::release`, `Arena::boot`, `Arena::release_spare`,
   landing in `e19f148` and `6d822ad`.
 * Run list and reclaim machinery: `unlink_run`, `list_run`, `can_reclaim`, `reclaim_for`, `reserve_run`,
@@ -81,30 +89,31 @@ tested, and mutation-swept before the next.
   `publish_run`, `new_small`, `drop_spare`, `purge`, plus `take_slot`, `cache_slot`, `cache_whole`, `small`.
 * Addressing, classification and grants: `bin`, `whole`, `temporal_key`, `run_at`, `run_at_shared`, `extent`,
   `hint_index`, `remember_hint`, `window_of`/`direct_of` region narrowing, `account`, `dedicated`, `drop_direct`.
-* `arena_test.rs` (10,129 lines) as a separate module, rather than a `#[cfg(test)] mod tests` inside
+* `arena_test.rs` (10,300 lines) as a separate module, rather than a `#[cfg(test)] mod tests` inside
   `arena.rs`.
 
-**Not landed**, measured by name-matching upstream's member functions against `arena.rs`: **49 of the 74**
+**Not landed**, measured by name-matching upstream's member functions against `arena.rs`: **57 of the 74**
 non-diagnostic functions in `arena.hpp` exist here. Reproduce with `scripts/arena-ledger-sam.sh`, which prints
 the denominator, the landed count and every gap name. (93 two-space-indented top-level lines carry a paren, 6 of
 them data or deleted operators (`:34`, `:39`, `:61`, `:83`, `:862`, `:864`); 87 lines give 78 distinct names once
 the `pop`, `ts_pop` and `freeze` overloads collapse, and 74 after the 4 in `#if defined(ABCMALLOC_DOCTOR_HELP)`.
 The denominator counts *names*, not declarations: the collapsed overloads are separate upstream functions, so
-the real gap is larger than 24 by however many overload sets what remains still lacks.
-The 25 remaining names, in full, are the queue side and the remote side. Queue side: `resize`, `freeze`,
-`launder`, `present`, `has_provenance`, `available_buffer`, `is_valid_block`, `reset_page`, `size_of_alloc`,
-`shared_size_of_alloc`, `total_usage`, `total_usage_of_class`, `reclaim_subtree`. Remote side: `__remote_push`,
-`__remote_drain`, `consume`, `drain_inbox`, `drain_remote`, `sync_remote`, `pop_overflow`, `__poll_remote`,
-`__maybe_drain`, `__adopt_worker`, `__release_worker_cache`. Plus one non-gap: `__arena()`, which is already
-upstream-`= default` and needs no body. The allocator entry points are *not* in that list: `allocate`, `release`
-and `boot` landed in `e19f148` and `6d822ad`, U8a's `pop`/`ts_pop` took the 42 to 44, and U8b took the 44 to 49.
+the real gap is larger than 17 by however many overload sets what remains still lacks.
+The 17 remaining names, in full: `resize` (U10); `freeze`, `reset_page` (U11); `consume`, `drain_inbox`,
+`drain_remote`, `sync_remote`, `pop_overflow`, `__remote_push`, `__remote_drain`, `__poll_remote` (U12);
+`launder`, `__maybe_drain` (the two U8 members whose bodies reach `sync_remote` / `__remote_drain`);
+`__adopt_worker`, `__release_worker_cache` (U7 tail); `reclaim_subtree` (U3b, `SUBTREE_RECLAIM` is off);
+and `__arena()`, which is upstream-`= default` and needs no body. U9's eight const/foreign queries are off this
+list: they landed in `7918341`. The allocator entry points are also not in it: `allocate`, `release` and `boot`
+landed in `e19f148` and `6d822ad`, U8a's `pop`/`ts_pop` took the 42 to 44, U8b took the 44 to 49, and U9 took
+the 49 to 57.
 
 U8b took five names off that list, `push`, `__hot_pop`, `__hint_pop`, `__pop_known` and `__containing_block`, and
 all five were single declarations upstream (`arena.hpp:955`, `:989`, `:1010`, `:1027`, `:1048`), so unlike the
 `pop` set there is no overload set still hiding behind a landed name. Two adjacent queue functions are still gaps
 because they reach U12 rather than because they were forgotten: `launder` calls `sync_remote` and `__maybe_drain`
 calls `__remote_drain`, and both are left unbuilt rather than stubbed, so `push` carries a `LAUNDER` arm that is
-compile-time dead under the pinned `config.rs:454` and debug-asserts if that pin ever flips. `freeze` stays a gap
+compile-time dead under the pinned `config.rs:459` and debug-asserts if that pin ever flips. `freeze` stays a gap
 for a related reason: hand-setting `frozen` in a test violates `release_run`'s tracked-state invariant, so it
 needs the reclaim path that owns that state before it can be tested honestly.
 
@@ -123,12 +132,18 @@ Note what that list is *not*: `large`, `idle_direct`, `retired_direct` and `dire
 functions, and they did land as part of `ArenaState`. Reading `__fib_direct *large{}` as an entry point would
 make the gap look smaller than it is, so the function ledger deliberately counts declarations only.
 
-The ordering consequence, found by reading the call graph rather than the phase list: **`mpsc.rs` being done
-is not the same as the remote free path being done.** The queue is a leaf; the arena-side path that uses it
-starts at `consume` (`arena.hpp:1381`), which calls `__hot_pop`, `__hint_pop`, `__pop_known` and `release`.
-None of those four exist yet, so the remote path cannot be ported before the free path. The plan in
-`docs-sam/fibmalloc-arena-plan-sam.md` sequences `release` before them, which is correct, and this README
-records that so a reader does not take "mpsc landed" as "handoff works".
+The ordering consequence, re-read from the call graph now that U8b and U9 have landed: **`mpsc.rs` being done
+is not the same as the remote free path being done, but the reason is not missing primitives any more.** The
+arena-side drain starts at `consume` (`arena.hpp:1381`), and every one of its callees - `__hot_pop`, `__hint_pop`,
+`__pop_known`, `release` - is now here. What keeps the remote batch (U12) unbuilt is a set of design couplings, not
+a dependency the primitives cannot satisfy. First, the coupling runs *both* ways: no U12 body calls a U11 member,
+but `reset_page` (U11, `arena.hpp:1297`) calls `sync_remote` (U12) at `arena.hpp:1308`, so U12 cannot be exercised
+through the freeze lane until U11 lands, and the plan sequences `U12 after U11` for that reason. Second, U12's
+done-when is a two-thread stress (§9.9) that asserts `pending` returns to zero and the `overflow_head`/`overflow_tail`
+list drains self-consistently, so `__remote_push` and `drain_inbox` have to land together with that test or not at
+all. Third, `launder` and `__maybe_drain` reach `sync_remote` / `__remote_drain` and are left absent rather than
+stubbed. So a reader must not take "mpsc landed, primitives landed" as "handoff works": the queue and the free
+path exist, the remote driver does not, and none of the remaining names was fake-filled to close the count.
 
 ## Tests
 
@@ -136,7 +151,7 @@ All counts measured on this board, not quoted from a log.
 
 | Target | release | debug |
 |---|---|---|
-| `fibmalloc-core` unit tests | 390 passed, 0 failed | 392 passed, 0 failed |
+| `fibmalloc-core` unit tests | 396 passed, 0 failed | 398 passed, 0 failed |
 | `tests/gate_test.rs` | 11 passed, 0 failed | 11 passed, 0 failed |
 | `tests/mpsc_test.rs` | 11 passed, 0 failed | 11 passed, 0 failed |
 | doc tests | 0 | 0 |
@@ -144,9 +159,10 @@ All counts measured on this board, not quoted from a log.
 The 2-test release/debug difference is not a skip or a failure: `arena_test.rs` has exactly two
 `#[cfg(debug_assertions)]` tests (`window_of_rejects_a_direct_region`, `direct_of_rejects_a_window_region`)
 that assert the narrowing guards panic on a mismatched region tag. Those guards compile away in release, so
-the tests cannot pass there. 392 `#[test]` attributes in `fibmalloc-core/src` name real tests; a 393rd grep
-hit at `arena.rs:6873` is prose about the convention, not a test, and the release binary runs 390 of them.
-Running the same suite with the `run-batch` feature gives 384 passed, 0 failed in release and 386 passed, 0 failed
+the tests cannot pass there. 398 `#[test]` attributes in `fibmalloc-core/src` name real tests; a 399th grep
+hit at `arena.rs:7036` is prose about the convention, not a test, and the release binary runs 396 of them (the
+remaining two are the debug-only narrowing tests above).
+Running the same suite with the `run-batch` feature gives 390 passed, 0 failed in release and 392 passed, 0 failed
 in debug. The 6-test drop is compile-time, not failure: six tests carry `#[cfg(not(feature = "run-batch"))]`
 because they assert the default LIFO magazine (`arena_test.rs:7777`, `:7803`, `:7856`, `:7891`, `:7921`) or that
 batching is off (`runs_test.rs:565`), and the feature selects the bitmap specialisation instead. The fifth arena
@@ -154,13 +170,13 @@ name is `take_slot_refuses_a_run_that_has_no_vacancy`: its setup drains a run by
 under `run-batch` the first call adopts the whole word into the magazine (`runs.rs:792`) and clears the run's bitmap,
 so the loop exhausts the bitmap with slots still cached and the assert fires as setup, not as the refusal it means
 to observe; `batch_refill_adopts_a_whole_word_only_when_empty` (`runs_test.rs:439`) covers that adoption instead.
-`-- --list` confirms the drop: 392 names in the default build, 386 there, none added.
+`-- --list` confirms the drop: 398 names in the default debug build, 392 there, none added.
 
 The seven Rust gate suites live in the workspace repository, not here, and all pass against this commit:
 `citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 38, `disasm_gate_sam` 13, `topology_gate_sam` 16,
 `mutate_gate_sam` 82, `quote_gate_sam` 60, `runner_gate_sam` 27 - 263 passed, 0 failed, 1 ignored. The library
-workspace runs 414 in debug (392 + 11 + 11) and 412 in release (390 + 11 + 11), so a run across both repos
-is 677 passed, 0 failed, 1 ignored in debug and 675 in release; the two integration binaries and the gate
+workspace runs 420 in debug (398 + 11 + 11) and 418 in release (396 + 11 + 11), so a run across both repos
+is 683 passed, 0 failed, 1 ignored in debug and 681 in release; the two integration binaries and the gate
 suites are 11, 11 and 263 in either profile, so the whole gap is the lib target's 2 cfg-gated tests.
 
 ## Dependencies
@@ -324,7 +340,7 @@ doc-prose lines excluded so the count is of code:
 | `runs.rs` | 0 | 3 | raw-pointer field access |
 | `gate.rs` | 0 | 2 | `membarrier` |
 | `mpsc.rs` | 6 | 11 | the plain-`usize` consumer cursor, which is the C++ data member |
-| `arena.rs` | 10 | 148 | `NonNull` list surgery |
+| `arena.rs` | 10 | 151 | `NonNull` list surgery |
 
 Separately from those counts, `mpsc.rs` carries one `unsafe impl` (the `Sync` claim for the ring) and no file
 carries an `unsafe trait`. The table's method matters: the same grep without excluding prose reports different
@@ -332,7 +348,7 @@ numbers, because the documents discuss `unsafe` at length.
 
 The claim that used to sit here, that every block has a `// SAFETY:` comment, is not true and has been replaced
 by the measurement. Counting a block documented when the token appears within eight lines above it, all 37 blocks
-outside `arena.rs` are documented, so those five files do meet the standard. In `arena.rs`, 106 of 148 blocks are,
+outside `arena.rs` are documented, so those five files do meet the standard. In `arena.rs`, 109 of 151 blocks are,
 leaving 42 that are not. Of those 42, 33 carry an ordinary comment in the three lines above rather than the
 `SAFETY:` token, and the remaining 9 (`:1341`, `:1410`, `:5268`, `:5270`, `:5359`-`:5361`, `:5463`, `:5464`) have
 no comment at all: they are single-field raw-pointer reads and writes inside the safe functions `prepare_window`
@@ -341,8 +357,9 @@ matters: on strict adjacency only 29 of the 37 outside `arena.rs` read as docume
 rather than assumed.
 U8b is not what moved this either. Measured the same way at `5bf7237`, before U8b landed, `arena.rs` had 123
 blocks, 83 documented and 40 undocumented; U8b added 25 blocks and 2 undocumented ones, so 23 of its 25 carry the
-keyword. Whether to hold `arena.rs` to the standard the other five files meet is an open question, not a claim
-this page should have been making.
+keyword. U9 added three more (`arena.rs:6119`, `:6127`, `:6174`), all with a `SAFETY:` line, so it moved the block
+count to 151 and the documented count to 109 without adding to the 42 undocumented set. Whether to hold `arena.rs`
+to the standard the other five files meet is an open question, not a claim this page should have been making.
 
 `Owner<'g>` borrows the gate, so `&mut self` for owner-gated methods keeps interior mutability at zero and
 forces foreign access through explicit raw-pointer discipline. That is upstream's semantics: the borrower
@@ -619,13 +636,13 @@ opposite thing here.
 
 Citations of the form `README.md:214`, `README.md:229`, `README.md:66` resolve against <!-- citation-check:ignore -->
 **upstream's** `README.md` at `a7d1b67` (404 lines), not this file (which has its own
-lines 66 and 148, carrying different text). The ambiguity is a
+lines 69 and 163, carrying different text). The ambiguity is a
 traceability hazard on a shared filename, so the convention is that such a citation is
 written with an explicit `(upstream)` marker beside it. There are seven such citations
-(`fibmalloc-core/src/config.rs:217`, `:313`, and `docs-sam/fibmalloc-arena-config-sam.md`
+(`fibmalloc-core/src/config.rs:222`, `:318`, and `docs-sam/fibmalloc-arena-config-sam.md`
 `:124`, `:201`, `:204`, `:223`, `:383`), all seven carry the marker, and none is marked
 `(local)`. The citation gate reads that marker as a provenance claim (`citation.rs:1066`) and the quote gate does
-not, so `config.rs:313` passes one screen and reports two `QUOTE_MISMATCH` lines on the other: its tokens are
+not, so `config.rs:318` passes one screen and reports two `QUOTE_MISMATCH` lines on the other: its tokens are
 checked against this file, where they do not appear, rather than against upstream's. The other six resolve clean
 on both screens, so those two lines are the whole of the marker's effect on the quote baseline and none of the
 seven is a dead pointer.
@@ -637,7 +654,7 @@ prose to this file should append at the end for that reason, because those rows 
 as coordinates. U8b broke that rule in the one place it was easy to break: correcting the
 stale figures meant editing lines 11 to 148 in place, so the rows now point at the wrong
 lines of this file. The table is a record of a past repair and was left as written; the
-moved positions are `README.md:69` and `README.md:148`, and they are given here rather
+moved positions are `README.md:69` and `README.md:163`, and they are given here rather
 than back-patched into that document for the same reason the last section was not.
 
 ### Transitive dependency pin
@@ -651,7 +668,7 @@ Scratch is disposable, so this paragraph, not the clone, is the durable record.
 ## Citation tooling
 
 The quote screen, the drift gate, and the bare sweep are Rust binaries in the sibling
-`fibmalloc-sam-tools` crate: `fib-quote-sam`, `fib-cite-sam`, `fib-bare-sam`,
+`fibmalloc-sam-tools` crate: `fib-quote-sam`, `fib-citation-sam`, `fib-bare-sam`,
 `fib-topology-sam`. Three read-only surfaces exist because fixing a mismatch by hand meant
 counting lines in a buffer until the nearest occurrence came into view:
 
@@ -668,19 +685,28 @@ The parity capture lives at `../target/.harness-baseline-sam/quote-full-sam.txt`
 repository. `target/` is gitignored, so `tests/quote_gate_sam.rs` skips that comparison rather
 than failing when the capture is absent. The capture is of the shell run before U8b's prose, so
 its summary totals are lower than a current run renders: 3381 citations / 444 spans / 628 lines
-against 3655 / 484 / 716 today, with `quote_mismatch=104` unchanged. Only the verdict set and
+against 3714 / 499 / 737 today, with `quote_mismatch=104` unchanged. Only the verdict set and
 the parity numbers have to agree; the capture is not rewritten to match each new tree, because
 then it would no longer be evidence about the old one. A fresh clone has nothing to compare
 against until it makes one with `./target/release/fib-quote-sam --full`.
 
 The two-line insert above lands at 162, so it moves every later line of this file by two.
 Checked rather than assumed, because this file is cited by line number from inside the
-library repository. The rule the whole convention rests on is that a bare
+library repository. U9 grew this file 686 to 711 lines, and the shift is a step function, not
+one number: +3 after old line 19, +8 after 76, +16 after 149, +17 after 345, +25 after 683. A
+claim like "U9 added 16 lines before line 148" would be wrong in both directions, because the
+Tests-section rewrite deleted lines as it added them. That is why the self-references were
+re-located by content rather than by arithmetic: old 66 is now 69, and old 148 is now 163. The
+rule the whole convention rests on is that a bare
 `README.md:NNN` token means the upstream file, not this one, and every citation that means
 upstream carries the `(upstream)` marker while the repair-table rows in
 `docs-sam/fibmalloc-arena-lane-sam.md` carry the ignore marker. Under that rule the only
 citations that could be shifted by an edit to this file are the ones naming a line of *this*
-file, and those all point above 162 or are exempt, so none was stranded. `quote_mismatch`
+file, and those all point above 162 or are exempt, so none was stranded. Measured over the whole
+corpus: 18 `README.md:NNN` tokens exist, and the split is 10 carrying the `(upstream)` marker, 3 in
+the ignore-marked repair-table rows, 3 bare examples in the rule-stating sentence above, and 2 that
+name a line of *this* file - the moved pair 69 and 163 just given, re-located by content rather
+than by arithmetic. `quote_mismatch`
 stayed at 104 and `--diff` against the capture still reports no change in the set of verdicts,
 which is the measurable form of the same claim: the citation and quote gates pass unchanged
 against this commit.

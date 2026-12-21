@@ -114,7 +114,7 @@ Re-run it rather than trusting this table; the command is in §11.
 | 207–217 | `unlink_run` | U3 | port |
 | 220–226 | `list_run` | U3 | port |
 | 229–244 | `can_reclaim` | U3 | port |
-| 247–273 | `reclaim_subtree` | U3b | skip: `SUBTREE_RECLAIM` false (`config.rs:316`, asserted `:463`), upstream `if constexpr` no-op |
+| 247–273 | `reclaim_subtree` | U3b | skip: `SUBTREE_RECLAIM` false (`config.rs:321`, asserted `:468`), upstream `if constexpr` no-op |
 | 276–293 | `reclaim_for` | U3 | port |
 | 296–339 | `reserve_run` | U3 | port |
 | 342–348 | `publish_run` | U4 | port; `start[]` release writes |
@@ -184,7 +184,7 @@ Re-run it rather than trusting this table; the command is in §11.
 | 1448–1478 | `drain_inbox<Budget>` | U12 | port |
 | 1482–1496 | `__poll_remote` | U12 | port |
 | 1499–1504 | `__maybe_drain` | U8 | port |
-| 1508–1515 | `__doctor_tier_kind` | — | skip: `ABCMALLOC_DOCTOR_HELP` only (`:1506`), `config::DOCTOR == false` (`config.rs:130`) |
+| 1508–1515 | `__doctor_tier_kind` | — | skip: `ABCMALLOC_DOCTOR_HELP` only (`:1506`), `config::DOCTOR == false` (`config.rs:135`) |
 | 1518–1525 | `__is_cached` | — | skip: same guard |
 | 1529–1547 | `__doctor_check_struct` | — | skip: same guard |
 | 1551–1561 | `__doctor_walk_blocks` | — | skip: same guard |
@@ -205,7 +205,7 @@ doctor-only bodies that get skipped. Net port targets: **80**.
 | 30 | `next_layout` | `usize` | seeded from `PROVISIONED`, §2.3 |
 | 31 | `parked_limit = 256` | `const PARKED_LIMIT: usize = 256` | |
 | 32 | `parked_count[__fib_rank_count]` | `[usize; RANK_COUNT]` | |
-| 33 | `active[]`, `vacant[]`, `parked[]`, `quarantined[]` | run-head arrays | sizes `FIB_CLASSES` (`config.rs:162` = 129) / `RANK_COUNT` |
+| 33 | `active[]`, `vacant[]`, `parked[]`, `quarantined[]` | run-head arrays | sizes `FIB_CLASSES` (`config.rs:167` = 129) / `RANK_COUNT` |
 | 34 | `large`, `idle_direct`, `retired_direct`, `direct_cache[]` | `Option<NonNull<Direct>>`, `[..; usize::BITS as usize]` | `direct_cache` is 64 bins on riscv64 |
 | 35 | `idle_window` | `Option<NonNull<Window>>` | |
 | 36 | `spare` | `Region` | written at `:157`, `:389`, cleared at `:102`, `:158`; `unback` at `:101` |
@@ -234,9 +234,9 @@ doctor-only bodies that get skipped. Net port targets: **80**.
 
 `arena.hpp:30`, `:39`, `:40`, `:60`, `:83` and `:942` reference `__fib_provisioned`,
 `__fib_bytes_per_worker`, `__fib_retain_bytes`, `__fib_hint_count` and `__fib_class_demand`. The
-port has `FIB_CLASSES` (`config.rs:162`), `CLASS_SMALL/MEDIUM/LARGE` (`:155`–`:159`),
-`RUN_SLOTS` (`:167`), `CLASS_TABLE_ENTRIES` (`:172`), `MAGAZINE_DEPTH` (`:175`) and
-`MULTITHREAD_SAFE` (`:150`), but a `grep -nE "^pub "` over `config.rs` in the master worktree
+port has `FIB_CLASSES` (`config.rs:167`), `CLASS_SMALL/MEDIUM/LARGE` (`:160`–`:164`),
+`RUN_SLOTS` (`:172`), `CLASS_TABLE_ENTRIES` (`:177`), `MAGAZINE_DEPTH` (`:180`) and
+`MULTITHREAD_SAFE` (`:155`), but a `grep -nE "^pub "` over `config.rs` in the master worktree
 returns 34 items and none of them are `PROVISIONED`, `BYTES_PER_WORKER`, `RETAIN_BYTES`,
 `HINT_COUNT`, or `CLASS_DEMAND`.
 
@@ -263,7 +263,7 @@ So ten of the twelve. `hot_enabled` gates `window_limit` (`:83`) and therefore t
 retention/spill policy, so it cannot be approximated: a wrong `hot_enabled` silently changes how
 many windows the arena keeps. Read each switch's `#if` block in `config_amd64.hpp` / `config_fib.hpp`
 and port it with the same form the two existing ones use (`DOCTOR` cites `config_fib.hpp:108-112`,
-`REDZONE` cites `config_amd64.hpp:228-232`). Follow `RUN_BATCH`'s precedent (`config.rs:137-141`)
+`REDZONE` cites `config_amd64.hpp:228-232`). Follow `RUN_BATCH`'s precedent (`config.rs:142-146`)
 where the upstream switch is a preprocessor define that changes behaviour but not layout: a `pub
 const` is enough, and only switches that change struct layouts need to be cargo features.
 
@@ -702,7 +702,7 @@ which returns exactly five sites. Three change a struct's size; two are function
 |---|---|---|---|
 | `fib_runs.hpp:63` `__fib_claims<Scrub>` | `zero_on_free \|\| poison_on_free \|\| full_on_free` at `:97` | yes: `usize sizes[128]` at `:77`, in the `<true>` specialisation opening at `:76` | zero-sized `runs::Claims` (`runs.rs:255`); the flags are `pub const` in `config.rs`, all false |
 | `fib_runs.hpp:102` `__fib_lengths<Enabled>` | `__default_redzone` at `:143` | yes: `u16 requested[128]` at `:116` | zero-sized `runs::Lengths` (`runs.rs:217`); `REDZONE` is a `pub const` |
-| `fib_runs.hpp:185` `__fib_magazine<Batch>` | `__fib_run_batch` at `arena.hpp:78` | yes: ~1160 B stack form vs 24 B batch form | **cargo feature `run-batch`** (`fibmalloc-core/Cargo.toml:23-29`), surfaced as the `runs::Magazine` alias (`runs.rs:648-652`); `config::RUN_BATCH` (`config.rs:141`) just reports which one resolved |
+| `fib_runs.hpp:185` `__fib_magazine<Batch>` | `__fib_run_batch` at `arena.hpp:78` | yes: ~1160 B stack form vs 24 B batch form | **cargo feature `run-batch`** (`fibmalloc-core/Cargo.toml:23-29`), surfaced as the `runs::Magazine` alias (`runs.rs:648-652`); `config::RUN_BATCH` (`config.rs:146`) just reports which one resolved |
 | `arena.hpp:1219` `template<bool Whole = true>` (`evict`) | call site, not config | no | ordinary generic fn parameter |
 | `malloc.hpp:401` `template<bool Temporal>` (`__aligned_grant`) | call site, not config | no | not a switch; no arena state depends on it |
 
@@ -742,6 +742,28 @@ provenance. Sizes are C++ lines, from the §2.1 table.
 | U10 | Resize + evict: `resize`, `evict` | 1185–1256 | 150 | U8 | realloc matrix (§9.7) |
 | U11 | Freeze/purge: `freeze`×3, `reset_page`, `purge` | 1259–1332 | 160 | U9, U10, `gate::Exclusive` | freeze/`Exclusive`-failure test (§9.8) |
 | U12 | Cross-thread inbox: `__remote_push`, `consume`, `__remote_drain`, `pop_overflow`, `sync_remote`, `drain_remote`, `drain_inbox`, `__poll_remote` | 1335–1504 | 290 | U11, `mpsc::*`, `sync::SpinLock` | two-thread stress (§9.9) |
+
+**Status as of `7918341` (supersedes the rows above for U1–U9).** U1–U9 have landed; the ledger
+(`scripts/arena-ledger-sam.sh`) reports **57 of 74** names, 17 remaining. The remaining 17 are
+`adopt_worker arena consume drain_inbox drain_remote freeze launder maybe_drain poll_remote
+pop_overflow reclaim_subtree release_worker_cache remote_drain remote_push reset_page resize
+sync_remote`: U10 (`resize`), U11 (`freeze`/`reset_page`/`purge` and the `adopt_worker`/
+`release_worker_cache` bodies that need them), and U12 (the eight remote names). `reclaim_subtree`
+is a permanent skip (`SUBTREE_RECLAIM = false`, §2.1). Two corrections to this table's dependency
+reading, both from the actual upstream call graph and both recorded in the lane doc §31:
+
+* U9 is landed, but §9.6's concurrent-read test was not built as written. §9.6 predicted two threads
+  racing `total_usage()`/`is_valid_block(p)`/`present(p)`. U9 instead shipped six single-threaded
+  value tests plus the two refusal cases (a foreign arena's pointer, and null/out-of-reservation).
+  No `thread::spawn` appears anywhere in `arena_test.rs`, so the concurrency half of U9's done-when is
+  deferred; the `&self` atomic-read property §9.6 was protecting is exercised only through the
+  owner-mismatch and fail-closed tests, not a race. This is honest incompleteness, not a passed gate.
+* U12 is not blocked on absent callees the way §10 item 6 framed U7. `consume` (`arena.hpp:1381`) calls
+  only landed functions now (`__hot_pop`, `__hint_pop`, `__pop_known`, `release`). U12's real blocker is
+  the U11->U12 edge running the other way: `reset_page` (U11) calls `sync_remote` (U12) at
+  `arena.hpp:1308`, and U12's done-when is a two-thread stress test (§9.9), so it is sequenced last and
+  deliberately not stubbed. `sync_remote` is reached from landed code at `arena.hpp:1075` (inside
+  `launder`) and `__remote_drain` at `:1503` (inside `__maybe_drain`); both stay compile-time dead.
 
 Total ≈ 2770 Rust lines against 1565 C++ lines, which is the expected ratio here: field docs,
 ordering comments at each of the 12 atomic sites, and `Option`/`NonNull` handling that C++ does
@@ -815,7 +837,7 @@ switches flipped so `hot_enabled` is false (`arena.hpp:79-82`), because that fli
 (`:83`) and disables the `spare`/`retained` fast paths at `:156`, `:388` and `:430`. `hot_enabled`
 is a `const`, so this needs a cfg-gated test build rather than a runtime toggle, and ten of the
 twelve switches are not in `config.rs` yet (§2.3). Of the ones that already exist, `REDZONE`
-(`config.rs:135`) is the cheapest way to exercise the non-hot path.
+(`config.rs:140`) is the cheapest way to exercise the non-hot path.
 
 ### 9.5 Gate re-entrancy (U8)
 The important one, and it must use the chains §4(i) actually found, not a plausible-looking one.
@@ -889,7 +911,7 @@ panic on a path the other tests never reach.
 
 ### 9.11 Skipped bodies: leave a marker
 The 4 doctor-only bodies (`:1508`, `:1518`, `:1529`, `:1551`) are skipped because `config::DOCTOR
-== false` (`config.rs:130`). Put a comment at the end of `arena.rs` naming all four ranges and the
+== false` (`config.rs:135`). Put a comment at the end of `arena.rs` naming all four ranges and the
 guard at `arena.hpp:1506`, so the omission is auditable rather than looking like an oversight. The
 same reasoning applies to the `ABCMALLOC_DOCTOR`-wrapped statements *inside* ported bodies
 (e.g. `:854`, `:1209`): drop them, and say so once in the module doc.
