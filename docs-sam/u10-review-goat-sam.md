@@ -270,7 +270,7 @@ inside `ts_pop`'s quoted C++ block (`:7044`-`:7047`), the resize doc starts at `
 **The default corpus of the screen includes source, not only docs** (`fib-quote-sam --help`: "screen the
 shell's default corpus: docs-sam/**.md and fibmalloc-core/src/**.rs"), and `--rule` documents the accept
 rule as identifier-on-or-near the cited line with `ANCHOR_WINDOW = 1` (the tooling crate's
-`src/citation.rs:86`, used at `:1943`; that crate sits beside the library as
+`../fibmalloc-sam-tools/src/citation.rs:86`, used at `:1943`; that crate sits beside the library as
 `rs-fibmalloc-wrkspc/fibmalloc-sam-tools`, outside the screen's repo root, which is why the tool reports it
 `ABSENT` when a doc cites it by path). It distinguishes a wrong coordinate from a
 wrong claim: "is nowhere in config.rs, so the claim is wrong rather than the coordinate".
@@ -364,7 +364,10 @@ Recorded because the handoff's closing paragraph is about exactly this failure m
 2. I first wrote that `arena_test.rs:10111` is the wrong coordinate for
    `push_reenters_the_gate_it_narrowed`. Wrong: `:10111` is the `fn` line, `:10110` is `#[test]`.
 3. I first claimed the exposed window covers "all of `push`". Wrong; Q2.2 gives the corrected account and
-   the `config.rs:469`/`:6765`/`:6905` evidence that disproved it.
+   the `config.rs:469`, `arena.rs:6765`/`:6905` evidence that disproved it. (The earlier form of this line
+   attached 6765 and 6905 to the config.rs cluster, so the gate read them as config.rs coordinates and called both
+   out of range; config.rs is 688 lines, and the two numbers are arena.rs lines - the gate acquire and the
+   allocate tail of `push`.)
 4. I first claimed "`arena.rs` is 7018 lines". Wrong: 7382 lines; the resize block starts at `:7019`.
 5. I first claimed the deviation-5 token-drop citation `:6902` and the `runs.rs:210`-`:215` range were both
    "drift the gate will catch". Half wrong: the first is a real mismatch, the second is inside the range and
