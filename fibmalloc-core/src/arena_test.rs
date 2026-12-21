@@ -10832,3 +10832,222 @@ fn resize_leaves_no_owner_on_any_arm_and_reenters_cleanly() {
         drain_windows(&mut a.state);
     }
 }
+
+// ---------------------------------------------------------------------------
+// FREE row-2 breadth: killing witnesses for the gap survivors of the first live
+// sweep. Each test below names the mutant it exists to kill, and the kill is
+// behavioural (a wrong return value, a wrong bookkeeping slot, or a dev-profile
+// panic that only the unguarded mutant reaches), not a tautology. The four
+// survivors that turned out to be provable equivalences (`scrub value dropped`,
+// `size source flipped`, `ts_pop null guard dropped`, `huge tombstone dropped`)
+// are recorded in `mutate_rounds_free.rs`, not here: no input separates them,
+// so a test would only restate the source.
+// ---------------------------------------------------------------------------
+
+/// Kills `slot index sign dropped` (`arena.rs:5237`). `index` returns -1 for an address that is inside a
+/// run's page span but not on a slot boundary; the `i < 0` conjunct is what stops that sentinel from
+/// becoming `usize::MAX` and indexing `has` past `live`. The unguarded mutant reaches `self.live[usize::MAX]`,
+/// which is an out-of-bounds index panic in the dev profile the sweep builds, so the witness is simply that
+/// the real code *refuses* an interior offset rather than freeing it or crashing.
+#[test]
+fn release_refuses_an_interior_offset_within_a_classed_run() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let mut rp = st.new_small(9).expect("class 9 must be grantable");
+        rp.as_mut().live[0].store(1, Ordering::Release);
+        rp.as_mut().used = 1;
+        let base = rp.as_ref().address;
+        // `base + 1` is inside the run's first slot's page but one byte off the grant address, so `index`
+        // computes slot 0 and then fails `0 * stride == 1` and returns -1.
+        let interior = base.add(1);
+        assert!(
+            !st.release(interior, 0, false, None),
+            "an off-boundary offset is not a live slot, so the free is refused"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+/// Kills `retire arm ignores frozen` (`arena.rs:5291`). A retiring direct is parked in the single
+/// `retired_direct` slot only when it is *not* frozen; the `!d.region.frozen` conjunct is what makes a frozen
+/// retiring direct fall through to the `:765` drop instead. The mutant drops that conjunct, so a frozen
+/// retiring direct is parked when it should be released. `retired_direct` staying null is the witness.
+#[test]
+fn release_drops_a_frozen_retiring_direct_rather_than_parking_it() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let c = st.dedicated(900_000);
+        let dp = direct_of(crate::region::lookup(c.ptr).cast_mut()).cast_mut();
+        (*dp).region.frozen.store(true, Ordering::Relaxed);
+        let before = st.mapped_bytes.load(Ordering::Relaxed);
+        assert!(st.release(c.ptr, c.len, true, None), "a retiring frozen direct is still accepted");
+        assert!(
+            st.retired_direct.is_none(),
+            "`:760`'s `!frozen` conjunct must keep a frozen direct out of the retired slot"
+        );
+        assert!(
+            st.mapped_bytes.load(Ordering::Relaxed) < before,
+            "and it went back through `drop_direct` instead"
+        );
+    }
+}
+
+/// Kills `cap bound dropped` (`arena.rs:5303`). A direct larger than 128 MiB is released to the tree rather
+/// than cached, even though its `cache_bin` (27 for this size) is a perfectly valid bin: the `size > (128<<20)`
+/// disjunct is the only thing that fires. The mutant keeps just the frozen test, so an over-cap non-frozen
+/// direct would be left in `direct_cache`. Asserting the cache stays empty and the mapping was released pins
+/// the disjunct. This is a >128 MiB mapping but the reservation is lazily committed, so the test costs address
+/// space only.
+#[test]
+fn release_drops_an_over_cap_direct_instead_of_caching_it() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        let over = (128usize << 20) + 1_048_576; // 129 MiB, above the `:766` cap, bin 27 < DIRECT_CACHE_BINS
+        let c = st.dedicated(over);
+        assert!(!c.ptr.is_null(), "a direct of this size must be granted");
+        let d = &mut *direct_of(crate::region::lookup(c.ptr).cast_mut()).cast_mut();
+        assert!(!d.region.frozen.load(Ordering::Relaxed), "setup: an ordinary direct is not frozen");
+        assert!(d.capacity as usize > (128 << 20), "setup: capacity is above the cap");
+        assert!(d.cache_bin < DIRECT_CACHE_BINS, "setup: its bin is cacheable, so the cap is the only bar");
+        let before = st.mapped_bytes.load(Ordering::Relaxed);
+        assert!(st.release(c.ptr, c.len, false, None), "the free is accepted");
+        assert!(
+            st.direct_cache.iter().all(|x| x.is_none()),
+            "`:766`'s size cap dropped it rather than caching a 129 MiB direct"
+        );
+        assert!(st.mapped_bytes.load(Ordering::Relaxed) < before, "and the mapping went back to the tree");
+    }
+}
+
+/// Kills `temporal key always class` (`arena.rs:5370`). For a classed run the temporal memo is keyed by class;
+/// for an unclassed whole-grant run it is keyed by `FIB_CLASSES + node.rank`. The mutant collapses the key to
+/// `cls`, which is 0 for a whole grant, so it looks in (and would clear) the wrong bucket. Storing the memo in
+/// the rank band and a decoy in bucket 0, then requiring the rank-band entry to clear, separates the two: the
+/// real code clears the rank band and leaves bucket 0; the mutant clears neither.
+#[test]
+fn release_clears_an_unclassed_temporal_memo_by_its_rank_key() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let ch = st.whole(3, 20_000);
+        let reg = NonNull::new(crate::region::lookup(ch.ptr).cast_mut()).unwrap();
+        let vw = window_of(reg.as_ptr()).cast_mut();
+        let mut rp = ArenaState::run_at(&mut *vw, ch.ptr).expect("the grant located a run");
+        let node = crate::topology::TOPOLOGY.nodes[usize::from(rp.as_ref().node)];
+        assert_eq!(rp.as_ref().cls, 0, "setup: a whole grant is unclassed");
+        rp.as_mut().temporal = true;
+        let key = FIB_CLASSES + usize::from(node.rank);
+        st.last_temporal[key] = Chunk { ptr: ch.ptr, len: ch.len };
+        st.last_temporal[0] = Chunk { ptr: 0x1234 as *mut u8, len: 7 }; // decoy the mutant would wrongly target
+
+        assert!(st.release(ch.ptr, ch.len, false, None), "accepted");
+        assert_eq!(
+            st.last_temporal[key],
+            Chunk::EMPTY,
+            "`:777` keyed the unclassed run's memo by rank, and cleared it"
+        );
+        assert_ne!(
+            st.last_temporal[0],
+            Chunk::EMPTY,
+            "bucket 0 (the mutant's wrong key) was not ours to clear and stayed untouched"
+        );
+        drain_windows(&mut st);
+    }
+}
+
+/// Kills `quarantine frozen gate dropped` (`arena.rs:5514`). The tombstone quarantine only runs for an
+/// unfrozen window: `if quarantine && !frozen`. A frozen whole grant that asks to retire must therefore go
+/// straight back to the tree, not into `quarantined`. The mutant drops `!frozen`, so the run would be
+/// quarantined anyway. `quarantined[rank]` staying empty is the witness, and `retired_direct`/`parked` are
+/// checked too so the test is not satisfied by the grant simply never being accepted.
+#[test]
+fn release_does_not_quarantine_a_frozen_retiring_whole_grant() {
+    let _s = serialise();
+    let mut st = ArenaState::new();
+    unsafe {
+        assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
+        let ch = st.whole(4, 40_000);
+        let reg = NonNull::new(crate::region::lookup(ch.ptr).cast_mut()).unwrap();
+        let vw = window_of(reg.as_ptr()).cast_mut();
+        let rp = ArenaState::run_at(&mut *vw, ch.ptr).expect("the grant located a run");
+        let rank = usize::from(rp.as_ref().rank);
+        // A real freeze untracks first (`discard_window` at `arena.rs:1739`-`:1741` calls `untrack_window`
+        // before `frozen` is the steady state), which is what keeps `release_run`'s `tracked == !frozen`
+        // debug_assert honest. Freezing a still-tracked window is not a reachable state.
+        st.untrack_window(&mut *vw);
+        (*vw).region.frozen.store(true, Ordering::Relaxed);
+
+        assert!(st.release(ch.ptr, ch.len, true, None), "a frozen retiring whole grant is accepted");
+        assert!(
+            st.quarantined[rank].is_none(),
+            "`:816`'s `!frozen` conjunct must keep a frozen run out of quarantine"
+        );
+        assert!(st.parked[rank].is_none(), "`:807`'s `!frozen` conjunct skipped parking too");
+        drain_windows(&mut st);
+    }
+}
+
+/// Kills `pop retire flag flipped` (`arena.rs:6968`). `pop` calls `release(..., retire = false, ...)`, so an
+/// ordinary whole grant is *parked* for reuse (`:807`), not quarantined. The mutant flips `pop` to retire, which
+/// would divert the grant to `quarantined` (`:815`). Reaching the fork needs a whole grant: `allocate` only
+/// returns one for `FIB_UNIT <= n <= FIB_DIRECT_LIMIT`, so this uses `Arena::allocate(8192)` and checks the
+/// park-or-quarantine split from the public wrapper.
+#[test]
+fn pop_parks_a_whole_grant_rather_than_quarantining_it() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let c = a.allocate(8192);
+        assert!(!c.ptr.is_null(), "the arena serves an 8 KiB whole request");
+        let reg = NonNull::new(crate::region::lookup(c.ptr).cast_mut()).unwrap();
+        let vw = window_of(reg.as_ptr()).cast_mut();
+        let rp = ArenaState::run_at(&mut *vw, c.ptr).expect("the grant located a run");
+        let rank = usize::from(rp.as_ref().rank);
+        assert_eq!(rp.as_ref().cls, 0, "setup: 8 KiB routes to a whole grant");
+
+        assert!(a.pop(c.ptr, c.len), "`pop` accepts its own grant");
+        assert!(
+            a.state.parked[rank].is_some(),
+            "`pop`'s `retire = false` must take the `:807` park branch"
+        );
+        assert!(
+            a.state.quarantined[rank].is_none(),
+            "a flipped retire flag would have quarantined it instead"
+        );
+        drain_windows(&mut a.state);
+    }
+}
+
+/// Kills `ts_pop retire flag flipped` (`arena.rs:7016`), the mirror of the previous test. `ts_pop` calls
+/// `release(..., retire = true, ...)`, so the same whole grant must be *quarantined* (`:815`), not parked. The
+/// mutant drops the flag, which would park it. Asserting `quarantined[rank]` is set and `parked[rank]` is empty
+/// from the public wrapper separates the two spellings.
+#[test]
+fn ts_pop_quarantines_a_whole_grant_rather_than_parking_it() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let c = a.allocate(8192);
+        assert!(!c.ptr.is_null(), "the arena serves an 8 KiB whole request");
+        let reg = NonNull::new(crate::region::lookup(c.ptr).cast_mut()).unwrap();
+        let vw = window_of(reg.as_ptr()).cast_mut();
+        let rp = ArenaState::run_at(&mut *vw, c.ptr).expect("the grant located a run");
+        let rank = usize::from(rp.as_ref().rank);
+
+        assert!(a.ts_pop(c.ptr, c.len), "`ts_pop` accepts its own grant");
+        assert!(
+            a.state.quarantined[rank].is_some(),
+            "`ts_pop`'s `retire = true` must take the `:815` quarantine branch"
+        );
+        assert!(
+            a.state.parked[rank].is_none(),
+            "a dropped retire flag would have parked it instead"
+        );
+        drain_windows(&mut a.state);
+    }
+}
