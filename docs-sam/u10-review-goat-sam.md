@@ -387,3 +387,122 @@ unit by the implementer, so a doc commit from me could split a commit wolf is ab
 builds I have no reason to trigger; I ran the three stage-equivalent commands and the citation screen
 instead. I did not re-run wolf's release-asm or miri probes; both conclusions are consistent with
 `config.rs:402` and `arena_test.rs:6938`-`:6945` and neither affects a verdict.
+
+---
+
+# Addendum: re-resolved against the landed tree (21 Dec 2026, 08:26Z)
+
+Written after `dromedary` reported HEAD movement and a running mutation sweep. Every number below was
+re-derived from `git show HEAD:fibmalloc-core/src/arena.rs` piped to `/tmp/h.rs`, not carried forward from
+the sections above. HEAD is `ff8b7a8`; `resize` landed in `4cdd788`, the §9.7 matrix in `20c606f`. The
+working-tree file is identical to HEAD (`wc -l` = 7382, `git diff --stat` empty), so the sweep had already
+restored it when these offsets were taken.
+
+## A1. Post-landing offsets
+
+| item | section above (dirty tree) | HEAD | state |
+|---|---|---|---|
+| `drop(_access)` | `:7179` region | **`:7186`** | unchanged |
+| `let fresh = self.push(n)` | `:7163` | **`:7188`** | unchanged |
+| copy with no token held | `:7199` | **`:7216`** `copy_nonoverlapping(p, fresh.ptr, bytes)` | unchanged |
+| `let _accepted = self.pop(p, 0)` | `:7209` | **`:7219`** | unchanged |
+| null arm `return self.push(n).ptr` | `:7129` | **`:7146`** | unchanged |
+| zero arm `state.release(p, 0, false, None)` | `:7147` | **`:7164`** | unchanged |
+| bad citation `arena.rs:6902` | `:7119` | **`:7120`** | landed **unfixed** |
+
+Recommendation 1 (replace the second acquisition at `:7219` with a re-acquired token plus
+`st2.release(p, 0, false, None)`, which also covers the copy at `:7216`) was **not taken**. The fix was built
+and gate-checked in scratch, never applied here, and the decision not to land it is `dromedary`'s, recorded
+so the review and the landed body do not look like they disagree by accident.
+
+## A2. A recommendation of mine that testing falsified
+
+Q4 said: *"Repoint the citation to `:6905` and the mismatch disappears."* **That is wrong.** I asserted it
+from reading the file and never ran it. Measured by editing a copy and running the gate on it:
+
+| repoint target for `:7120` | `quote_mismatch` total | `:7120` still flagged? |
+|---|---|---|
+| `:6902` (as landed) | 43 | yes |
+| `:6903` | 43 | yes |
+| `:6905` | 43 | yes |
+| `:6908` | 42 | **no** |
+| `:6911` | 42 | no |
+
+Root cause, which is the actually useful finding: `QUOTE_MISMATCH` is keyed on the backticked *term*, not the
+prose. The gate reports `:7120 -> arena.rs:6902 [release] not on or near that line`, and `release` appears
+nowhere in `:6840`-`:6910` (`awk 'NR>=6840 && NR<=6910 && tolower($0) ~ /release/'` prints nothing). The
+nearest `release` is `:6918`, inside `pop`'s own doc comment, 16 lines past the end of `push` at `:6909`.
+So no line number inside `push` can satisfy that citation as written. A real fix is either to change the
+anchor term to something on the target line (`scope` at `:6905`-`:6907`) or to cite `:6908` where
+`self.allocate(n)` actually is. This also means my own earlier draft of this doc inherited the very defect
+it was describing, which is the §1 failure mode pointed at me.
+
+## A3. Sweep evidence, and two numbers I got wrong in flight
+
+`$JCODE_SCRATCH_DIR/resize-sweep-sam.log` line 18: `killed=4 survived=7 bad=1 skipped=0 restored=yes`
+(12 mutations, per-mutation lines counted with `grep -E "^(KILLED-RUNTIME|SURVIVED|BAD-MUT) " | uniq -c`).
+My first report of "9 / 5 / 2 / 2" came from `grep -oE` over the whole log, which matched the summary footer
+as well as the verdict lines. Withdrawn, not rewritten.
+
+`log:14` `BAD-MUT outer: guard held across push (line 7186) no test result and no compile error parsed`.
+That is the one `drop(_access)` deletion, and on the §4.2 measurement it is a genuine compile-kill: the
+injected edit was `let _access = _access;`, which re-binds the guard and extends its live range to the end
+of the block, i.e. functionally the no-drop case → two `error[E0499]`, rc 101. The harness scored it
+unclassified because its parser does not recognise a rustc error as a verdict, which is AGENTS.md §2's
+"build failure mislabelled" exactly. `log:8` by contrast is correct: inside `if n == 0` (`:7163`) the value
+of `n` *is* 0, so `release(p, n, …)` is the same call as `release(p, 0, …)`; `SURVIVED` is the honest verdict
+there, not a gap.
+
+## A4. §9.6 concurrency coverage: still absent; and one test name I invented
+
+The eleven real tests, from `git show HEAD:fibmalloc-core/src/arena_test.rs | grep -n "fn resize"`:
+`10360` null_is_a_plain_allocation_that_boots_the_arena, `10381` null_with_zero_size_returns_null_without_booting,
+`10396` foreign_pointer_is_refused_and_its_owner_is_untouched, `10430` interior_pointer_is_refused_rather_than_freed,
+`10452` to_zero_frees_the_block_and_reports_null, `10476` shrink_is_in_place_and_leaves_the_reported_extent_alone,
+`10505` shrink_with_default_keep_promises_the_whole_survivor, `10526` grow_copies_the_kept_prefix_and_leaves_no_neighbour_touched,
+`10573` grow_copies_exactly_min_keep_old_n_and_no_more, `10603` grow_past_the_direct_limit_reports_a_bin_rounded_not_fibonacci_extent,
+`10650` grow_with_keep_zero_copies_nothing_but_still_moves_and_accounts.
+
+**There is no spawned thread in any of them.** `resize_foreign_pointer_is_refused_and_its_owner_is_untouched`
+takes `bump` through `&mut *core::ptr::addr_of_mut!(bump)` on the same thread. Finding 7 (the untested
+foreign-thread window between `:7186`'s token drop and `:7188`'s fresh grant) stands unchanged: §9.6 is not
+landed, and this is the only risk in this review I consider an open soundness question rather than a
+documentation or cleanliness item.
+
+I also told `dromedary` mid-sweep that a test named
+`resize_shrink_in_place_release_refuses_a_second_time_at_the_same_address` covered the double acquisition at
+`:7219`. **That name does not exist** (`grep -c refuses_a_second_time` → 0 in HEAD and the working tree), so
+the claim was void and has been retracted by DM. What is real nearby, and is good coverage of a *different*
+property: inside `resize_grow_copies_the_kept_prefix_and_leaves_no_neighbour_touched`, `arena_test.rs:10548`
+asserts `size_of_alloc(old) == 0`, `:10549` asserts `!a.state.present(old)`, and `:10563` asserts
+`!a.pop(old, SMALL)`, "the released original cannot be released a second time". That proves the original is
+released exactly once. It does not exercise the *second grant* the grow path takes at `:7219`, so finding 3's
+second item remains untested as written in Q2.
+
+## A5. Citation residue at HEAD, restated from the tool output
+
+`fib-quote-sam --full` on the HEAD extraction: **612 citations; out_of_range=0 unvendored=72 absent=0
+quote_spans=204 quote_mismatch=43**. Inside the resize block and its deviation notes exactly three lines are
+flagged, and `dromedary`'s landing changed none of them:
+
+- `:7120 -> arena.rs:6902 [release]` - genuine drift, not fixable by repoint alone (see A2).
+- `:7096 -> arena.rs:6570 [LAUNDER]` - `:6570` is the `OOM_ENABLE` guard the sentence names; the anchor term
+  is wrong for the line, the line is right for the sentence. Pre-existing noise class, not a U10 defect.
+- `:7179 -> config.rs:401 [ABC_DOCTOR]` (`absent_from_file`) - `ABC_DOCTOR` exists only in `arena.rs`
+  (4 occurrences, 0 in `config.rs`); `config.rs:401` is `const _: () = assert!(!DOCTOR, …)`. Same class:
+  right line, wrong identifier. `:6693` for "push deviation 2" is off by one (deviation 2 starts at `:6694`)
+  and the tool does not flag it, which is the gate's blind spot, not a new defect.
+
+None of these can redden the gate: `scripts/run-gates-sam.sh:510`-`:514` makes `QUOTE_MISMATCH`
+informational and only `OUT_OF_RANGE` sets `CITE_RC=1`. That is why they landed.
+
+## A6. Corrections I owe, listed so they cannot be silently dropped
+
+1. The Q4 claim that repointing to `:6905` clears the mismatch (A2): asserted without running it, false.
+2. The sweep tally "9 / 5 / 2 / 2" (A3): a `grep -oE` artefact, corrected to 4 / 7 / 1.
+3. The test name in A4: invented, retracted to `dromedary` by DM, never present in this doc before now.
+
+Both 2 and 3 have the same shape: I stated a specific artefact from inference about what a reasonable author
+would have written instead of grepping for it first. That is the exact behaviour the rest of this document
+accuses other drafts of, and the gate is unforgiving about it precisely because line numbers and test names
+are the only thing a later reader can check cheaply.
