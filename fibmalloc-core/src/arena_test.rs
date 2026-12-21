@@ -10729,3 +10729,106 @@ fn resize_at_exact_old_takes_the_in_place_arm_and_does_not_move() {
         drain_windows(&mut a.state);
     }
 }
+
+/// A grow whose request is above the harden ceiling (`arena.rs:6566`, the port of `harden.hpp:73`): `push`
+/// refuses, `fresh.ptr` is null, and `:1212`-`:1213` must report the refusal without touching `p`. This is
+/// the input the RESIZE round's `grow: null fresh unchecked` mutant lacked. Measured, not argued: the grant
+/// stays live (`size_of_alloc` still reports it, `present` still answers true), so dropping the null check
+/// would let `:1214` copy from `p` *to null* and take the `return fresh.ptr` path as if the grow were served.
+/// The mutant dies in the sweep's dev profile on `debug_assert!(fresh.len >= n)` (`:7201`, abort), not on an
+/// assertion in this test, which is why the kill is recorded as KILLED-RUNTIME. A `usize::MAX` request needs
+/// no exhaustion and no boot: `allocate` returns `Chunk::EMPTY` before either, so the claim that the arm is
+/// "never entered through the public API" was simply false.
+#[test]
+fn resize_grow_past_the_harden_ceiling_reports_null_and_leaves_the_grant() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let o = a.push(FIB_UNIT);
+        let old = a.state.size_of_alloc(o.ptr);
+        assert_eq!(old, FIB_UNIT, "fixture grant, measured in the geometry probe");
+        field_fill(o.ptr, old, 83);
+        // `keep` is whatever it likes: the refusal happens at `:1212` before any copy bound is consulted.
+        let r = a.resize(o.ptr, usize::MAX, usize::MAX);
+        assert!(r.is_null(), "a request above `usize::MAX >> 1` is refused by the harden check");
+        assert_eq!(
+            a.state.size_of_alloc(o.ptr),
+            old,
+            "the refusal leaves `p` owned by the caller (:1213)"
+        );
+        assert!(a.state.present(o.ptr), "and the block is still outstanding, not parked or freed");
+        assert!(!a.gate.is_active(), "the refused grow returns with every scope it took released");
+        field_check(o.ptr, old, 83, "a refused grow must not scribble on the kept prefix");
+        assert!(a.pop(o.ptr, old), "the still-live grant is returned normally");
+        drain_windows(&mut a.state);
+    }
+}
+
+/// A grow by exactly one byte past a full-grant request. `push(FIB_UNIT)` reports the requested size
+/// (`resize_grow_with_default_keep_...` pins that at `:10684`), so `n = FIB_UNIT + 1` straddles a grant
+/// boundary: `push(n)` rounds to `2 * FIB_UNIT` while `push(n - 1)` would return the smaller exact grant,
+/// which is *shorter than the request*. The RESIZE round's `grow: off-by-one request` mutant therefore
+/// trips the copy-bound contract at `:7201` (`4096 >= 4097` is false) and the sweep kills it in the dev
+/// profile. In a release build the contract is not runtime-checked and the mutant would silently serve a
+/// block that still satisfies every observable in this test, so the recorded kill is profile-bound, the
+/// same way every `equiv` claim in this battery is, and the equality below is the honest pin: the grant
+/// this request gets is the *next* size up, not merely "enough".
+#[test]
+fn resize_grow_by_one_past_a_full_grant_rounds_up_not_down() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let o = a.push(FIB_UNIT);
+        let old = a.state.size_of_alloc(o.ptr);
+        assert_eq!(old, FIB_UNIT, "the window grant is the requested size here");
+        field_fill(o.ptr, old, 87);
+        let n = FIB_UNIT + 1;
+        let r = a.resize(o.ptr, n, usize::MAX);
+        assert!(!r.is_null(), "one byte over a page is a serviceable request");
+        let granted = a.state.size_of_alloc(r);
+        assert_eq!(granted, 2 * FIB_UNIT, "measured rounding for a first-boundary overhang");
+        field_check(r, old, 87, "the whole original survives the one-byte grow");
+        assert_eq!(a.state.size_of_alloc(o.ptr), 0, "the original was released");
+        assert!(a.pop(r, granted));
+        drain_windows(&mut a.state);
+    }
+}
+
+/// wolf's review (`docs-sam/u10-review-sam.md`, OPEN QUESTIONS 2) asked for a native test that borrows, resizes
+/// mid-window, and observes `p` live. The literal shape does not compile, and that is the measured answer:
+/// `Owner` holds `&'g Gate` (`gate.rs:313`), so a test that acquires through `a.gate` and then calls
+/// `a.resize(..)` gets E0502, `cannot borrow a as mutable because it is also borrowed as immutable` (hit
+/// verbatim when this file first carried that shape). The type system is why `:7186`'s `drop` exists, and the
+/// harness's `outer: guard held across push` compile-kill (E0499) is the same constraint inside the body. What
+/// *is* pinnable from outside is that every arm releases every scope it took and the public surface re-enters
+/// cleanly back-to-back, which is what this runs: null arm, grow, in-place shrink, zero free, one arena.
+#[test]
+fn resize_leaves_no_owner_on_any_arm_and_reenters_cleanly() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        assert!(!a.gate.is_active(), "fixture: no owner before the first call");
+        // The null arm is `:1188`'s plain allocation, which runs through push's own scope.
+        let q = a.resize(core::ptr::null_mut(), FIB_UNIT, 0);
+        assert!(!q.is_null(), "resize(null, n) allocates");
+        assert!(!a.gate.is_active(), "the null arm returns with push's scope unwound");
+        let n1 = a.state.size_of_alloc(q);
+        field_fill(q, n1, 71);
+        // A grow moves the block, and its tail `pop` at `:7219` must have taken and dropped its own token.
+        let g = a.resize(q, 3 * FIB_UNIT, usize::MAX);
+        assert!(!g.is_null() && g != q, "the grow served and moved");
+        assert!(!a.gate.is_active(), "the grow arm's tail release left no owner");
+        assert_eq!(a.state.size_of_alloc(q), 0, "and released the original");
+        field_check(g, n1, 71, "the prefix survived the consecutive resize");
+        // In place at a smaller size: the `:7172` arm keeps the token from `:7152` to its own return.
+        let s = a.resize(g, n1, usize::MAX);
+        assert_eq!(s, g, "the shrink is in place");
+        assert!(!a.gate.is_active(), "the in-place arm unwinds the token it took at `:7152`");
+        // The zero arm takes a token and a `release`, then reports null (`:1193`-`:1194`).
+        let f = a.resize(s, 0, 0);
+        assert!(f.is_null(), "resize to zero frees");
+        assert_eq!(a.state.size_of_alloc(g), 0, "and the block is gone");
+        assert!(!a.gate.is_active(), "the zero arm returns with every scope released");
+        drain_windows(&mut a.state);
+    }
+}
