@@ -84,6 +84,11 @@ pub const VA_FREE_GRANULES: usize = VA_RESERVATION_SIZE / SHEET_ALIGN;
 pub const VA_FREE_CAP: usize =
     if size_of::<usize>() == 4 && VA_FREE_GRANULES > 1024 { 1024 } else { VA_FREE_GRANULES };
 
+/// Precise-class boundary, `__class_precise` (`config_amd64.hpp:43` shift, `:50` value). Named because
+/// `total_usage_of_class` searches it (`arena.hpp:1173`); it is *not* a `runs::tier` boundary - the tier
+/// function has no precise slot, which `arena.rs:855`-`:860` records, so the two orderings differ.
+pub const CLASS_PRECISE: usize = 1 << 8;
+
 /// Largest allocation the class system recognises, `__class_huge` (`config_amd64.hpp:54`, shift `:47`).
 /// Shared by all three config profiles (amd64, embed, enterprise all use shift 18).
 pub const CLASS_HUGE: usize = 1 << 18;

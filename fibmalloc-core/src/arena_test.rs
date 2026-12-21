@@ -380,7 +380,7 @@ fn profile_gates_this_unit_depends_on() {
     const {
         assert!(HOT_ENABLED, "else the retain term and the whole hot path is dead");
         assert!(!SUBTREE_RECLAIM, "the subtree arm of several arena bodies is dead here");
-        assert!(!PERSISTENT_MODE, "config.rs:260; gates PER_CLASS_FREE_CACHE");
+        assert!(!PERSISTENT_MODE, "config.rs:265; gates PER_CLASS_FREE_CACHE");
         assert!(TRIM_THRESHOLD == WINDOW_LIMIT, "equal only while RETAIN_BUDGET is 0");
         if RUN_BATCH {
             assert!(size_of::<Magazine>() == size_of::<BatchMagazine>());
@@ -1725,7 +1725,7 @@ fn list_run_names_a_corrupt_class_instead_of_writing_out_of_bounds() {
     let runs = boxed_runs(1);
     let p = runs[0];
     // `cls` is a raw `u8`; its valid 0..=128 range is emergent (`classes_by_size` over a 4096-byte
-    // table) against a 129-entry array (`config.rs:162`), so the guard is real and not redundant.
+    // table) against a 129-entry array (`config.rs:167`), so the guard is real and not redundant.
     // The release profile must NOT panic: it takes the early return, and that half is asserted
     // below, which the `cfg_attr` pair makes explicit rather than hiding.
     unsafe {
@@ -1884,7 +1884,7 @@ fn can_reclaim_blocks_on_each_of_the_four_predicates() {
         (*w).runs[4].live[2].store(0, Ordering::Release);
 
         // Out-of-range `end` is clamped rather than fatal, and the demand arm cannot fire on this
-        // profile (`PROVISIONED` is const-asserted false at `config.rs:484`).
+        // profile (`PROVISIONED` is const-asserted false at `config.rs:489`).
         assert!(st.can_reclaim(&*w, 0, FIB_UNITS + 50), "end is clamped to the run array");
         assert!(st.can_reclaim(&*w, FIB_UNITS + 50, FIB_UNITS + 60), "first past the end is empty");
     }
@@ -2664,7 +2664,7 @@ fn evict_whole_purges_the_entire_hint_table() {
         let here = NonNull::new(&mut (*w).runs[page]).unwrap();
         let elsewhere = boxed_runs(1);
         let far = NonNull::new(elsewhere[0]).unwrap();
-        // A const block, not a runtime assert: `HOT_ENABLED` is a const (`config.rs:347`) and `config.rs:464`
+        // A const block, not a runtime assert: `HOT_ENABLED` is a const (`config.rs:352`) and `config.rs:469`
         // already refuses to build with it off, so the same reasoning as `arena_test.rs:149` applies - a
         // runtime test on a constant can only ever be dead code, whereas this makes the dependency explicit
         // at the site that needs it (with the hint table compiled out the purge is unreachable and the test
@@ -3390,7 +3390,7 @@ fn evict_takes_the_rank_from_the_node_and_not_the_run() {
 // * Grant placement on a fresh depth-3 tree: rank 10 lands at page 0 (144 units), rank 11 at page 0
 //   (233 units), rank 4 at page ~487-500 (8 units). The two-run extent test uses the page-0 grant
 //   because it is the only large block that fits inside a narrow layout.
-// * `reclaim_subtree` (`:246`-`:273`) is not ported (`SUBTREE_RECLAIM` false, `config.rs:463`), so
+// * `reclaim_subtree` (`:246`-`:273`) is not ported (`SUBTREE_RECLAIM` false, `config.rs:468`), so
 //   the `can_reclaim`-false arm always continues; there is no partial reclaim to reach.
 //
 // Teardown discipline: windows come from `release_setup` (a `Box<Window>`) and are linked into
@@ -4260,7 +4260,7 @@ fn reserve_run_advances_the_window_only_when_provisioned() {
     let _s = serialise();
     // `:336`-`:337` in the C++ is `if constexpr(!PERSISTENT_MODE) if (provisioned)`. Both
     // the compile-time and the runtime half must agree to run. This profile has
-    // PERSISTENT_MODE=false (config.rs:260), so `provisioned` alone gates the call.
+    // PERSISTENT_MODE=false (config.rs:265), so `provisioned` alone gates the call.
     //
     // Fresh state has `provisioned == false`, so the other fourteen tests never reach
     // `advance_window` and could not tell its presence from its absence. This test is the
@@ -5465,7 +5465,7 @@ fn new_small_seeds_both_vacant_words_from_the_slot_count() {
 #[test]
 fn new_small_advances_the_address_past_the_header_after_sizing_the_extent() {
     // `:449`-`:450`. `bytes` is the *whole* grant including the header, while `address` moves to the
-    // first payload slot. On this profile `FIB_HEAD` is 0 (`config.rs:120`-`:126`: doctor off, redzone
+    // first payload slot. On this profile `FIB_HEAD` is 0 (`config.rs:125`-`:131`: doctor off, redzone
     // off), so the useful half of this test is that the pointer is still inside the grant and that the
     // tier accounting used the full extent rather than the payload remainder.
     let _s = serialise();
@@ -7790,7 +7790,7 @@ fn small_grants_the_first_slot_of_a_new_run_and_lists_it() {
         assert!(!(*r.as_ptr()).has(1), "and only slot 0");
         // allowed(0) for 24 slots is the 24 low bits (`runs.rs:381`, `allowed(&self, word: usize)`), and taking
         // Kernighan's `bits & (bits - 1)`. The run is not batch-cached here because RUN_BATCH is off on
-        // this profile (`config.rs:141`, `RUN_BATCH: bool`), so refill takes the plain write-back arm.
+        // this profile (`config.rs:146`, `RUN_BATCH: bool`), so refill takes the plain write-back arm.
         assert_eq!((*r.as_ptr()).vacant_bits[0], 0x00ff_fffe, "24 slots minus the one granted");
         assert_eq!((*r.as_ptr()).vacant_bits[1], 0, "24 slots never reach word 1");
         assert_eq!(st.vacant[41], None, ":501 had no representative to clear on a brand-new run");
@@ -9272,7 +9272,7 @@ fn boot_provisions_one_window_and_leaves_the_demand_loop_at_the_end() {
     // `provisioned=true wc=1 hint_class=129 hint_filled=0 mapped_bytes=61440`.
     //
     // `hint_class` landing on `FIB_CLASSES` rather than staying at 1 is the point. The pre-provisioning loop at
-    // `:942` has no other effect on this profile - `CLASS_DEMAND` is all zeros (`config.rs:220`), so the inner
+    // `:942` has no other effect on this profile - `CLASS_DEMAND` is all zeros (`config.rs:225`), so the inner
     // `while` never runs and `new_small` is never called - but it still advances the counter. A `boot` that
     // skipped the loop because "it does nothing" would leave `hint_class` at 1, and the first real `push` would
     // then pre-provision classes that are already provisioned. Asserting the end state, not the number of
@@ -9289,7 +9289,7 @@ fn boot_provisions_one_window_and_leaves_the_demand_loop_at_the_end() {
 
     assert!(a.boot(), "booting an empty arena must succeed");
     assert!(a.state.provisioned, "`:950`");
-    assert_eq!(a.state.window_count, 1, "`INITIAL_WINDOWS` is 1 (`config.rs:367`)");
+    assert_eq!(a.state.window_count, 1, "`INITIAL_WINDOWS` is 1 (`config.rs:372`)");
     assert_eq!(a.state.hint_class, FIB_CLASSES as u32, "the `:942` loop runs to `__fib_classes`");
     assert_eq!(a.state.hint_filled, 0, "`:948` resets it once per class, so the last class is 0");
     assert_eq!(a.state.mapped_bytes.load(Ordering::Relaxed), 61440, "one layout-0 window");
@@ -9654,7 +9654,7 @@ fn hot_pop_accepts_only_the_outstanding_slot() {
         // reads `temporal` between the two writes and the run is not freed.
         (*run).temporal = true;
         assert!(!a.state.hot_pop(c.ptr), "a temporal run is refused");
-        // The reuse arm at `arena.rs:6623` re-marked the slot live, so "refused"
+        // The reuse arm at `arena.rs:6786` re-marked the slot live, so "refused"
         // means the live bit is still set: the refusal undid nothing.
         assert!((*run).has(slot), "the refusal freed nothing");
         (*run).temporal = false;
@@ -9690,7 +9690,7 @@ fn pop_after_hot_pop_is_refused_before_the_hot_clear() {
         assert!(!(*run).has(slot), "the slot is free exactly once");
 
         // Re-marking it live is what lets a later release take it, and the way to
-        // re-mark is `push`'s reuse arm at `arena.rs:6623`.
+        // re-mark is `push`'s reuse arm at `arena.rs:6786`.
         let back = a.push(cap);
         assert_eq!(back.ptr, c.ptr, "push hands back the armed slot");
         assert!(!a.state.hot.available, "the reuse arm makes it outstanding again");
@@ -10010,7 +10010,7 @@ fn push_reuses_the_hot_slot_then_spills_to_the_magazine() {
         assert_eq!(cap, 64, "a 64-byte grant has a 64-byte capacity");
         assert!(a.state.hot_pop(c.ptr), "arm the slot");
 
-        // `arena.rs:6623` - the reuse arm. `n == capacity` is the boundary case
+        // `arena.rs:6786` - the reuse arm. `n == capacity` is the boundary case
         // deliberately chosen: upstream's test is `capacity - n <= n / 2 + 31`
         // (`:964`), which for `n == capacity` reads `0 <= 63` and passes.
         let r = a.push(cap);
@@ -10019,7 +10019,7 @@ fn push_reuses_the_hot_slot_then_spills_to_the_magazine() {
         assert!(!a.state.hot.available, "the reuse arm clears available (`:965`)");
         assert!((*run).has(0), "the slot is live again");
 
-        // `arena.rs:6661` - a request the block cannot satisfy spills instead: the
+        // `arena.rs:6824` - a request the block cannot satisfy spills instead: the
         // hot block goes to its magazine and the caller gets something else.
         assert!(a.state.hot_pop(c.ptr), "arm it again");
         let big = a.push(cap * 4);
@@ -10029,7 +10029,7 @@ fn push_reuses_the_hot_slot_then_spills_to_the_magazine() {
         assert!(!a.state.hot.available, "and it is outstanding");
 
         // The magazine is the hand-off: `spill_hot` parked `c`, so a later push of
-        // the same size takes it back through `arena.rs:6670` rather than selecting
+        // the same size takes it back through `arena.rs:6833` rather than selecting
         // a run, and adopts it as the new hot slot with `available` false, which is
         // what `:976` writes.
         let back = a.push(cap);
@@ -10061,7 +10061,7 @@ fn push_takes_a_parked_whole_run_for_a_rank_request() {
         let ri = rank_index(2);
         assert!(a.state.parked[ri].is_some(), "cache_whole parked it");
 
-        // `arena.rs:6723` - the rank arm finds it. Upstream's
+        // `arena.rs:6886` - the rank arm finds it. Upstream's
         // `if ( auto *r = parked[rank] ) return take_parked(*r, rank);` at `:982` is
         // the whole of this branch, so a hit is expected, not a fall-through.
         let got = a.push(FIB_UNIT * 2);
@@ -10082,7 +10082,7 @@ fn push_refuses_zero_and_falls_through_on_a_queue_miss() {
     let _s = serialise();
     let mut a = Arena::new();
     unsafe {
-        // `arena.rs:6599` - the arm is `n != 0 && n < FIB_UNIT`, so 0 skips the
+        // `arena.rs:6762` - the arm is `n != 0 && n < FIB_UNIT`, so 0 skips the
         // queue entirely and lands in `allocate`, which also refuses 0.
         assert!(a.push(0).ptr.is_null(), "a zero request is not served");
         assert!(a.state.hot.ptr.is_null(), "and nothing was adopted into hot");
@@ -10096,7 +10096,7 @@ fn push_refuses_zero_and_falls_through_on_a_queue_miss() {
         assert!(a.pop(q.ptr, q.len));
 
         // Past the direct tier there is no queue arm at all, since the bound is
-        // `(FIB_UNIT..=FIB_DIRECT_LIMIT).contains(&n)` at `arena.rs:6711`.
+        // `(FIB_UNIT..=FIB_DIRECT_LIMIT).contains(&n)` at `arena.rs:6874`.
         let over = crate::config::FIB_DIRECT_LIMIT + FIB_UNIT;
         let big = a.push(over);
         assert!(!big.ptr.is_null(), "the fallback serves an oversize request");
@@ -10114,7 +10114,7 @@ fn push_reenters_the_gate_it_narrowed() {
     unsafe {
         // Deviation 2 is the gate. `push` takes an owner scope for the queue arms
         // and releases it before calling `allocate`, which takes its own owner
-        // (`arena.rs:6410`). Upstream keeps one scope across both (`:957`). A miss
+        // (`arena.rs:6573`). Upstream keeps one scope across both (`:957`). A miss
         // on every queue arm is therefore a *re-entry* here, so this test is the
         // proof that narrowing the scope did not turn a fall-through into a
         // deadlock: it returns, and it returns a grant.
@@ -10131,8 +10131,170 @@ fn push_reenters_the_gate_it_narrowed() {
 }
 
 /// The `parked` index for a whole grant of `pages` units: the same table lookup
-/// `push` performs at `arena.rs:6725`, clamped so a test can name the slot.
+/// `push` performs at `arena.rs:6888`, clamped so a test can name the slot.
 fn rank_index(pages: usize) -> usize {
     let ri = usize::from(crate::topology::RANKS[pages]);
     if ri < RANK_COUNT { ri } else { RANK_COUNT - 1 }
+}
+
+// ---------------------------------------------------------------------------
+// U9: the const-query block - `size_of_alloc`, `shared_size_of_alloc`,
+// `present`, `is_valid_block`, `has_provenance`, `total_usage`,
+// `total_usage_of_class`, `available_buffer` (`arena.hpp:1131`-`:1182`).
+//
+// These are the four functions upstream marks `const noexcept` and a foreign
+// thread is allowed to run, which is why they take `&self` and compare region
+// identity through `const_owner` rather than `owner_token`. The witness that
+// matters most here is the two-arena one: owner identity is the only thing that
+// separates `p` being this arena's from `p` being somebody else's, and if the
+// address stored by `back` did not round-trip against `const_owner` then every
+// pointer would report "not mine" and nothing below would notice.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn size_of_alloc_reports_the_grant_this_arena_made() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    assert!(a.boot());
+    unsafe {
+        let c = a.allocate(FIB_UNIT);
+        assert!(!c.ptr.is_null(), "allocate must succeed on a booted arena");
+        // `arena.rs:6258`. A live grant of this arena reports its length, which is the extent, not the
+        // request: a rank-1 whole grant is two units however many bytes were asked for.
+        let got = a.state.size_of_alloc(c.ptr);
+        assert!(got != 0, "our own pointer must not read as 0");
+        let (w, _, run) = whole_grant(&a.state, &c);
+        assert_eq!(
+            got,
+            (*run).capacity as usize,
+            "`size_of_alloc` is `extent`, which returns the run capacity for a classed slot"
+        );
+        assert_eq!(a.state.shared_size_of_alloc(c.ptr), got, "`:1140` is a forwarding wrapper");
+        assert!(a.state.present(c.ptr), "`present` is `!= 0`");
+        assert!(a.state.is_valid_block(c.ptr), "`:1152` forwards to `present`");
+        assert!(a.state.has_provenance(c.ptr), "and provenance holds wherever `present` does");
+        let _ = w;
+    }
+    unsafe { drain_windows(&mut a.state) };
+}
+
+#[test]
+fn size_of_alloc_refuses_a_pointer_that_is_not_this_arena_s() {
+    // The whole point of the owner test. Two arenas both boot inside the one process-wide reservation, so
+    // `lookup` resolves *both* of their pointers to a live region; only `owner` distinguishes them. A port
+    // that compared `region.owner != None`, or that derived its token from a different address than `back`
+    // stored, passes the positive test above and fails this one.
+    let _s = serialise();
+    let mut a = Arena::new();
+    let mut b = Arena::new();
+    assert!(a.boot());
+    assert!(b.boot());
+    {
+        let ca = a.allocate(FIB_UNIT);
+        assert!(!ca.ptr.is_null());
+        // `arena.rs:6258` against the *other* arena: the region resolves, the owner does not match.
+        assert_eq!(
+            b.state.size_of_alloc(ca.ptr),
+            0,
+            "`b` must not report a length for `a`'s block"
+        );
+        assert!(!b.state.present(ca.ptr));
+        assert!(!b.state.is_valid_block(ca.ptr));
+        assert!(
+            !b.state.has_provenance(ca.ptr),
+            "`has_provenance` stops at the owner test, so it too must refuse"
+        );
+        // And the owner does match its own arena, which rules out "lookup never resolves".
+        assert!(a.state.has_provenance(ca.ptr));
+    }
+    unsafe {
+        drain_windows(&mut a.state);
+        drain_windows(&mut b.state);
+    }
+}
+
+#[test]
+fn the_const_queries_read_a_null_and_an_unmapped_pointer_as_not_ours() {
+    // Null must be ordinary, not a fault: `lookup(null)` gives no region and the guards return 0/false.
+    // An address far outside the reservation must also fail closed, which is what the wrapping subtraction
+    // in `region::lookup` exists to guarantee (region.rs:394).
+    let _s = serialise();
+    let mut a = Arena::new();
+    assert!(a.boot());
+    {
+        assert_eq!(a.state.size_of_alloc(core::ptr::null()), 0);
+        assert!(!a.state.present(core::ptr::null()));
+        assert!(!a.state.is_valid_block(core::ptr::null()));
+        assert!(!a.state.has_provenance(core::ptr::null()));
+        let far = (usize::MAX / 2) as *const u8;
+        assert_eq!(a.state.size_of_alloc(far), 0, "an address outside the reservation is nobody's");
+        assert!(!a.state.has_provenance(far));
+    }
+    unsafe { drain_windows(&mut a.state) };
+}
+
+#[test]
+fn total_usage_reads_the_mapped_bytes_of_this_arena() {
+    // `:1165`. The acquire is the counterpart to `account()`'s release store (arena.rs:78), and the value
+    // must move when the arena provisions: a flat 0 would also be produced by a function that loaded the
+    // wrong counter, so the before/after pair is the actual witness.
+    let _s = serialise();
+    let mut a = Arena::new();
+    assert_eq!(a.state.total_usage(), 0, "nothing is mapped before boot");
+    assert!(a.boot());
+    let mapped = a.state.mapped_bytes.load(Ordering::Relaxed);
+    assert_ne!(mapped, 0, "boot provisions a window");
+    assert_eq!(a.state.total_usage(), mapped, "`total_usage` is exactly `mapped_bytes`");
+    unsafe { drain_windows(&mut a.state) };
+}
+
+#[test]
+fn available_buffer_is_free_pages_scaled_to_bytes() {
+    // `:1181`: `free_pages * __fib_unit`. Scaling is the deliverable, so assert the identity rather than a
+    // magnitude that could coincidentally match a page count.
+    let _s = serialise();
+    let mut a = Arena::new();
+    assert!(a.boot());
+    let pages = a.state.free_pages.load(Ordering::Relaxed);
+    assert_eq!(a.state.available_buffer(), pages * FIB_UNIT);
+    // Drain before the synthetic store. Reversed order panics under debug: `discard_window` calls
+    // `untrack_window` (`arena.rs:1179`), which subtracts `units - pages_in_use` from `free_pages`, and on
+    // a booted arena that difference exceeds 3, so a debug checked subtraction overflows once the store
+    // has already lowered the count. Release wraps instead of panicking, so this only shows up under
+    // `cargo test` in debug. With the window list empty the multiply is what the assertion observes.
+    unsafe { drain_windows(&mut a.state) };
+    a.state.free_pages.store(3, Ordering::Relaxed);
+    assert_eq!(a.state.available_buffer(), 3 * FIB_UNIT);
+}
+
+#[test]
+fn total_usage_of_class_matches_the_position_in_upstream_s_table() {
+    // `:1173`-`:1176`. The table is `{precise, small, medium, large, huge}` and the tier slot is chosen by
+    // the matched *position*, which is not what `runs::tier` computes from the same size. Filling the five
+    // atomics with distinct values makes a positional-vs-tier confusion visible; asserting 0 for an absent
+    // class pins the fall-through, which is the only arm that can distinguish "searched" from "returned
+    // tier_bytes[0] unconditionally".
+    let _s = serialise();
+    let st = ArenaState::new();
+    for (i, v) in [11usize, 22, 33, 44, 55].into_iter().enumerate() {
+        st.tier_bytes[i].store(v, Ordering::Relaxed);
+    }
+    assert_eq!(st.total_usage_of_class(CLASS_PRECISE), 11, "precise -> slot 0");
+    assert_eq!(st.total_usage_of_class(CLASS_SMALL), 22);
+    assert_eq!(st.total_usage_of_class(CLASS_MEDIUM), 33);
+    assert_eq!(st.total_usage_of_class(CLASS_LARGE), 44);
+    assert_eq!(st.total_usage_of_class(CLASS_HUGE), 55);
+    assert_eq!(st.total_usage_of_class(1 << 19), 0, "an unlisted class falls through to 0");
+    assert_eq!(st.total_usage_of_class(0), 0);
+    // The divergence is real but not where it first looks. Measured against `runs::tier`: `CLASS_MEDIUM`
+    // (4096) is table position 2 and `tier(4096)` is 2, so those two agree; `CLASS_SMALL` (512) is position
+    // 1 but `tier(512)` is 0 because the first arm is `<=`, and `CLASS_HUGE` is position 4 while
+    // `tier(262144)` is 3. So a caller who charges a 512-byte run through `tier` and then queries
+    // `total_usage_of_class(CLASS_SMALL)` reads a different slot than the one the run was debited to.
+    // Upstream has the same split (its table is positional, its `__fib_tier` is the alternating one), so
+    // this reproduces upstream rather than fixing it - which is exactly why the trap is asserted, not
+    // assumed: an earlier draft here claimed `medium` diverged and `tier(4096) == 1`, and the test failed.
+    assert_eq!(crate::runs::tier(CLASS_MEDIUM) as usize, 2, "medium agrees by position");
+    assert_eq!(crate::runs::tier(CLASS_SMALL) as usize, 0, "small does not: position 1, tier 0");
+    assert_eq!(st.total_usage_of_class(CLASS_SMALL), 22, "the positional slot, not the tier slot");
 }

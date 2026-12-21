@@ -108,8 +108,8 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::config::{
-    CLASS_HUGE, CLASS_LARGE, CLASS_MEDIUM, CLASS_SMALL, FIB_CLASSES, FIB_UNIT, FIB_UNITS,
-    HINT_COUNT, HOT_ENABLED, INITIAL_WINDOWS, PAGE_SIZE, PERSISTENT_MODE, PROVISIONED,
+    CLASS_HUGE, CLASS_LARGE, CLASS_MEDIUM, CLASS_PRECISE, CLASS_SMALL, FIB_CLASSES, FIB_UNIT,
+    FIB_UNITS, HINT_COUNT, HOT_ENABLED, INITIAL_WINDOWS, PAGE_SIZE, PERSISTENT_MODE, PROVISIONED,
     RETAIN_BUDGET, SHEET_ALIGN, SUBTREE_RECLAIM, WINDOW_LIMIT,
 };
 use crate::gate::Gate;
@@ -162,7 +162,7 @@ pub const DIRECT_CACHE_BINS: usize = usize::BITS as usize;
 /// `max_rank` fits (`:147`) and advances one step per success (`:200`: `if ( next_layout < 3 ) ++next_layout;`).
 ///
 /// **At this profile the value is 0, not 3.** `PROVISIONED` is false: `BYTES_PER_WORKER` is 0
-/// (`config.rs:199`) and `CLASS_DEMAND` is all-zero (`config.rs:220`), and the upstream lambda this mirrors
+/// (`config.rs:204`) and `CLASS_DEMAND` is all-zero (`config.rs:225`), and the upstream lambda this mirrors
 /// (`config_fib.hpp:89`-`:94`) returns true only if one of those is non-zero. So this build starts at the
 /// *bottom* of the ladder and climbs 64 KiB, 256 KiB, 1 MiB, whole-sheet. Reversing it would make the first
 /// window 32 times the size upstream gives it, which is why the value is asserted at the foot of this file
@@ -173,13 +173,13 @@ pub const NEXT_LAYOUT_INITIAL: usize = if PROVISIONED { 3 } else { 0 };
 
 /// `window_limit` (`:83`): `initial_windows + 8 + (hot_enabled ? retain_budget / (fib_units * fib_unit) : 0)`.
 ///
-/// At this profile `INITIAL_WINDOWS` is 1 (`config.rs:367`, from `BYTES_PER_WORKER` = 0 at `config.rs:199`) and
-/// `RETAIN_BUDGET` is 0 (`config.rs:371`, aliasing `RETAIN_BYTES` = 0 at `config.rs:208`, the non-amd64 arm), so
+/// At this profile `INITIAL_WINDOWS` is 1 (`config.rs:372`, from `BYTES_PER_WORKER` = 0 at `config.rs:204`) and
+/// `RETAIN_BUDGET` is 0 (`config.rs:376`, aliasing `RETAIN_BYTES` = 0 at `config.rs:213`, the non-amd64 arm), so
 /// the limit is `1 + 8 = 9`. The eight are
 /// headroom for the spare, the next window, and the growth ladder, and they are *not* conditioned on
 /// `hot_enabled` - only the retention term is. The divisor is the *usable* span `FIB_UNITS * FIB_UNIT`
 /// (2093056), not `SHEET_ALIGN` (2097152), because `__fib_units` excludes the guard page
-/// (`fib_tree.hpp:17`); see `config.rs:372-383` for why a wrong denominator would have passed anyway here.
+/// (`fib_tree.hpp:17`); see `config.rs:377-388` for why a wrong denominator would have passed anyway here.
 ///
 /// The same expression as a value, for the tests and for `prepare_window`'s comparison at `:149` (`window_count
 /// >= initial_windows + 8`), which is the form actually written in the body rather than in terms of
@@ -1869,7 +1869,7 @@ impl ArenaState {
     /// Same neighbour ownership as [`Self::unlink_run`], plus `r.cls < FIB_CLASSES`. The class byte comes from
     /// [`crate::runs::classes_by_size`], whose entries are `capacity / 32` (`fib_runs.hpp:37`) over a table that
     /// stops at 4096 bytes, so a real value is at most 128 against a 129-entry array (`FIB_CLASSES`,
-    /// `config.rs:162`) - the array is sized for the whole table, not for the four provisioned tiers. A `cls`
+    /// `config.rs:167`) - the array is sized for the whole table, not for the four provisioned tiers. A `cls`
     /// outside that is a corrupt run: the debug assert names it and the early return keeps a release build from
     /// writing out of bounds.
     #[cfg_attr(
@@ -1916,9 +1916,9 @@ impl ArenaState {
     /// release store in [`Run::set`].
     ///
     /// The demand branch at `:235-236` cannot fire in this build, and for two independent reasons: `__fib_provisioned`
-    /// measures **false** on this profile (`config.rs:227`, pinned at compile time by `const _: () =
-    /// assert!(!PROVISIONED, ...)` at `config.rs:484` because `BYTES_PER_WORKER` is 0 and the demand table is
-    /// zero), *and* [`crate::config::CLASS_DEMAND`] is the all-zero default (`config.rs:220`). Upstream folds the
+    /// measures **false** on this profile (`config.rs:232`, pinned at compile time by `const _: () =
+    /// assert!(!PROVISIONED, ...)` at `config.rs:489` because `BYTES_PER_WORKER` is 0 and the demand table is
+    /// zero), *and* [`crate::config::CLASS_DEMAND`] is the all-zero default (`config.rs:225`). Upstream folds the
     /// arm out entirely under `if constexpr`. Ported unconditionally anyway so the predicate still matches the C++
     /// if provisioning is ever enabled, and because it costs one indexed load behind the `node` gate.
     ///
@@ -2768,7 +2768,7 @@ impl ArenaState {
     /// releases all of its runs in place. This is the whole-window reclaim path; the partial
     /// path (`reclaim_subtree`, `:246`-`:273`) that reclaims one subtree is not ported because
     /// `SUBTREE_RECLAIM` is `false` in the shipped riscv64 profile and hard-asserted off at
-    /// [`crate::config::SUBTREE_RECLAIM`] (`config.rs:463`). Upstream's `if constexpr
+    /// [`crate::config::SUBTREE_RECLAIM`] (`config.rs:468`). Upstream's `if constexpr
     /// (__fib_subtree_reclaim)` at `:283`-`:284` is therefore a compile-time no-op, so the
     /// `continue` at `:285` is unconditional here. This is represented by the comment at the
     /// call site rather than a dead call, so a later flip of the config constant shows up as a
@@ -3142,7 +3142,7 @@ impl ArenaState {
         Self::account(&self.free_pages, free - units);
 
         // `:336`-`:337`, `if constexpr ( !__default_persistent_mode ) if ( provisioned )`. `PERSISTENT_MODE`
-        // is false on this profile (`config.rs:260`), so the outer test reduces to `provisioned`, which is a
+        // is false on this profile (`config.rs:265`), so the outer test reduces to `provisioned`, which is a
         // runtime flag set by `boot` (`arena.rs:888`). The order is upstream's and it matters: `advance_window`
         // reads `w.pages_in_use`, and `:334` has just raised it, so a call before the increment would project
         // a window as less committed than it is and provision more sheets than needed.
@@ -3997,7 +3997,7 @@ impl ArenaState {
     ///    `publish_run`'s deviation 3 records: `tree::take` descends to the requested rank exactly
     ///    (`arena.rs:3098`-`:3104`).
     /// 3. `capacity` saturates against [`crate::config::FIB_DIAGNOSTIC`] rather than subtracting
-    ///    blindly (`:582`). Measured on this profile `FIB_DIAGNOSTIC` is 0 (`config.rs:120`) and the
+    ///    blindly (`:582`). Measured on this profile `FIB_DIAGNOSTIC` is 0 (`config.rs:125`) and the
     ///    largest *reachable* extent is `sizes[RANK_COUNT - 1]` = 377 units = 1,544,192 bytes; the table
     ///    runs to 1597 but only its first `RANK_COUNT` = 13 entries name an acceptable rank. So neither
     ///    the underflow nor the `u32` narrowing can bind, and both are still checked.
@@ -5096,7 +5096,7 @@ impl ArenaState {
     /// The `remote` parameter is *not* ported. Upstream uses it for exactly one thing, the
     /// `ABC_DOCTOR` block at `:747`-`:752` that suppresses tombstone recording for frees arriving
     /// from another thread, and it is discarded otherwise (`(void)remote;` at `:753`). This profile
-    /// has `DOCTOR = false` (`config.rs:130`), so the block does not exist and the argument would be
+    /// has `DOCTOR = false` (`config.rs:135`), so the block does not exist and the argument would be
     /// a parameter nothing can observe. `claimed` is kept because it is load-bearing even with the
     /// scrub flags off: it selects `size` versus `claimed` for `scrub` at `:739`, and `scrub` is what
     /// a doctor or sanitizer build would wipe.
@@ -5119,18 +5119,18 @@ impl ArenaState {
     ///    noted on [`Arena`], which makes the state address and the enclosing arena address coincide.
     /// 3. **`verify_redzone` is not ported, because `REDZONE` is compile-time false.** `:734`-`:736`
     ///    sit inside `if constexpr ( __default_redzone )`. This profile asserts `!REDZONE` at
-    ///    `config.rs:397`, so the arm is dead in C++ and the port writes no code for a branch that
+    ///    `config.rs:402`, so the arm is dead in C++ and the port writes no code for a branch that
     ///    cannot be taken. A future feature that turns redzones on needs `verify_redzone` (`harden.hpp:204`)
     ///    and `fail_state` together; neither exists yet and neither is stubbed here.
     /// 4. **The three free-time scrubs are inlined as their compile-time values.** `arena.hpp:741` is the
     ///    first of the three calls, `poison_on_free(p, scrub)`, and its shape at `harden.hpp:144`-`:150` is
     ///    an `if constexpr` around the wipe, so a false flag makes it a no-op with no loop and no memset.
-    ///    All three flags are false in this profile: `ZERO_ON_FREE` (`config.rs:276`), `POISON_ON_FREE`
-    ///    (`config.rs:282`), `FULL_ON_FREE` (`config.rs:299`). The port keeps the `!range->frozen` test and
+    ///    All three flags are false in this profile: `ZERO_ON_FREE` (`config.rs:281`), `POISON_ON_FREE`
+    ///    (`config.rs:287`), `FULL_ON_FREE` (`config.rs:304`). The port keeps the `!range->frozen` test and
     ///    the length computation, because both are the observable structure of `:739`-`:744` and a build
     ///    with the flags on needs them, but writes no wipe. Same reasoning for the two stat calls at
-    ///    `arena.hpp:745`-`:746`, whose switch `COLLECT_STATS` (`config.rs:247`) turns off, and for the
-    ///    doctor block at `arena.hpp:747`-`:752`, which `DOCTOR` (`config.rs:130`) compiles away. The
+    ///    `arena.hpp:745`-`:746`, whose switch `COLLECT_STATS` (`config.rs:252`) turns off, and for the
+    ///    doctor block at `arena.hpp:747`-`:752`, which `DOCTOR` (`config.rs:135`) compiles away. The
     ///    `!range->frozen` test at `:740` is *not* ported: with the wipes gone it is an atomic load whose
     ///    result feeds nothing, so it would be a real instruction cost on the free path for a dead value.
     ///    The later frozen reads (`:760`, `:765`, `:816`) are separate, they do change behaviour, and they
@@ -5282,7 +5282,7 @@ impl ArenaState {
             // `:758`.
             d.temporal = false;
             // `:759`. `if constexpr ( __default_persistent_mode ) return true;` - false here, and
-            // asserted off at `config.rs:453`, so the port keeps the shape without the early return.
+            // asserted off at `config.rs:458`, so the port keeps the shape without the early return.
             if PERSISTENT_MODE {
                 return true;
             }
@@ -5465,8 +5465,8 @@ impl ArenaState {
         let frozen = w.region.frozen.load(Ordering::Relaxed);
         // `:807`-`:814`. An unclassed run is a whole-grant run: one slot, and the whole thing is
         // either parked for reuse or released to the tree. Two of the five conjuncts are compile-time
-        // values here, `PER_CLASS_FREE_CACHE` (`config.rs:255`) being `!PERSISTENT_MODE` and `LAUNDER`
-        // (`config.rs:264`) being false; the other three, the retire argument, the window's frozen
+        // values here, `PER_CLASS_FREE_CACHE` (`config.rs:260`) being `!PERSISTENT_MODE` and `LAUNDER`
+        // (`config.rs:269`) being false; the other three, the retire argument, the window's frozen
         // flag and `r->tier`, are the runtime part of the test.
         if !retire
             && !frozen
@@ -5502,7 +5502,7 @@ impl ArenaState {
         // `retire` false is taken by the `:807` park branch and never sees this line, while with
         // `retire` true the first clause already decides it - so `tier == 3 && TOMBSTONE_LARGE` is
         // dead on arrival whenever `PER_CLASS_FREE_CACHE` holds, which it does here by derivation from
-        // `!PERSISTENT_MODE` (`config.rs:255`). Upstream has the same dead clause for the same reason;
+        // `!PERSISTENT_MODE` (`config.rs:260`). Upstream has the same dead clause for the same reason;
         // it is kept rather than simplified away because it is what `:815` says, and because turning
         // `PER_CLASS_FREE_CACHE` off makes it live again. The tier-4 half is not dead: `tier <= 3` at
         // `:807` excludes huge runs, and the probe confirms a tier-4 whole grant is quarantined without
@@ -5615,7 +5615,7 @@ impl ArenaState {
                 // window is given back, otherwise the slot is simply marked free.
                 let slot = usize::try_from(self.hot.slot).unwrap_or(usize::MAX); // Deviation 3.
                 // Deviation 2. `hot.slot` is a `u32` from a run of at most `RUN_SLOTS` slots
-                // (`config.rs:167`), so the bound is a corruption guard against a slot written by a
+                // (`config.rs:172`), so the bound is a corruption guard against a slot written by a
                 // non-`take_slot` path; `set` indexes `live[slot]` unguarded, exactly as upstream does
                 // (`fib_runs.hpp:299`).
                 let Some(mut wp) = r.window else {
@@ -5790,7 +5790,7 @@ impl ArenaState {
     /// 3. **`release` is called without the `remote` argument.** Upstream writes
     ///    `release(p, size, false, false, range)` (`:1044`). The fourth `false` is `remote`, which
     ///    `release` discards with `(void)remote` (`arena.hpp:753`), and our `release` has no such
-    ///    parameter (see the U8a note at [`Self::pop`]). The `range` is forwarded as `Some`, which is the
+    ///    parameter (see the U8a note at [`Arena::pop`]). The `range` is forwarded as `Some`, which is the
     ///    whole purpose of this function.
     /// 4. **A missing run falls through to `release` instead of dereferencing null.** Upstream's guards
     ///    all test `r &&`, so no arm dereferences a null `run_at` result; the fall-through at `:1044` is
@@ -5799,7 +5799,7 @@ impl ArenaState {
     ///    is a `static_cast` to window plus the same page index this port already has as `run_at(w, p)` at
     ///    [`Self::run_at`] (`arena.rs:4683`), so the two lines are composed here rather than landing as a
     ///    second overload that would add no ledger name.
-    /// 6. **A null window yields false, not a panic.** the null-map at [`window_of`] (`arena.rs:6113`)
+    /// 6. **A null window yields false, not a panic.** the null-map at [`window_of`] (`arena.rs:6276`)
     ///    and `range` is a `NonNull`, so this arm is unreachable; `release` uses `expect` at the same
     ///    composition (`arena.rs:5230`) and this does not, because a fast path that cannot find its run
     ///    should fall back rather than abort a free. `release` is still reached in release builds through
@@ -5884,7 +5884,7 @@ impl ArenaState {
                         return false;
                     }
                     let s = usize::try_from(slot).unwrap_or(usize::MAX);
-                    // Deviation 2. `has` indexes `live[]` unguarded (`runs.rs:398`); `RUN_SLOTS` (`config.rs:167`) is the
+                    // Deviation 2. `has` indexes `live[]` unguarded (`runs.rs:398`); `RUN_SLOTS` (`config.rs:172`) is the
                     // bound `index` already implies but which a corrupted `stride` could break.
                     if s >= crate::config::RUN_SLOTS || !r.has(s) {
                         return false;
@@ -5970,7 +5970,7 @@ impl ArenaState {
             // `:1052`-`:1053`. Deviation-free: container-of instead of `static_cast`, as elsewhere
             // (`arena.rs:5217`), and `base` is the region's own field so no second cast is needed.
             // SAFETY: `direct_of` requires a `direct` region, which the test above just established
-            // (`arena.rs:6098`).
+            // (`arena.rs:6261`).
             let d = unsafe { &*direct_of(region as *const Region).cast::<Direct>() };
             // `:1053`. Acquire, pairing with the release store `release` performs at `arena.hpp:756`
             // (and the one `whole` performs at `:627`). A freed-but-cached descriptor reads not-live,
@@ -5983,7 +5983,7 @@ impl ArenaState {
         }
         // `:1055`. The same composition as `pop_known`; `region` is not `direct` per the branch above.
         // SAFETY: `window_of`'s contract is a null region or one embedded in a live `Window`
-        // (`arena.rs:6087`), established by that branch and the range contract.
+        // (`arena.rs:6250`), established by that branch and the range contract.
         let w = unsafe { &*window_of(region as *const Region).cast::<Window>() };
         let Some(r) = Self::run_at_shared(w, p) else {
             // `:1056`.
@@ -6017,7 +6017,7 @@ impl ArenaState {
             && r.has(slot)
         {
             // `:1064`. Walking back from `p` to the block base. Same provenance reasoning as
-            // `window_of` (`arena.rs:6118`): an address inside the same object, so `cast` arithmetic
+            // `window_of` (`arena.rs:6281`): an address inside the same object, so `cast` arithmetic
             // rather than a `usize` round trip. Deviation 6: `wrapping_sub`, not `sub`.
             p.wrapping_sub(d)
         } else {
@@ -6060,6 +6060,169 @@ impl ArenaState {
     #[must_use]
     fn owner_token(&mut self) -> Option<crate::region::Owner> {
         NonNull::new(core::ptr::from_mut(self).cast())
+    }
+
+    /// The `&self` form of [`Self::owner_token`], for the const-query block (`arena.hpp:1131`-`:1160`).
+    ///
+    /// These four functions are upstream `const noexcept`: they resolve a pointer, compare the region's
+    /// owner against `this`, and read, mutating nothing. `region::Owner` is `NonNull<c_void>` and every
+    /// site here is an *identity* comparison (`region.rs:71` documents why the alias is untyped), so a
+    /// `&self` address round-trips exactly as the `&mut self` one does: `offset_of!(Arena, state) == 0`,
+    /// measured, means the state and the enclosing arena share an address, which is the same fact
+    /// [`Self::owner_token`] rests on. Keeping these `&self` is what lets a foreign thread run `present`
+    /// against a shared arena, which is the §9.6 concurrent-read contract U9 exists to satisfy.
+    #[must_use]
+    fn const_owner(&self) -> Option<crate::region::Owner> {
+        // A reference is never null, so `NonNull::from` cannot fail here; `Some` keeps the shape the
+        // `Option<Owner>` field compares against without inventing a nullable pointer from `&self`.
+        Some(NonNull::from(self).cast())
+    }
+
+    /// The extent this arena gave `p`, or 0 if `p` is not this arena's. `__size_of_alloc` (`:1131`-`:1135`).
+    ///
+    /// ```cpp
+    /// usize __size_of_alloc(addr_t *p) const noexcept
+    /// { auto *r = __fib_lookup(p); return r && r->owner == this ? extent(r, p) : 0; }
+    /// ```
+    ///
+    /// Three arms collapse to two outcomes. `lookup` null (pointer outside every reservation), a region
+    /// whose owner is not `this` (ours was freed and re-handed to another arena, or never ours), and one
+    /// that is ours but yields `extent == 0` (a live region whose slot is not currently a whole run this
+    /// arena tracks) all report 0, so the caller cannot tell "not mine" from "mine but empty". That is
+    /// upstream's contract, not a loss: `present` below is exactly `!= 0`, and Deviation note in
+    /// [`Self::release`] (`arena.rs:5181`) states the same "not ours" is the only answer this shape can
+    /// give. The owner test reuses `const_owner` against the same `Region::owner` that `back` and
+    /// publish wrote, so a pointer this arena allocated reads back nonzero and one it did not reads 0.
+    #[must_use]
+    // Clippy's `not_unsafe_ptr_arg_deref` sees `p` flow into `unsafe { Self::extent(..) }` and flags the
+    // safe signature. It is a false positive *for this body*, and the distinction is deliberate rather than
+    // convenient: unlike [`Self::pop_known`] (whose note at `arena.rs:5807` marks it `unsafe` because it
+    // genuinely dereferences `p`'s run structure while skipping the checks), nothing here reads memory at
+    // `p`. `region::lookup` derives an index from the address; `extent` compares `p` against a base and
+    // computes `(p - base) / FIB_UNIT` and `p - address`, all address arithmetic. A garbage `p` can only
+    // produce a wrong answer, never a fault, and `arena_test.rs` proves it by passing null and
+    // `usize::MAX / 2` and getting 0. Marking these four `unsafe` would push a contract on callers that the
+    // code does not need and would contradict the `&self` foreign-thread shape U9 exists to provide
+    // (§9.6), since a thread auditing a pointer must be able to ask without already having proved it live.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    pub fn size_of_alloc(&self, p: *const u8) -> usize {
+        // `:1132`. `lookup` returns null outside every reservation; the NonNull guard is the
+        // `r &&` half, and the owner test is `r->owner == this`.
+        let region = crate::region::lookup(p);
+        if region.is_null() {
+            return 0;
+        }
+        // SAFETY: `lookup` returns null or a pointer into the published region directory, and the
+        // null arm above excluded null. This is a read-only identity test, the same borrow discipline
+        // [`Self::release`] documents at `arena.rs:5188`: the `&Region` is scoped to the comparison so
+        // it cannot alias a later mutable reach through `extent` (which takes the raw pointer).
+        let owned = unsafe { &*region }.owner == self.const_owner();
+        // `:1133`. Only ours reaches `extent`; `extent` re-tests direct/window and may itself return 0
+        // for a region that is ours but holds no whole run at `p`.
+        // SAFETY: `extent` requires a live region, and that is exactly what the two tests above
+        // establish - `lookup` returned non-null (a published region) and its owner is this arena, so
+        // the region is backed and reachable. The borrow of `region` was scoped to the comparison
+        // above, so no `&Region` is live across this call, matching the discipline `release` documents
+        // at `arena.rs:5188`.
+        if owned { unsafe { Self::extent(region, p) } } else { 0 }
+    }
+
+    /// The shared-arena view of [`Self::size_of_alloc`]; identical here. `__shared_size_of_alloc`
+    /// (`:1137`-`:1141`).
+    ///
+    /// Upstream keeps them separate because in a shared-arena build the shared variant would take the
+    /// gate; at this profile the body is literally `return __size_of_alloc(p);`, so this is a forwarding
+    /// wrapper preserved for the shape the later unit expects, not a second implementation to drift.
+    #[must_use]
+    pub fn shared_size_of_alloc(&self, p: *const u8) -> usize {
+        // `:1140`.
+        self.size_of_alloc(p)
+    }
+
+    /// Whether `p` is a live block of *this* arena. `present` (`:1143`-`:1147`).
+    ///
+    /// `__size_of_alloc(p) != 0`, so it inherits that function's "not mine" == "empty" collapse. The name
+    /// is the public one malloc.hpp uses; there is no null special case because `lookup(null)` is null.
+    #[must_use]
+    pub fn present(&self, p: *const u8) -> bool {
+        // `:1146`.
+        self.size_of_alloc(p) != 0
+    }
+
+    /// `is_valid_block` (`:1149`-`:1153`): upstream is `return present(p);`, kept as its own name because
+    /// malloc.hpp calls this one, not `present`.
+    #[must_use]
+    pub fn is_valid_block(&self, p: *const u8) -> bool {
+        // `:1152`.
+        self.present(p)
+    }
+
+    /// Whether `p` resolves to a region owned by this arena, regardless of whether it is a live run.
+    /// `has_provenance` (`:1155`-`:1160`).
+    ///
+    /// Weaker than [`Self::present`]: it stops at the owner test and never calls `extent`, so a pointer
+    /// inside one of this arena's regions but not on a whole-run boundary still reports provenance. That
+    /// distinction is the point (a caller auditing provenance must not miss interior pointers), and it is
+    /// why this is *not* `present(p)` - the two differ exactly on the `extent == 0` arm of `size_of_alloc`.
+    #[must_use]
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    pub fn has_provenance(&self, p: *const u8) -> bool {
+        // `:1156`-`:1159`: lookup, then owner identity, and nothing else.
+        let region = crate::region::lookup(p);
+        !region.is_null()
+            // SAFETY: `lookup` returns null or a published-region pointer; null excluded above.
+            && unsafe { &*region }.owner == self.const_owner()
+    }
+
+    /// Total mapped bytes, `total_usage` (`:1162`-`:1166`).
+    ///
+    /// A single acquire load of `mapped_bytes`; every write to it is paired with `account()`, a release
+    /// store (`arena.rs:78`), so acquire is the correct pairing for a foreign-thread read. Returns the
+    /// committed footprint, not the reservation - the distinction `mapped_bytes` vs the VA size already
+    /// makes in the struct.
+    #[must_use]
+    pub fn total_usage(&self) -> usize {
+        // `:1165`.
+        self.mapped_bytes.load(Ordering::Acquire)
+    }
+
+    /// Bytes charged to one size class, `total_usage_of_class<Sz>` (`:1168`-`:1177`).
+    ///
+    /// Upstream takes the class as a template parameter and linear-searches `classes[]{ precise, small,
+    /// medium, large, huge }` for a match, returning `tier_bytes + i` on the matched *position*. Rust has
+    /// no value-template, so `sz` is a runtime argument and the search is the same five-element scan. The
+    /// positional coupling is the subtle part and it is *not* the same as `runs::tier`'s boundaries. The
+    /// table is positional (precise=0, small=1, medium=2, large=3, huge=4); `tier()` alternates
+    /// (`<=small ?0 :<medium ?1 :<=large ?2 :<=huge ?3 :4`), and the two agree only on `precise` and
+    /// `medium`: `tier(512)` is 0 not 1 (its first arm is `<=`), `tier(32768)` is 2 not 3, and
+    /// `tier(262144)` is 3 not 4. So a class value can be a table position that is not its own tier. The
+    /// divergence is upstream's, and the `arena.rs:855`-`:860` field note records the same split from the
+    /// other side. A caller wanting the tier a *run* is charged to must use `runs::tier`, not this.
+    #[must_use]
+    pub fn total_usage_of_class(&self, sz: usize) -> usize {
+        // `:1173`. The order is load-bearing: index i selects tier_bytes[i], so the slot this reads for
+        // `small` is tier_bytes[1] even though `runs::tier(512)` is 0. That mismatch is upstream's own.
+        const CLASSES: [usize; 5] =
+            [CLASS_PRECISE, CLASS_SMALL, CLASS_MEDIUM, CLASS_LARGE, CLASS_HUGE];
+        // `:1174`-`:1175`: first exact match wins; a class appearing twice (it cannot, all distinct
+        // powers of two) would take the lowest index, same as upstream's early return.
+        CLASSES
+            .iter()
+            .position(|&c| c == sz)
+            // `:1176`.
+            .map(|i| self.tier_bytes[i].load(Ordering::Acquire))
+            .unwrap_or(0)
+    }
+
+    /// Free pages held against the worker budget, in bytes. `__available_buffer` (`:1179`-`:1182`).
+    ///
+    /// `free_pages * __fib_unit`, acquire for the same release-pairing reason as [`Self::total_usage`].
+    /// The multiply cannot overflow in range: `free_pages` is bounded by the reservation, and a value
+    /// large enough to overflow `usize` here would mean a reservation larger than address space.
+    #[must_use]
+    pub fn available_buffer(&self) -> usize {
+        // `:1181`. `free_pages` is the page count; the caller works in bytes, hence FIB_UNIT.
+        self.free_pages.load(Ordering::Acquire) * FIB_UNIT
     }
 }
 
@@ -6271,9 +6434,9 @@ impl Arena {
     /// them: an already-set flag yields a non-outer token whose drop stores nothing.
     ///
     /// On this profile the second loop (`:942`-`:949`) runs zero rounds, and the reason is derived rather than
-    /// assumed: `initial_windows` is 1 (`config.rs:367`, `BYTES_PER_WORKER` is 0 at `config.rs:199`), and
-    /// `PROVISIONED` is const-asserted false (`config.rs:227` is `BYTES_PER_WORKER != 0 ||
-    /// const_any_nonzero(&CLASS_DEMAND)`, asserted at `config.rs:484`), which can only hold if every
+    /// assumed: `initial_windows` is 1 (`config.rs:372`, `BYTES_PER_WORKER` is 0 at `config.rs:204`), and
+    /// `PROVISIONED` is const-asserted false (`config.rs:232` is `BYTES_PER_WORKER != 0 ||
+    /// const_any_nonzero(&CLASS_DEMAND)`, asserted at `config.rs:489`), which can only hold if every
     /// [`crate::config::CLASS_DEMAND`] entry is zero. So `hint_filled < 0` is false at entry for all 129
     /// classes, `hint_filled` is never incremented, and the loop's only other effect is to leave
     /// `hint_class` at 129 rather than its `:43` initial 1.
@@ -6355,13 +6518,13 @@ impl Arena {
     /// ```
     ///
     /// The three-arm dispatch is the whole function on this profile. Everything after the grant (`:842`-`:854`)
-    /// is a harden/doctor/stats hook whose switch is off: `SANITIZE` (`config.rs:303`),
-    /// `ZERO_ON_ALLOC` (`config.rs:269`),
-    /// `REDZONE` (`config.rs:135`),
-    /// `FIB_DIAGNOSTIC != 0` (`config.rs:120`, which is 0 because `DOCTOR` is false at `config.rs:130`),
-    /// `COLLECT_STATS` (`config.rs:247`), and `ABC_DOCTOR` (`config.rs:396` asserts `!DOCTOR`). Each is
+    /// is a harden/doctor/stats hook whose switch is off: `SANITIZE` (`config.rs:308`),
+    /// `ZERO_ON_ALLOC` (`config.rs:274`),
+    /// `REDZONE` (`config.rs:140`),
+    /// `FIB_DIAGNOSTIC != 0` (`config.rs:125`, which is 0 because `DOCTOR` is false at `config.rs:135`),
+    /// `COLLECT_STATS` (`config.rs:252`), and `ABC_DOCTOR` (`config.rs:401` asserts `!DOCTOR`). Each is
     /// const-asserted off
-    /// (`config.rs:450`, `:455`, `:459`, `:396`, `:397`), so the body cannot drift out of agreement with them
+    /// (`config.rs:455`, `:460`, `:464`, `:401`, `:402`), so the body cannot drift out of agreement with them
     /// silently: a profile that turns one on fails to build against this port rather than skipping the step.
     ///
     /// Upstream declares this under the class's default `private:` (`public:` starts at `:858`), reached only
@@ -6383,7 +6546,7 @@ impl Arena {
     ///    is the only observable difference between the two orderings (`:830` runs after `:828`, not before).
     /// 2. `check_oom`/`abort_state` (`:829`) are dropped to a const-asserted no-op: `check_oom`'s entire body is
     ///    inside `if constexpr ( __default_oom_enable )` (`oom.hpp:33`, returning `false` at `:47` otherwise)
-    ///    and `OOM_ENABLE` is false (`config.rs:307`, asserted `:460`). `abort_state` (`harden.hpp:17`-`:23`)
+    ///    and `OOM_ENABLE` is false (`config.rs:312`, asserted `:460`). `abort_state` (`harden.hpp:17`-`:23`)
     ///    would terminate the process, so a port that silently invented a Rust equivalent for that would be
     ///    making a policy decision upstream never delegated; with the caller dead there is nothing to decide.
     /// 3. The rank-arm index is `div_ceil` rather than the expanded `+ __fib_unit - 1` sum, matching what
@@ -6405,7 +6568,7 @@ impl Arena {
         }
         // `:829`. Deviation 2: inert while `OOM_ENABLE` is false.
         if const { crate::config::OOM_ENABLE } {
-            unreachable!("check_oom is dead on this profile; config.rs:460 asserts !OOM_ENABLE");
+            unreachable!("check_oom is dead on this profile; config.rs:465 asserts !OOM_ENABLE");
         }
         // `:830`-`:831`. The `&&` order matters for the same reason it does upstream: `boot` is not called
         // once provisioning is done, so the steady-state cost of this line is one bool load.
@@ -6424,7 +6587,7 @@ impl Arena {
         // always come from exactly one grant path.
         if n < FIB_UNIT {
             // `:835`. `(n - 1) / 32` is in range because `n >= 1` (tested at `:827`) and `n < FIB_UNIT` = 4096
-            // bound it to 0..=127, and `CLASS_TABLE_ENTRIES` is 128 (`config.rs:172`).
+            // bound it to 0..=127, and `CLASS_TABLE_ENTRIES` is 128 (`config.rs:177`).
             let cls = crate::runs::CLASSES_BY_SIZE[(n - 1) / 32].cls;
             self.state.small(cls, n)
         } else if n <= crate::config::FIB_DIRECT_LIMIT - crate::config::FIB_DIAGNOSTIC {
@@ -6467,7 +6630,7 @@ impl Arena {
     /// `__release_worker_cache`). Neither is ported yet: the destructor is `impl Drop for Arena` and
     /// `__release_worker_cache` calls `sync_remote` (U12). So this is the leaf, waiting on its two callers.
     pub fn release_spare(&mut self) {
-        // `:892`. `HOT_ENABLED` is asserted true (`config.rs:464`), so this arm is live and the const test is
+        // `:892`. `HOT_ENABLED` is asserted true (`config.rs:469`), so this arm is live and the const test is
         // the faithful spelling of upstream's `if constexpr` rather than a runtime branch.
         if const { HOT_ENABLED } {
             let _access = self.gate.acquire();
@@ -6513,12 +6676,12 @@ impl Arena {
     /// This is the allocation side's counterpart to [`Self::pop`]: `pop` fills the caches by returning
     /// slots and parking runs, `push` empties them by handing the same storage straight back. It is the
     /// fourth tier of lookup, between the hot slot and a fresh grant: reuse (this function), then
-    /// [`Self::allocate`] (`arena.rs:6352`), which is where a miss ends up.
+    /// [`Self::allocate`] (`arena.rs:6515`), which is where a miss ends up.
     ///
     /// # Deviations
     ///
     /// 1. **`if constexpr ( __default_launder )` is an empty branch, not a call.** `LAUNDER` is
-    ///    `false` on this profile and the const assertion at `config.rs:454` pins it, so the arm cannot
+    ///    `false` on this profile and the const assertion at `config.rs:459` pins it, so the arm cannot
     ///    be taken. Unlike the `if const { !HOT_ENABLED }` guards (convention note at `arena.rs:2712`),
     ///    the launder body cannot be left un-transcribed as a fall-through, because falling through
     ///    *changes behaviour*: upstream never reaches `:959` when laundering. So the branch is kept and its
@@ -6569,7 +6732,7 @@ impl Arena {
     ///    of division-ceiling, the identity holds for every `n` including 0, and the sum cannot overflow
     ///    because the tier bound caps `n` at `FIB_DIRECT_LIMIT`. Note the operand: it is `div_ceil(n, u)`,
     ///    not `div_ceil(n + u - 1, u)`, which would add one to every exact multiple of the unit. `allocate`
-    ///    went the same route for the same lint (`arena.rs:6416`, where the operand carries the diagnostic
+    ///    went the same route for the same lint (`arena.rs:6579`, where the operand carries the diagnostic
     ///    term); the lane records the precedent at `docs-sam/fibmalloc-arena-lane-sam.md:1039`. What is
     ///    *not* unified is the diagnostic term itself: `allocate` adds `FIB_DIAGNOSTIC` (`:837`) and `push`
     ///    does not (`:981`), and that difference stays visible in the code.
@@ -6578,7 +6741,7 @@ impl Arena {
     ///    under the gate's `-D warnings`, so the port writes
     ///    `(FIB_UNIT..=FIB_DIRECT_LIMIT).contains(&n)`. Same predicate, same inclusive bounds, and the
     ///    keeps the `crate::config::` qualification every other code site in this module uses for it
-    ///    (`arena.rs:4243`, `arena.rs:6411`).
+    ///    (`arena.rs:4243`, `arena.rs:6574`).
     #[must_use]
     #[cfg_attr(
         not(test),
@@ -6589,12 +6752,12 @@ impl Arena {
     )]
     pub fn push(&mut self, n: usize) -> Chunk {
         if const { crate::config::LAUNDER } {
-            // Deviation 1. `LAUNDER` is const-false (`config.rs:454`), so this arm compiles away in every
+            // Deviation 1. `LAUNDER` is const-false (`config.rs:459`), so this arm compiles away in every
             // build; the assertion guards a profile that changes the pin, and `launder` is deferred to
             // U12 rather than stubbed.
             debug_assert!(
                 false,
-                "push: launder(n) is unported and LAUNDER is pinned false (config.rs:454)"
+                "push: launder(n) is unported and LAUNDER is pinned false (config.rs:459)"
             );
         }
         if const { HOT_ENABLED } {
@@ -6664,8 +6827,8 @@ impl Arena {
                     // own magazine and the request takes the cache path below.
                     self.state.spill_hot();
                 }
-                // `:971`. Same index bound as allocate's `:835` (see `arena.rs:6381`): `n` is in
-                // `1..FIB_UNIT`, so `(n - 1) / 32` is `0..=127` against 128 entries (`config.rs:172`).
+                // `:971`. Same index bound as allocate's `:835` (see `arena.rs:6544`): `n` is in
+                // `1..FIB_UNIT`, so `(n - 1) / 32` is `0..=127` against 128 entries (`config.rs:177`).
                 let entry_meta = crate::runs::CLASSES_BY_SIZE[(n - 1) / 32];
                 let cls = entry_meta.cls;
                 let mag = usize::from(entry_meta.magazine);
@@ -6718,8 +6881,8 @@ impl Arena {
                 // Deviation 7. Upstream indexes `__fib_ranks` by `(n + unit - 1) / unit` here (`:981`) and
                 // by `(n + diagnostic + unit - 1) / unit` in `allocate` (`:837`); the first is spelled
                 // `n.div_ceil(FIB_UNIT)` below because clippy rewrites it. The difference between the two
-                // sites is the diagnostic band, which is 0 unless `DOCTOR` (`config.rs:120`), and
-                // `allocate`'s comment at `arena.rs:6386` records why no clamp is needed: the same
+                // sites is the diagnostic band, which is 0 unless `DOCTOR` (`config.rs:125`), and
+                // `allocate`'s comment at `arena.rs:6549` records why no clamp is needed: the same
                 // `topology.rs:268` finding applies, and the table has `FIB_UNITS + 1` entries
                 // (`topology.rs:272`) against an index capped at `FIB_UNITS` by the tier bound.
                 let ri = usize::from(crate::topology::RANKS[n.div_ceil(FIB_UNIT)]);
@@ -6871,7 +7034,7 @@ impl core::fmt::Debug for Arena {
 // -------------------------------------------------------------------------------------------- layout guards
 //
 // `const` assertions rather than `#[test]`s, so a profile that breaks them does not build at all - the rule
-// `config.rs:385` already applies to upstream's `static_asserts`. Everything asserted here is derivable from
+// `config.rs:390` already applies to upstream's `static_asserts`. Everything asserted here is derivable from
 // this crate's own source or from the vendored header. Two categories are deliberately absent: sizes that
 // could not be measured from this tree (see [`Chunk`]), and identities between our own definitions, which
 // cannot fail and so prove nothing about upstream (`RANK_COUNT == MAX_RANK as usize + 1` is exactly that, since
@@ -6957,7 +7120,7 @@ const _: () = {
     assert!(size_of::<[AtomicUsize; 5]>() == 40, "arena.hpp:38 tier_bytes[5] on a 64-bit target");
 
     // `:83` and friends, re-derived at this profile rather than trusted from config.rs. The *literal* 9 is the
-    // check; the earlier form here compared WINDOW_LIMIT against its own defining expression (`config.rs:382`
+    // check; the earlier form here compared WINDOW_LIMIT against its own defining expression (`config.rs:387`
     // `INITIAL_WINDOWS + 8 + if HOT_ENABLED {...}`), which is true by construction on every profile and so
     // could never fail. `TRIM_THRESHOLD` is a separate definition of that same expression, so this line is
     // retained as a divergence detector between the two definitions, not as a value check. Cited by name rather
@@ -6976,10 +7139,10 @@ const _: () = {
     // rather than fail a test, which is a worse report: it blocked `cargo check --all-features` outright. What
     // is profile-independent is the array *width* (CLASS_MAGAZINES, not FIB_CLASSES), and that is asserted below
     // on its own terms; the element type is whatever `runs::Magazine` resolves to, which is the point of the alias.
-    assert!(!PERSISTENT_MODE, "config.rs:260; gates PER_CLASS_FREE_CACHE and the freeze behaviour");
+    assert!(!PERSISTENT_MODE, "config.rs:265; gates PER_CLASS_FREE_CACHE and the freeze behaviour");
     // `:30` takes the *false* arm here, so the arena starts at the bottom of the growth ladder. Asserted as a
     // pair (the flag, then the derived value) so a change to either is caught at build time.
-    assert!(!PROVISIONED, "config.rs:227: BYTES_PER_WORKER = 0 and CLASS_DEMAND all-zero");
+    assert!(!PROVISIONED, "config.rs:232: BYTES_PER_WORKER = 0 and CLASS_DEMAND all-zero");
     assert!(
         NEXT_LAYOUT_INITIAL == 0,
         "not 3 - this build climbs the ladder instead of starting at the top"
@@ -6987,7 +7150,7 @@ const _: () = {
 
     // `:63`-`:69`: hint_index's divisor and mask. 2 MiB / 4 KiB = 512 pages per window, so the mix spans
     // exactly one window per quotient; a wrong `SHEET_ALIGN` would collapse every window into slot 0. The mask
-    // needs a power of two, which config.rs:420 already asserts; restated because `hint_index` is here.
+    // needs a power of two, which config.rs:425 already asserts; restated because `hint_index` is here.
     assert!(SHEET_ALIGN / FIB_UNIT == 512);
     assert!(HINT_COUNT.is_power_of_two());
 
