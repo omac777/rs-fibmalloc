@@ -204,7 +204,7 @@ Sized against the substrate that already exists, not from scratch.
 2. **No upstream epoch mechanism.** The word appears nowhere in upstream `src/` (verified: `grep -rn -i epoch src/`
    is empty, and `arena.hpp` has 15 `__gate` references with 0 `epoch`); retirement is quarantine plus the
    `retire` bitmap (`arena.hpp:21`, `:815-818`; `fib_runs.hpp:95`). Where our docs say "epoch/retirement"
-   (`../STATE-RUST-PORT-sam.md:405`, row "Epoch / retirement"), the upstream half is `retire`, and "epoch" is a
+   (`../STATE-RUST-PORT-sam.md:436`, the row headed "Retirement"), the upstream half is `retire`, and "epoch" is a
    soak-test term
    (`tests/rigor/abcmalloc_soak_mt_realloc.cpp:12`).
 3. **Gate scope narrowing.** `arena.hpp:957` holds one owner across `push` including its `allocate` tail
@@ -232,7 +232,7 @@ Sized against the substrate that already exists, not from scratch.
    false arm. The same test's comment (`arena_test.rs:375-379`) also explains why it cannot pin `!RUN_BATCH`,
    because the `--all-features` stage (`scripts/run-gates-sam.sh:317`, comment at `:312-315`) must compile the
    batch magazine. So both halves of that plan note are still intentions.
-6. **Ledger drift.** Plan `:746`-`:747` records "57 of 74" at `7918341`; `docs-sam/fibmalloc-unit-map-sam.md:301`
+6. **Ledger drift.** Plan `:746`-`:747` records "57 of 74" at 7918341; `docs-sam/fibmalloc-unit-map-sam.md:260`
    records 58 on the working tree; `scripts/arena-ledger-sam.sh` on this tree prints **58 of 74, 16
    remaining** with `resize` absent. The plan figure is a commit-time snapshot and `resize` exists only as an
    uncommitted change.
