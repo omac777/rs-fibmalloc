@@ -2826,3 +2826,28 @@ section 30 drift table moved as follows. `drop_spare` `6035`→`6039`; the `allo
 pointers are re-derived in place rather than listed, because the README is not append-only: `arena.rs:7036` and
 `:7161` are current, `:7157` was the comment line and `:7161` is the assertion. Section 30's table is left as
 written; this paragraph is its successor.
+
+---
+
+## 2026-12-21 (coordinator, 06:07Z) - README restructure and what it means for this document's tables
+
+The README was reorganised from a single long page into a hub plus focused docs, so coordinates in older rows of
+this lane file that name README lines may now point at different prose. This append records the mapping rather
+than editing the historical rows, in keeping with the rule above that this document is append-only.
+
+| Old README location (at `52b0518`, 712 lines) | Now |
+|---|---|
+| `README.md` §Status, §Phase 4 landed/not-landed (old 24-146) | `docs-sam/fibmalloc-implementation-status-sam.md` |
+| `README.md` §Tests, §Gates, §Harness language, §Known open defect (old 148-180, 246-303, 368-436) | `docs-sam/fibmalloc-test-harness-sam.md` |
+| `README.md` §Dependencies + §Unsafe (old 182-192, 324-366) | split: dependency rule to `docs-sam/fibmalloc-usage-sam.md`, the unsafe table stays in the README summary, full prose in `fibmalloc-implementation-status-sam.md`'s sibling docs |
+| `README.md` §Where the gating tools live onward (old 453-712) | `docs-sam/citation-runs-sam.md` |
+| new content | `README.md` (148 lines) now carries the capability dashboard and the document map |
+
+Verified by screen, not by memory, 06:07: `fib-citation-sam` reports **zero** out-of-range or absent findings on
+`README.md`. The repair table at this file's `:2616`-`:2628` (the one whose left column reads as coordinates) was
+left untouched as the previous note requires; it refers to README content by line, and those lines now live in
+the relocated files above.
+
+Unchanged facts to anchor future reads: library HEAD `52b0518` (parent gitlink still `dc34129`, the bump waits on
+the U10 commit), `arena.rs` still dirty at +204/-0 single hunk, `resize` still absent at HEAD, and the ledger
+still prints remaining=16 / landed=58 of 74.

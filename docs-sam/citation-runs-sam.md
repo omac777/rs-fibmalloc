@@ -1,0 +1,305 @@
+# Citation runs, gates and provenance
+
+Extracted 2026-12-21 05:58 from `README.md` (then 712 lines at library HEAD `52b0518`), verbatim except for the
+headers below and the corrections flagged inline. The README is the front door and it should read as capability
+first; this file is where the citation machinery, the gate cost accounting, and the upstream provenance evidence
+live. Read it when auditing a claim, not when deciding whether the port is progressing.
+
+Three reading notes, because the text below was written while it was part of a different file:
+
+1. Line-number references *inside* this document ("the two-line insert above lands at 162", "old 148 is now
+   163", "this file is cited by line number") describe `README.md` as it stood at `52b0518`. They are historical
+   records of a shift that happened, not live coordinates in this file.
+2. The sections are in their original order. `Where the gating tools live` explains which artefacts the runs
+   below operate on; `What rewriting the gate scripts in Rust bought` prices them; `Provenance` states the
+   upstream revision every citation is anchored to; `Citation tooling` documents the binaries and their
+   baselines.
+3. One outbound citation moved with the text. The requirement matrix referenced the C++ pass-criterion
+   inversion by its old coordinate, before the split; it now points at lines 196-201 of this file, where that
+   passage landed.
+
+## Where the gating tools live
+
+The Phase 4 *Rust* gates are not in this repository. The five `*_gate_sam` test targets, the engines behind them
+(`citation.rs`, `bare.rs`, `mutate.rs`, `disasm.rs`, `topology.rs`, `repo.rs`), and the `fib-citation-sam`
+binary all live in `fibmalloc-sam-tools` in
+[rs-fibmalloc-wrkspc](https://github.com/omac777/rs-fibmalloc-wrkspc), which holds this repository as a
+submodule.
+
+That is a dependency decision, not tidiness. Those tools need `regex`, `nom`, and `walkdir`, and the allocator
+must ship with `libc` and nothing else, so the two cannot be the same crate. `scripts/run-gates-sam.sh` here
+still runs the library's own stages: test, clippy, the cold clippy pass, `cargo doc`, the rustfmt drift check,
+the rlib footprint proof, the linker evidence and banner checks, the feature-profile builds, the citation screens
+now run by `fib-quote-sam` and `fib-bare-sam`, and the gate suites themselves via `gate_tests`, `gate_clippy`.
+
+The dependency points one way: `fibmalloc-sam-tools` depends on `fibmalloc-core`, never the reverse. The
+tools read the library's real type layout rather than restating its constants, so a constant that moves in
+the library changes a gate's expectation instead of leaving a stale literal behind.
+
+How the split was done, and the defects it surfaced, are recorded in
+`docs-sam/fibmalloc-tools-workspace-sam.md`.
+
+## What rewriting the gate scripts in Rust bought
+
+§Harness language states the rule. This section prices it, with the numbers measured on this tree rather than
+remembered from the migration, because "rewrite it in Rust" is the kind of advice that reads as taste until it
+is costed. It also states what did not get better.
+
+* **Wall clock, from changing the shape of the work.** One pass of `check-citations-sam.sh` takes 200.6 / 202.2 /
+  200.9 s (median 200.9, three runs, load settled below 1.5 first, on a board whose governor is not exposed via
+  sysfs). `fib-citation-sam` takes 0.11 s, three runs, no spread, in the same session on the same working tree.
+  The scopes differ and the comparison is stated with that in mind: the shell's default set is 32 citing files
+  (`check-citations-sam.sh`, `docs-sam/*.md` plus `fibmalloc-core/src/*.rs`), while the engine audits 66
+  files including `README.md`, the tools crate and the scripts, and it still finishes roughly three orders of
+  magnitude faster. The cause is structural, not a language effect. The
+  shell's unit of comparison is a subprocess: its `wc -l` sat inside a candidate loop inside a
+  citation loop, and while that script did memoise candidate paths (a `RESOLVE_CACHE`) it
+  never memoises line lengths, so thousands of citations become thousands of forks over an unchanged tree. The
+  engine walks the tree twice and indexes line counts in memory. Its own header
+  records how easily the shell version lost that fight: its header notes the candidate resolver must not be a
+  pipeline, because a pipeline runs it in a subshell and its cache writes vanish when the subshell exits, which
+  would silently re-walk the tree on every line. That is a correct and fragile property; in Rust it is not
+  expressible wrongly enough to matter.
+* **Qualified paths resolve, so a valid citation cannot be failed by a name collision.** The retired shell bare
+  checker used to exit 1 on the committed tree over `docs-sam/fibmalloc-arena-plan-sam.md:713`, which cites
+  `fibmalloc-core/Cargo.toml:27-28` - a true citation, the file has 37 lines and line 27 says what the prose
+  claims. Its token pattern stripped the directory prefix before resolution, so `fibmalloc-core/Cargo.toml`
+  collapsed to the basename `Cargo.toml`, the qualified branch in its resolver was never reached, and the only
+  manifest in its basename candidate list was the 24-line workspace one - a `RANGE_FAIL` measured against a file
+  the citation never named. `98f6c1b` (*fix(gates): resolve directory-qualified citations by path, not basename*)
+  repaired the live shell, and the Rust engine resolves the path as written and reports nothing at that
+  coordinate; the checker is now deleted, so the failure mode is gone with it rather than merely dormant. This is
+  what the duplication in §Harness language cost: two resolvers, one of which turned a true citation into a red
+  build, with the correct logic already written inside it.
+* **One repository resolver instead of four.** `repo.rs` is 125 lines, and five modules share it (`bare.rs`,
+  `citation.rs`, `disasm.rs`, `mutate.rs`, `topology.rs`). Before it, each script derived its own root:
+  `check-citations-sam.sh` binds `root` by `cd`-ing from `$0`.
+  The bare script repeated that line verbatim.
+  `check-topology-footprint-sam.sh` did the same, under the name `REPO`, and additionally derived it from
+  `${BASH_SOURCE[0]}` rather than `$0`.
+  `run-gates-sam.sh:28` binds `PROJECT_DIR` and honours `FIB_ROOT` first.
+  `find_upstream` is written out twice as well, at `check-citations-sam.sh` and the bare script.
+  Four spellings of the same three lines, and duplicated path logic fails by disagreeing, which these had begun to.
+  `arena-ledger-sam.sh` adds a third copy of the upstream discovery: there is no shared shell library to source,
+  so matching the resolver's convention meant duplicating the lookup. It is a known debt, not an oversight; the
+  consolidation the surrounding note asks for would remove it.
+* **Exit status as a type, not a string to interpret.** `fib-citation-sam.rs:16-21` documents `0` clean, `1`
+  hard findings, `2` the audit did not run, and keeps the third case separate because "checked and clean" and
+  "did not check" read identically at a terminal. A shell stage can only hand back an integer, so the runner
+  re-derives the rest from log text: `CITE_CHECKED` at `run-gates-sam.sh:507` is one of nine such scraping
+  passes. One inference was wrong, and the comment that fixes it says so: `run-gates-sam.sh:544-549` records that
+  a stage killed by a signal is not a stage that found violations, because the old `else` arm mapped every
+  nonzero rc except 2 onto `OUT_OF_RANGE`, so a 137 from `SIGKILL` read as a citation failure and sent a lane
+  hunting for violations the log did not contain. A signal death and a violation are different variants here, so
+  a fallthrough cannot confuse them.
+* **The checker's own logic is testable, and is.** 250 tests pass across the seven gate suites (27 citation, 38
+  bare, 13 disasm, 16 topology, 82 mutate, 47 quote, 27 runner). At least seventeen are controls on the gate rather
+  than assertions about the allocator, each proving a vacuous run is reported as invalid instead of as a pass:
+  `bare_gate_fails_loudly_when_it_scans_nothing_sam`, `bare_gate_unresolved_name_is_not_a_pass_sam`,
+  `rejects_vacuous_run_sam`, `gate_drift_empty_comparison_is_vacuous_sam`,
+  `disasm_fails_loudly_on_unusable_input_sam`, `classifies_vacuous_run_as_invalid_sam`,
+  `sweep_of_a_vacuous_run_is_invalid_not_survived_sam`, `classifies_unparseable_output_as_invalid_sam`,
+  `dry_run_reports_a_stale_or_noop_mutant_as_invalid_sam`, `unlabelled_compile_failure_is_invalid_not_a_kill_sam`,
+  `topology_rejects_non_archive_instead_of_reading_it_as_empty_sam`,
+  `topology_rejects_non_elf64_object_sam`, `topology_gate_fails_loudly_when_the_artefact_is_absent_sam`,
+  `topology_single_object_scan_misses_tables_the_whole_archive_finds_sam` (a one-object scan finds no table, and
+  `is_vacuous` refuses to call that clean), and `topology_cli_process_missing_rlib_is_exit_two_sam` (the process
+  exits 2, not 0, when the artefact it was named does not exist). Three
+  suites also build a synthetic repository, so an engine's failure modes can be exercised without editing the
+  library to provoke them. The shell equivalent is one fixture asserting `quote_spans=6 quote_mismatch=3`
+  (`check-citations-sam.sh`): it checks the screen, not the engine's judgement.
+* **A stale citation became an operation instead of a chore.** `--shift PATH` renumbers the coordinates that
+  cite a file which grew, `--apply` writes the repair, and `FIBMALLOC_SHIFT_VERBOSE` explains each move. It
+  rewrites exact byte spans rather than line offsets (`citation.rs:2412`), derives the cut from the target's own
+  two contents, and refuses the job when the change is not a pure insertion (`:2404-2407`) instead of
+  approximating, because wrong numbers would move every coordinate in the corpus and still look like a
+  successful repair. Before it, the honest workflow after inserting prose was to re-derive each coordinate by
+  hand, which is why cited files were effectively frozen: a real constraint on how much code a document can
+  carry, lifted by a flag.
+* **Ambiguity is tracked rather than resolved by search order.** `README.md` and `Cargo.toml` exist in both
+  corpora, so a bare name can mean either. The engine counts the cases it declines to compare, and honours
+  `(upstream)` and `(local)` provenance markers written beside a cluster, so the author states which file was
+  meant instead of the script guessing from a list order that had already produced false violations.
+* **The library paid nothing for it.** `regex`, `nom` and `walkdir` are dependencies of `fibmalloc-sam-tools`;
+  `fibmalloc-core` still depends on `libc` alone. The tools crate exists so an allocator never has to carry a
+  directory walk to audit itself.
+
+What did not get better, stated because the list would be marketing without it.
+
+* The failure mode that made these gates hard to trust was epistemic, not linguistic, and it recurred after the
+  rewrite. `docs-sam/fibmalloc-tools-workspace-sam.md` §11 records a clippy run that reported zero warnings
+  having linted nothing, because unchanged units are cached; §13 records artefact gates reporting "build one
+  first" against a tree that was already built. Both are the same green-that-examined-nothing the shell gates
+  produced. What changed is that it is now *testable*, which is what the thirteen controls above are for, and
+  testable is not the same as absent.
+* All three executed screens now run from the gate-tested Rust engine: the citation stage execs
+  `fib-quote-sam`, the bare stage `fib-bare-sam`, and the footprint stage `fib-topology-sam`. The three shell
+  checkers they replaced are deleted, so no audit runs twice any more and no shell screen can turn a green build
+  red. What remains in §Harness language is the dead weight, not a live conflict: `gen-rlib-dis-sam.sh` and the
+  14 python files are superseded but still committed, and neither is called by anything.
+* Nothing about the rewrite makes the underlying claim stronger. A citation is a statement that prose and code
+  agree; an engine can only check that the line exists and that its text contains the identifiers the prose
+  anchored on. Whether the line still supports the claim stays a reading task, which is why `--show` prints
+  citing text beside target text instead of scoring it.
+
+## Provenance: which upstream revision everything is traced to
+
+Stated here because repeatability depends on it: the C++ this port cites, and the C++
+test suite its invariants were derived from, are **one and the same pinned revision**.
+
+* **Repository:** `https://github.com/rfgplk/fibmalloc.git`, vendored read-only at
+  `/home/fedora/milkv-titan-f45-vibe-jcode/fibmalloc-upstream-sam`.
+* **Commit:** `a7d1b6729e15a4c63fd11ef734c67ac68e4c134a` ("Update README.md"). It is
+  `HEAD`, the working tree is clean, and it is the newest of the repo's only two commits
+  (`git rev-list --count HEAD` = 2, the other being `3465dc5 "+ public release"`).
+  Every `arena.hpp:NNN`, `fib_runs.hpp:NNN`, `check.py:NNN` and similar citation in this
+  tree, in `fibmalloc-core/src/`, and in `docs-sam/` resolves against *that* revision.
+* **No tag exists.** `git describe --tags` fails with "No names found", so a version
+  *string* cannot be used as the anchor. The revision can. Two version numbers are
+  present in the sources and neither is the anchor, listed so nobody adopts them as one:
+  `src/version.hpp:28`-`:30` declares `ABCMALLOC_VERSION_MAJOR|MINOR|PATCH` as
+  `0x200|0x060|0x000` (internal 2.6.0), and the upstream `README.md:16` (upstream) badge says
+  `version-1.0.0`. Both disagree with each other and neither is reachable as a ref.
+  Do not write "fibmalloc 2.1" or any other tag-derived version in this tree: there is no
+  such ref, and the numbers above do not support it.
+* **Content hash for the file most cited:** `git rev-parse a7d1b67:src/arena.hpp` =
+  blob `e3e80d489bb9dda64392ba8116d598ca6a5c418d`, which is the file on disk
+  (sha256 `f84f52fbcdf8baf54ab9696529dbd491e56eddd28fe7bf1d3aa149066ac8476f`). A future
+  audit can therefore tell a moved citation from a moved upstream.
+* **The C++ test suite:** `tests/` at the same commit, 74 `.cpp` files, sub-trees
+  `tests/core` (6 `.cpp`), `tests/fib` (16), `tests/rigor` (17), `tests/doctor` (6), `tests/abi` (4),
+  `tests/general` (9), plus the top-level single-file drivers (alignment, broad, extensive,
+  extensive_tiered, fuzz, fuzz_conv, is_zeroed, leak, list_strings, primary, realloc, shuffle,
+  simple, stress, threading, tree) and the `tests/snowball` / `tests/support` harness headers.
+
+### What the Rust tests actually take from the C++ tests
+
+The Rust unit tests are **not** transcriptions of the C++ tests, and traceability claims
+should not imply that they are. Two separate relationships, stated precisely:
+
+1. **Line-level authority is the C++ source, not the C++ tests.** Each `#[test]` in
+   `fibmalloc-core/src/arena_test.rs` and its siblings asserts a behaviour the ported
+   function implements, and cites the upstream lines it came from. Where the expected
+   value was not derivable from the source alone it was **measured against our own build**
+   and the measurement recorded beside the assertion - which has repeatedly overridden a
+   reasoned guess (a `pop` right after `hot_pop` returns false; `recent[]` stays empty
+   after `allocate` in this profile; a direct `pop_known` parks the region in
+   `direct_cache` rather than unmapping it).
+2. **Intent-level authority is the C++ test suite, captured as prose.**
+   `docs-sam/fibmalloc-test-invariants-sam.md` is the read-only analysis of `tests/` at
+   `a7d1b67`: what each C++ case proves, and the invariants worth re-expressing in Rust.
+   It cites the suite by path and line, e.g. `tests/core/abcmalloc_arena.cpp:16`.
+   No C++ was compiled to produce it, because upstream cannot build on riscv64: the
+   dependency's `micron/src/bits/__arch.hpp:65` falls through to
+   `#error "Unsupported architecture. Is your compiler working properly?"`.
+
+That split is deliberate. The C++ suite runs on x86-64/arm64 only, and its pass criterion
+is inverted from Rust's: `scripts/check.py:189`-`:193` computes
+`expected = 0 if folder == "tests" or name in ("dtor_order", "abcmalloc_arena", "abcmalloc_soak_rand") else 1`,
+so most cases under `tests/core/`, `tests/rigor/`, and `tests/doctor/` must `return 1` to
+pass. Porting a green C++ run as a green Rust run would import a convention that means the
+opposite thing here.
+
+### The other README named by a citation
+
+Citations of the form `README.md:214`, `README.md:229`, `README.md:66` resolve against <!-- citation-check:ignore -->
+**upstream's** `README.md` at `a7d1b67` (404 lines), not this file (which has its own
+lines 69 and 163, carrying different text). The ambiguity is a
+traceability hazard on a shared filename, so the convention is that such a citation is
+written with an explicit `(upstream)` marker beside it. There are seven such citations
+(`fibmalloc-core/src/config.rs:222`, `:318`, and `docs-sam/fibmalloc-arena-config-sam.md`
+`:124`, `:201`, `:204`, `:223`, `:383`), all seven carry the marker, and none is marked
+`(local)`. The citation gate reads that marker as a provenance claim (`citation.rs:1066`) and the quote gate does
+not, so `config.rs:318` passes one screen and reports two `QUOTE_MISMATCH` lines on the other: its tokens are
+checked against this file, where they do not appear, rather than against upstream's. The other six resolve clean
+on both screens, so those two lines are the whole of the marker's effect on the quote baseline and none of the
+seven is a dead pointer.
+
+The other `README.md:NNN` tokens in `docs-sam/fibmalloc-arena-lane-sam.md`
+`:2616`-`:2628` are not citations at all: they are the left column of a repair table
+naming locations *in this file* whose `arena.rs` pointers had to be renumbered. Adding
+prose to this file should append at the end for that reason, because those rows are read
+as coordinates. U8b broke that rule in the one place it was easy to break: correcting the
+stale figures meant editing lines 11 to 148 in place, so the rows now point at the wrong
+lines of this file. The table is a record of a past repair and was left as written; the
+moved positions are `README.md:69` and `README.md:163`, and they are given here rather
+than back-patched into that document for the same reason the last section was not.
+
+### Transitive dependency pin
+
+Upstream's `README.md:66` (upstream) states the micron pin, and we verified it against the clone
+rather than trusting the prose: `https://github.com/rfgplk/micron.cpp` commit
+`e9d603dae6c27f52ae223e9c85fdaf2657fd4b0f` ("micron 1.10.2"), whose `MICRON_ABI` is 9.
+The vendored copy at `$JCODE_SCRATCH_DIR/fib-src-sam/micron-sam` has that commit as `HEAD`.
+Scratch is disposable, so this paragraph, not the clone, is the durable record.
+
+## Citation tooling
+
+The quote screen, the drift gate, and the bare sweep are Rust binaries in the sibling
+`fibmalloc-sam-tools` crate: `fib-quote-sam`, `fib-citation-sam`, `fib-bare-sam`,
+`fib-topology-sam`. Three read-only surfaces exist because fixing a mismatch by hand meant
+counting lines in a buffer until the nearest occurrence came into view:
+
+* `--rule` prints the window rule, the ignore marker, and the two-citation exemption, so a
+  verdict can be read without opening `quote.rs`.
+* `--triage` adds, for every verdict, the nearest occurrence of the claimed identifier to
+  the cited line and how far away it is, distinguishing a symbol that is not in the file at
+  all from a target file that could not be resolved.
+* `--diff <baseline>` compares the current `QUOTE_MISMATCH` verdict set with a captured one,
+  ignoring every other line a capture holds, so parity with a retired shell is a report
+  rather than two `wc -l` results being believed equal.
+
+The parity capture lives at `../target/.harness-baseline-sam/quote-full-sam.txt` in the workspace
+repository. `target/` is gitignored, so `tests/quote_gate_sam.rs` skips that comparison rather
+than failing when the capture is absent. The capture is of the shell run before U8b's prose, so
+its summary totals are lower than a current run renders: 3381 citations / 444 spans / 628 lines
+against 3714 / 499 / 737 today, with `quote_mismatch=104` unchanged. Only the verdict set and
+the parity numbers have to agree; the capture is not rewritten to match each new tree, because
+then it would no longer be evidence about the old one. A fresh clone has nothing to compare
+against until it makes one with `./target/release/fib-quote-sam --full`.
+
+The two-line insert above lands at 162, so it moves every later line of this file by two.
+Checked rather than assumed, because this file is cited by line number from inside the
+library repository. U9 grew this file 686 to 711 lines, and the shift is a step function, not
+one number: +3 after old line 19, +8 after 76, +16 after 149, +17 after 345, +25 after 683. A
+claim like "U9 added 16 lines before line 148" would be wrong in both directions, because the
+Tests-section rewrite deleted lines as it added them. That is why the self-references were
+re-located by content rather than by arithmetic: old 66 is now 69, and old 148 is now 163. The
+rule the whole convention rests on is that a bare
+`README.md:NNN` token means the upstream file, not this one, and every citation that means
+upstream carries the `(upstream)` marker while the repair-table rows in
+`docs-sam/fibmalloc-arena-lane-sam.md` carry the ignore marker. Under that rule the only
+citations that could be shifted by an edit to this file are the ones naming a line of *this*
+file, and those all point above 162 or are exempt, so none was stranded. Measured over the whole
+corpus: 18 `README.md:NNN` tokens exist, and the split is 10 carrying the `(upstream)` marker, 3 in
+the ignore-marked repair-table rows, 3 bare examples in the rule-stating sentence above, and 2 that
+name a line of *this* file - the moved pair 69 and 163 just given, re-located by content rather
+than by arithmetic. `quote_mismatch`
+stayed at 104 and `--diff` against the capture still reports no change in the set of verdicts,
+which is the measurable form of the same claim: the citation and quote gates pass unchanged
+against this commit.
+
+## Citation screen on this tree, measured 06:00 (post-split)
+
+`fib-citation-sam` over the library tree at this state:
+
+```text
+hard=19 soft=757
+work: 10 tree walk(s), 193 candidate resolution(s), 97 name query(s)
+```
+
+Before this split the same screen reported `hard=22`. The three findings the split removed were the pair of
+`OutOfRange` results on the old README coordinates and their duplicate, which appeared the moment the moved text
+left the file and disappeared once every reference used the new coordinate. That is the screen doing its job: it
+treats a historical coordinate as a live claim unless the prose says otherwise, so historical line numbers must
+be written as narrative ("before the split", "lines 196-201 of this file") rather than in the parseable
+`file:N` form. My first draft of this file broke that rule about itself and the screen caught it, which is worth
+recording precisely because the same class of error is what made the U10 citation review slow.
+
+What the 19 remaining hard findings are, as a class: bare names and cross-repository coordinates that the library
+scan root cannot resolve - parent-workspace documents cited from inside library docs (`STATE-RUST-PORT-sam.md`,
+`API-SPEC-sam.md`, `API-REQUIREMENTS-sam.md`), tool-crate modules cited by basename (`citation.rs`), and the test
+files that live under `fibmalloc-core/tests/` (`gate_test.rs`, `mpsc_test.rs`). They are pre-existing, they are
+not caused by the dashboard work, and the fix is a convention decision rather than a line edit: either spell
+those paths qualified from the repository root, or have the engine accept a documented list of parent-workspace
+names. The screen prints 5 by default, so this summary comes from reading the full output rather than the tail.

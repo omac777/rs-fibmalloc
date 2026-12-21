@@ -739,7 +739,7 @@ provenance. Sizes are C++ lines, from the §2.1 table.
 | U7 | Alloc entry, lifecycle: `allocate`, `Drop for Arena`, `__release_spare`, `__adopt_worker`, `__release_worker_cache`, `boot` | 825–952 | 220 | U2–U6 | alloc/free stress (§9.4) |
 | U8 | Public alloc/free surface: `push`, `__hot_pop`, `__hint_pop`, `__pop_known`, `__containing_block`, `launder`, `pop`×3, `ts_pop`×3, `__maybe_drain` | 955–1128, 1499–1504 | 280 | U6, U7, `gate::Owner` | re-entrancy test (§9.5) |
 | U9 | Foreign/const queries: `__size_of_alloc`, `__shared_size_of_alloc`, `present`, `is_valid_block`, `has_provenance`, `total_usage`, `total_usage_of_class`, `__available_buffer` | 1131–1182 | 110 | U8 | concurrent-read test (§9.6) |
-| U10 | Resize + evict: `resize`, `evict` | 1185–1256 | 150 | U8 | realloc matrix (§9.7) |
+| U10 | Resize: `resize` (`evict` landed early as U3b, `arena.rs:2410`; see this table's `:172`) | 1185–1256 | 150 | U8 | realloc matrix (§9.7) |
 | U11 | Freeze/purge: `freeze`×3, `reset_page`, `purge` | 1259–1332 | 160 | U9, U10, `gate::Exclusive` | freeze/`Exclusive`-failure test (§9.8) |
 | U12 | Cross-thread inbox: `__remote_push`, `consume`, `__remote_drain`, `pop_overflow`, `sync_remote`, `drain_remote`, `drain_inbox`, `__poll_remote` | 1335–1504 | 290 | U11, `mpsc::*`, `sync::SpinLock` | two-thread stress (§9.9) |
 
