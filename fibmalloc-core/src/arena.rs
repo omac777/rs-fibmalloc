@@ -7015,6 +7015,210 @@ impl Arena {
         }
         self.state.release(p, claimed, true, None)
     }
+
+    /// Grow or shrink an existing block in place where possible, `resize` (`:1184`-`:1217`).
+    ///
+    /// ```cpp
+    ///   byte *
+    ///   resize(byte *p, usize n, usize keep = ~usize{}) noexcept
+    ///   {
+    ///     __fib_gate::owner access{ __gate };
+    ///     if ( !p ) return push(n).ptr;
+    ///     auto old = __size_of_alloc(reinterpret_cast<addr_t *>(p));
+    ///     if ( !old ) return nullptr;
+    ///     if ( !n ) {
+    ///       pop(p);
+    ///       return nullptr;
+    ///     }
+    ///     if ( n <= old && !(__default_redzone && __fib_lookup(p)->frozen) ) {
+    ///       if constexpr ( __default_redzone ) {
+    ///         auto *range = __fib_lookup(p);
+    ///         if ( !range->direct )
+    ///           if ( auto *r = run_at(range, p); r && r->cls ) {
+    ///             if ( !verify_redzone(p, old) ) {
+    ///               fail_state();
+    ///               return nullptr;
+    ///             }
+    ///             r->lengths.put(unsigned(r->index(p)), n);
+    ///             if ( r->temporal && last_temporal[r->cls].ptr == p ) last_temporal[r->cls].len = n;
+    ///             write_redzone(p, n);
+    ///           }
+    ///       }
+    ///       ABC_DOCTOR(doctor::record_realloc(p, n);) return p;
+    ///     }
+    ///     auto fresh = push(n);
+    ///     if ( !fresh.ptr ) [[unlikely]]
+    ///       return nullptr;
+    ///     micron::memcpy(fresh.ptr, p, micron::min(keep, old, n));
+    ///     pop(p);
+    ///     return fresh.ptr;
+    ///   }
+    /// ```
+    ///
+    /// `resize` is the only site in the header that reaches `push` twice and `pop` twice, which is why the
+    /// plan records it as the gate's triple-nesting case (§4(i), §9.5), and the reason U9's `size_of_alloc`
+    /// had to land first: `:1189` is the `old` this function is built on, and nothing else in the body can
+    /// answer "how big is this".
+    ///
+    /// Returns the block to use for the new length: `p` itself when the request fits the existing extent,
+    /// a fresh grant after `min(keep, old, n)` bytes were copied, or null when `p` is not this arena's
+    /// (`:1190`), when the fresh grant failed (`:1213`), or when `n == 0` freed `p` (`:1193`). On the two
+    /// null returns from `:1190`/`:1213` the caller's block is untouched; only the `n == 0` arm frees.
+    ///
+    /// # Deviations
+    ///
+    /// 1. **No default argument.** Upstream writes `keep = ~usize{}` (`:1185`). This port states defaults at
+    ///    the callsite, the standing choice for `take_slot` (`arena.rs:6714`, deviation 3) and
+    ///    `prepare_window` (`arena.rs:6555`, deviation 4), so a caller wanting the default passes
+    ///    `usize::MAX`. Nothing is lost by spelling it out here: `resize`'s one caller in the whole header is
+    ///    `malloc.hpp:499`, and it passes `preserve_bytes` explicitly, so upstream's default is not exercised
+    ///    by any code in this tree.
+    /// 2. **`pop(p)` at `:1192` and `:1215` becomes `release(p, 0, false, None)`.** `pop(byte *)` is a
+    ///    forwarder: `:1095` passes length 0 with `retire` false, and its own body is the gate scope plus
+    ///    `!p || release(...)`. Calling `ArenaState::release` directly is the same work minus a second token,
+    ///    which is what makes the outer scope below possible; deviation 5 explains why that is forced rather
+    ///    than merely shorter. The discarded `bool` matches upstream, which also drops it (`:1095`, `:1215`).
+    /// 3. **`is_valid_block(p)` is not re-tested; `old != 0` is the validity gate the body relies on.** The
+    ///    shrink arm cannot read anything at `p` on this profile: `:1195`'s second conjunct is
+    ///    `__default_redzone && __fib_lookup(p)->frozen`, and const-false `__default_redzone` short-circuits
+    ///    before the dereference, so no `frozen` load and no `run_at` (`:1198`) is reached. The one place that
+    ///    does read through `p` is the copy at `:1214`, and it is covered by `:1189`: `size_of_alloc` reports
+    ///    nonzero only when `lookup` resolved a region, that region's owner is this arena (`arena.rs:6119`),
+    ///    and `extent` found a *live* slot (`arena.rs:6127`), returning the grant's own length. That is
+    ///    strictly stronger than `is_valid_block` (`arena.rs:6155`), which is literally `present(p)`, i.e.
+    ///    `size_of_alloc(p) != 0` (`:1146`, `:1152`). So the check is not skipped, it is implied by a value the
+    ///    body already needs - and that implication is what keeps this a safe function rather than an
+    ///    `unsafe fn`: no pointer a caller can pass reaches a read without first passing the extent test. A
+    ///    second owner check written after `old != 0` could not fail, and an assertion that cannot fail is not
+    ///    a check.
+    /// 4. **The `if constexpr ( __default_redzone )` body is not transcribed.** `REDZONE` is `false` on this
+    ///    profile and `config.rs:402` asserts it, so the arm cannot be taken. The guard is kept and its body
+    ///    is an `unreachable!`, the shape used for `OOM_ENABLE` (`arena.rs:6570`) and `LAUNDER`
+    ///    (`arena.rs:6754`); the choice between those two bodies is not arbitrary. Unlike `LAUNDER`, dropping
+    ///    this one cannot change behaviour, because everything after it in the arm is `return p` (`:1209`), so
+    ///    a fall-through and an abort would both reach `p`.
+    ///
+    ///    `verify_redzone`, `write_redzone` and `fail_state` are `harden.hpp` (`:176`, `:204`) and no `harden`
+    ///    module exists in this crate - it is a separate lane, so this is a scope boundary and not an
+    ///    oversight. Stating it this way also names the real blocker for a redzone-enabled build: the arm
+    ///    writes a per-slot length at `:1204`, and the port models only the erased instantiation -
+    ///    [`crate::runs::Lengths`] is a unit struct whose `put` is a no-op (`runs.rs:226`). The enabled form is
+    ///    deliberately absent, and `runs.rs:210`-`:215` says why: upstream erases the member through the
+    ///    empty-base optimisation, so a 256-entry array per run would be dead storage here. Enabling redzones
+    ///    therefore needs that type first, and this arm after it; writing the arm against the no-op `put`
+    ///    would compile and silently discard every shortened length.
+    /// 5. **The owner scope does not cover the calls to `push`.** Upstream opens it at `:1187` and holds it
+    ///    across `push` (`:1188`, `:1211`) and `pop` (`:1192`, `:1215`). Rust can hold it across `release`
+    ///    (`:1192`), because that is an `ArenaState` method and `state`/`gate` are disjoint fields of the one
+    ///    `&mut Arena` - exactly the case shape decision 1 exists for (`arena.rs:66`) - but not across
+    ///    `Arena::push` (`arena.rs:6753`), which takes `&mut self` and so re-borrows `gate`. This is `push`
+    ///    deviation 2 (`arena.rs:6693`) met from the other side: there the scope narrowed so `allocate` could
+    ///    take its own token, here it narrows so `push` can.
+    ///
+    ///    The consequence is one window, not a general hole: between `push` returning `fresh` and the
+    ///    `release` of `p`, no token is held. Each end of that window is individually consistent, because
+    ///    `push`'s mutations are committed before its own token drops (`arena.rs:6902`) and `release`'s begin
+    ///    after the next one is taken, so a foreign `Exclusive` handed off in the window sees an arena whose
+    ///    metadata is mid-nothing, and sees `p` still live, which is the pre-resize state. What is *not*
+    ///    atomic is the pair (grant new, free old): a borrow can be granted between them, which upstream's
+    ///    scope would refuse. Recording the difference rather than hiding it is the point; closing it needs
+    ///    `ArenaState::push(&mut ArenaState, &Owner<'_>)`, i.e. moving U8's body to the state type, which is
+    ///    a U8 API change and not this unit's to make.
+    /// 6. **`micron::min(keep, old, n)` becomes `keep.min(old).min(n)`.** Two binary mins, same result for
+    ///    every input including 0 and `usize::MAX`.
+    /// 7. **`[[unlikely]]` on the failed-grant test (`:1212`) is dropped.** It is a branch-weight hint, and
+    ///    `cold`/`likely` markers are not carried into this port; the plan's §7 codegen note is the standing
+    ///    reference for that choice.
+    #[must_use]
+    // Same lint, and the opposite verdict on the same evidence as `size_of_alloc`'s allow (`arena.rs:6107`).
+    // There the body reads nothing at `p`; here it does, so the lint is not a false positive about *reading*
+    // the pointer - it is a false positive about the *caller* having to prove anything. `copy_nonoverlapping`
+    // runs only past `old != 0`, and deviation 3 shows that test is the port's own liveness proof: a pointer
+    // that is not this arena's, is dead, or is outside every reservation returns 0 and reaches the early
+    // return instead. Marking the function `unsafe` would put a contract on callers that the code already
+    // checks, and the safe signature is what lets the malloc layer resize a pointer it did not allocate
+    // without an `unsafe` block, which is `malloc.hpp:499`'s shape.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    pub fn resize(&mut self, p: *mut u8, n: usize, keep: usize) -> *mut u8 {
+        // `:1188`. A null pointer is not an error, it is a plain allocation, and `push` owns its scope, so
+        // nothing is held here that would make that call a nested acquisition.
+        if p.is_null() {
+            return self.push(n).ptr;
+        }
+        // Deviation 5. Destructuring is what makes the borrow work: `state` stays mutable while `gate` is
+        // borrowed by the token, which is the disjoint-field case `arena.rs:66` describes. Holding the token
+        // to a `_`-prefixed binding keeps it alive to the end of this block, per `:1187`'s scope.
+        let Arena { state, gate } = self;
+        let _access = gate.acquire();
+        // `:1189`. The `reinterpret_cast<addr_t *>` is a no-op here: `size_of_alloc` takes `*const u8` and
+        // only ever does address arithmetic with it.
+        let old = state.size_of_alloc(p);
+        // `:1190`. Not ours, or ours but with no extent: refused, and `p` left alone.
+        if old == 0 {
+            return core::ptr::null_mut();
+        }
+        // `:1191`-`:1194`. Free, report null. Deviation 2's `release` call, with the `bool` dropped as `:1095`
+        // drops it. `p` is known ours by the `old != 0` test above, so `release` cannot report a refusal here
+        // for any reason this function could act on.
+        if n == 0 {
+            let _accepted = state.release(p, 0, false, None);
+            return core::ptr::null_mut();
+        }
+        // `:1195`. Upstream's second conjunct is `!(__default_redzone && frozen)`. `REDZONE` is const-false
+        // (`config.rs:140`, asserted at `:402`), so the conjunction is `false` and the negation is `true` for
+        // every `frozen` value, which is why no `frozen` load appears in this port: the shrink arm runs for a
+        // frozen block exactly as it does for an unfrozen one, which is upstream's behaviour when redzones
+        // are off. The same const-folding drops `:1197`'s `!range->direct` test along with the whole arm.
+        if n <= old {
+            // Deviation 4. `:1196`-`:1208`, inert on this profile.
+            if const { crate::config::REDZONE } {
+                unreachable!(
+                    "resize: redzone rewrite is dead on this profile; config.rs:402 asserts !REDZONE"
+                );
+            }
+            // `:1209`, minus the `ABC_DOCTOR` call (`config.rs:401` asserts `!DOCTOR`). The in-place arm is
+            // the whole point of the function: the pointer and the contents are unchanged, and the caller
+            // now has `n` usable bytes of an `old`-byte block.
+            return p;
+        }
+        // Deviation 5's release point: the token drops here because the calls below re-borrow `self`, which
+        // is the one part of this body the plan's §4(iv) note could not be honoured literally.
+        drop(_access);
+        // `:1211`.
+        let fresh = self.push(n);
+        // `:1212`-`:1213`. Out of memory: `p` is untouched and still owned by the caller.
+        if fresh.ptr.is_null() {
+            return core::ptr::null_mut();
+        }
+        // Deviation 6.
+        let bytes = keep.min(old).min(n);
+        // The precondition of the copy below is `bytes <= n` (which holds by the `min` with `n`) and that the
+        // grant `push` returned is at least `n` bytes long. Asserting it here rather than arguing it in a
+        // comment is deliberate: it is the one assumption in this function that a later change to `push`
+        // could break silently, and `push` reports a *capacity* rather than the request (`arena.rs:6815`,
+        // `arena.rs:6868`), so a grant shorter than `n` would turn the copy below into an out-of-bounds
+        // write. Debug-only, matching how the other bounds contracts in this module are stated.
+        debug_assert!(
+            fresh.len >= n,
+            "resize: push returned len {} for a request of {} bytes; the copy would write past the grant",
+            fresh.len,
+            n
+        );
+        // SAFETY: three facts, each established above. `bytes <= old` and `p` is the base of a live
+        // allocation of `old` bytes, because `old != 0` came from `size_of_alloc`, which resolves `p` through
+        // `extent` (`arena.rs:6127`) and so reports the grant's own length. `bytes <= fresh.len` by the
+        // assertion immediately above together with `bytes <= n`. Neither region is empty in a way that
+        // matters: `bytes == 0` is allowed by `copy_nonoverlapping` and yields a no-op, which is the
+        // `keep == 0` case. Reads and writes are on two distinct live grants, and `push` cannot have handed
+        // back `p` itself, because `p` was never returned to any cache - it is still outstanding until the
+        // `release` below - so the regions cannot overlap and `copy_nonoverlapping`'s non-aliasing
+        // requirement holds.
+        unsafe { core::ptr::copy_nonoverlapping(p, fresh.ptr, bytes) };
+        // `:1215`-`:1216`. Deviation 2: the outer scope is gone, so the forwarder is used and takes its own
+        // token. The old block's result is dropped as upstream drops it.
+        let _accepted = self.pop(p, 0);
+        fresh.ptr
+    }
 }
 
 impl Default for Arena {
