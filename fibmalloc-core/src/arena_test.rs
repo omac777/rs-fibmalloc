@@ -10667,3 +10667,65 @@ fn resize_grow_with_keep_zero_copies_nothing_but_still_moves_and_accounts() {
         drain_windows(&mut a.state);
     }
 }
+
+/// The `keep > old` grow, which is the input every other case here omits. With `keep` at its default the bound
+/// `min(keep, old, n)` reduces to `old`, so the whole survivor is promised; drop either clamp and the copy
+/// length becomes `keep` itself, which is a `usize::MAX`-byte copy and cannot be survived silently. This is the
+/// killing input the RESIZE round's `copy: bound is keep alone` mutant needed, and it is recorded as a GAP in
+/// `fibmalloc-sam-tools/src/mutate_rounds_resize.rs` until this test exists.
+#[test]
+fn resize_grow_with_default_keep_clamps_the_copy_to_old_not_to_keep() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let o = a.push(FIB_UNIT);
+        field_fill(o.ptr, FIB_UNIT, 91);
+        let old = a.state.size_of_alloc(o.ptr);
+        assert_eq!(old, FIB_UNIT, "the window grant is the requested size here");
+        let n = 6 * FIB_UNIT;
+        assert!(n > old, "the grow arm is the whole point of this case, got n {n} vs old {old}");
+        // `keep` deliberately larger than both `old` and `n`: only the clamps make this safe.
+        let r = a.resize(o.ptr, n, usize::MAX);
+        assert!(!r.is_null(), "the grow is served");
+        assert_ne!(r, o.ptr, "and it moved");
+        // `min(keep, old, n) == old`, so the promise is the entire original block, not `keep` and not `n`.
+        field_check(r, old, 91, "a default-keep grow keeps the whole original");
+        let granted = a.state.size_of_alloc(r);
+        assert!(granted >= n, "the grant covers the request, got {granted} for {n}");
+        assert_eq!(a.state.size_of_alloc(o.ptr), 0, "the original was released");
+        assert!(a.pop(r, granted));
+        drain_windows(&mut a.state);
+    }
+}
+
+/// `resize` at exactly `n == old`, the boundary that separates `n <= old` from `n < old`. The in-place arm runs,
+/// so the pointer must not move and the extent must not be re-recorded; tighten the comparison to `<` and this
+/// call diverts to the grow path, which moves the block and releases the original, so both assertions below
+/// fail. The RESIZE round's `shrink: n < old` mutant survives only because no case in the matrix passes an
+/// exact `old`, and mouse's `probe_resize_at_exact_old` covers that shape in `scripts/crust-probe-2c-sam.rs`,
+/// which is a probe file the sweep does not run.
+#[test]
+fn resize_at_exact_old_takes_the_in_place_arm_and_does_not_move() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let o = a.push(4 * FIB_UNIT);
+        let old = a.state.size_of_alloc(o.ptr);
+        // Not asserted equal to the request: the window tier rounds a grant up, so `push(4 * FIB_UNIT)` reports
+        // 5 units here. Everything below is stated against the *reported* extent, which is what `:1190`'s
+        // `size_of_alloc` gives the function itself.
+        assert!(old >= 4 * FIB_UNIT, "the grant covers the request, got {old}");
+        field_fill(o.ptr, old, 97);
+        let r = a.resize(o.ptr, old, usize::MAX);
+        assert_eq!(r, o.ptr, "`n == old` satisfies `:1195`'s `n <= old`, so the arm is in place");
+        assert_eq!(
+            a.state.size_of_alloc(r),
+            old,
+            "an in-place resize leaves the recorded extent alone"
+        );
+        field_check(r, old, 97, "the whole block survives an exact-length resize");
+        assert!(a.state.present(o.ptr), "and the original was not released");
+        assert!(a.pop(r, old));
+        drain_windows(&mut a.state);
+    }
+}
