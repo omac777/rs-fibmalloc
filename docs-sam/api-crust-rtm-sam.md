@@ -96,7 +96,7 @@ again at 2026-12-21, `grep -c resize fibmalloc-core/src/arena_test.rs` = **0** (
 |---|---|---|
 | Level 0, scenario | one `ucNN_*` test per UC | **8 of 13 exist, 0 of 13 are committed.** UC-09 is `#[ignore]`d, UC-10..13 have none |
 | Level 1, drill-down | matrix per UC: size ladder, boundaries, negatives, profile variants | **0 of 13.** No UC has a level-1 suite. Resize's matrix (plan §9.7) is unwritten; `grep -c resize arena_test.rs` = **0** |
-| Level 2, mutation | sweep proving the scenario test depends on real logic | **0 of 13.** `../fibmalloc-sam-tools/src/mutate_rounds.rs` has exactly 12 rounds: `bin, extent, narrow, run_at, temporal_key, evict, reclaim, reserve, whole, new_small, take_parked, u3a`. Not one targets `allocate, push, pop, ts_pop, resize, boot, release_spare, size_of_alloc, present, total_usage, available_buffer`, the twelve functions the crust is made of |
+| Level 2, mutation | sweep proving the scenario test depends on real logic | **0 of 13.** `../fibmalloc-sam-tools/src/mutate_rounds.rs` has exactly 12 rounds: `bin, extent, narrow, run_at, temporal_key, evict, reclaim, reserve, whole, new_small, take_parked, u3a`. Not one targets `allocate, push, pop, ts_pop, resize, boot, release_spare, size_of_alloc, present, total_usage, available_buffer`, the twelve functions the crust is made of. **[15:04Z, dromedary: the 12 in that file are still there, but a 13th round now exists in its own module `mutate_rounds_resize.rs`, whose single `Target::body` anchor is `resize`, so "not one targets resize" is false as a statement about the sweep. The verdict still stands on a different footing: of that sweep's 9 kills, 8 are runtime (6 name a unit `arena::arena_test::resize_*` test, 2 are crash aborts in the unit binary) and 1 is a compile kill, and not one names a scenario test. So no *scenario* test is yet shown to depend on real logic, and Level 2 at scenario altitude remains 0 of 13.]** |
 
 That is the answer to the question the user actually asked. The crust has no depth, no breadth at its own
 altitude, and no adversarial proof that what little exists is load-bearing.
@@ -190,7 +190,7 @@ cite, so a wrong-tree number becomes a finding instead of a silent pass against 
 |---|---|---|
 | API-A01 `malloc(n)` | **PARTIAL** (entry point absent) | same `allocate` witnesses as P1 (`arena_test.rs:9360`, `:9318`). The row's own gate text demands *"a test matrix incl. n=0, n=usize::MAX/2, failure injection"*: `n=0` and `usize::MAX` are at `:9313` (`for n in [0usize, usize::MAX]`), `usize::MAX >> 1` at `:9321`; **failure injection does not exist anywhere in the crate** (`grep -rn "fail_inject\|oom" fibmalloc-core/src/arena_test.rs` = 0 test hits) |
 | API-A02 `calloc` | **UNTESTED - defect** | see P4. Also unimplemented, so there is nothing to test; the requirement row is nonetheless live in the ledger and unmarked |
-| API-A03 `realloc(p,n)` | **PARTIAL** | `resize` is proven for grow/shrink only, quoted in P3. The row demands *"accepts NULL `p`, accepts `n == 0`"*: null is covered once at scenario level, `uc_slice_test.rs:187`: `assert!(!p.is_null(), "UC-05: resize from null allocates");`; **`n == 0` on a live pointer is never tested** - that is upstream's free-on-zero arm (`abcmalloc_realloc.cpp:236-237`: `byte *b = static_cast<byte *>(abc::realloc(a, 0)); require_true(b == nullptr);`) |
+| API-A03 `realloc(p,n)` | **PARTIAL** | `resize` is proven for grow/shrink only, quoted in P3. The row demands *"accepts NULL `p`, accepts `n == 0`"*: null is covered once at scenario level, `uc_slice_test.rs:187`: `assert!(!p.is_null(), "UC-05: resize from null allocates");`; ~~`n == 0` on a live pointer is never tested~~ **(false as of `d03f1c8`/`37a733a`: it is tested at both altitudes** - `resize_to_zero_frees_the_block_and_reports_null` at unit, `resize_refuses_every_pointer_that_is_not_a_live_base_of_mine` at scenario, both asserting null plus the released ledger, `abcmalloc_realloc.cpp:236-237`: `byte *b = static_cast<byte *>(abc::realloc(a, 0)); require_true(b == nullptr);`**) |
 | API-A04 `free(p)` on a foreign pointer is not UB | **PARTIAL** | refused, but never *routed*: `arena_test.rs:8671` and `:9595` prove refusal; no test hands a foreign pointer to a second owner's queue, because routing is U12 and absent. C ABI absent, so the linker-level promise is untestable |
 | API-A05 alignment family | **UNTESTED - defect** | five entry points, zero tests. C++ has 9 named test cases for this family (`abcmalloc_c_aligned.cpp:68`, `:112`, `:132`, `:155`, `:174`, `:198` etc.); Rust has `uc07` and nothing else |
 | API-A06 weak interposition | **UNTESTED (blocked on D1)** | the row's own gate is *"`nm` evidence: symbols present with the feature, absent without"*. No such evidence exists and no feature exists. Correctly blocked on a human decision - but then it must be written as *blocked*, not silently green |
@@ -986,7 +986,13 @@ extent, list_run, new_small, park, publish_run, reclaim_for, reserve_run, run_at
 unlink_run, whole, window_of` - all machinery. None of `allocate, push, pop, ts_pop, resize, boot,
 release_spare, size_of_alloc, present, total_usage, available_buffer` is an anchor (measured: `grep -cE 'fn
 (allocate|push|pop|ts_pop|resize|boot|release_spare|size_of_alloc|present|total_usage|available_buffer)\('` over
-the rounds file = **0**). Add 8, each a one-token change with its killer named, through the existing generator
+the rounds file = **0**). **[15:02Z, dromedary: accurate as scoped to that file, and the 17-anchor count still
+holds there; it is no longer true of the sweep. `mutate_rounds_resize.rs` is a separate hand-written module, not
+generator output, so the hand-edit rule for the generated table is untouched, and its single `Target::body`
+anchor is `resize`. Of its 8 runtime kills, 6 name a unit `arena::arena_test::resize_*` test and 2 are crash
+aborts inside the unit binary; no line in the log names a scenario test, so crust coverage is now proven at
+unit altitude only, which is what §1.3's Level-2 verdict continues to turn on.]** Add 8, each a one-token change
+with its killer named, through the existing generator
 (`scripts/gen-mutate-rounds-sam.py`). That table was the **plan**, and it is kept because the run below contradicts
  it in four measurable ways: (a) two seed lines were off by one - `alloc-guard-order` is 6566 not 6567, and the two
  polarity returns are 6965/7014 not 6964/7013, which are the `if p.is_null()` tests rather than the `return` inside
@@ -1380,8 +1386,10 @@ Level 1: **3 of 13** (UC-01 ladder + case 7, UC-02/03 realloc battery, and the �
 altitude in `20c606f`). Level 2: still **0 of 13 in the engine** - the 14-seed crust sweep of §7.4.1/§7.4.3 is real
 adversarial evidence but runs from `scripts/mutate-crust-round2d-sam.py`, not from
 the engine's generated round table `../fibmalloc-sam-tools/src/mutate_rounds.rs`, which carries 12 rounds
-(`:34`-`:2525`) and none of them touch the
-crust. New cases owed, itemised above: **~176** level-1 cases across 7 files
+(`:34`-`:2525`) and none of them touch the crust. **[15:02Z, dromedary: the generated table still carries those
+12 and still does not touch the crust, so this stands; what changed is that a 13th round now exists in its own
+module `mutate_rounds_resize.rs`, and every one of its kills lands on a unit test, so the scenario-altitude
+claim holds too.]** New cases owed, itemised above: **~176** level-1 cases across 7 files
 (§7.3), **4** level-0 scenarios (§7.2), **8** mutation rounds (§7.4).
 
 **The crust's requirements are held by design, not covered by tests.** The design is candid about the holes -
