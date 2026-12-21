@@ -1,0 +1,21 @@
+
+running 1 test
+grow_does_not_write_past_min_of_keep_old_and_n --- FAILED
+
+failures:
+
+---- grow_does_not_write_past_min_of_keep_old_and_n stdout ----
+
+thread 'grow_does_not_write_past_min_of_keep_old_and_n' (194281) panicked at fibmalloc-core/tests/uc02_realloc_test.rs:551:9:
+assertion `left == right` failed: UC-02: byte 64 past the kept 64-byte prefix was overwritten (0x00 != 0x5c), so resize copied more than min(keep, old, n)
+  left: 0
+ right: 92
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    grow_does_not_write_past_min_of_keep_old_and_n
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test uc02_realloc_test`

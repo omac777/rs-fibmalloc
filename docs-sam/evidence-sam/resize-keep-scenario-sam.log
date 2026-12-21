@@ -1,0 +1,11 @@
+
+running 7 tests
+.......
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+
+running 9 tests
+.error: test failed, to rerun pass `--test uc02_realloc_test`
+
+Caused by:
+  process didn't exit successfully: `/home/fedora/milkv-titan-f45-vibe-jcode/davidmarceau-projects-sam/rs-fibmalloc-wrkspc/probe-sam/target/release/build/fibmalloc-core/2f889d890cec1c4f/out/uc02_realloc_test-2f889d890cec1c4f --test-threads=1 --quiet` (signal: 11, SIGSEGV: invalid memory reference)

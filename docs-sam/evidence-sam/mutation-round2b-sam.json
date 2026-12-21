@@ -1,0 +1,22 @@
+[
+ {
+  "mutant": "resize-keep",
+  "layer": "unit",
+  "matrix": "dromedary-uncommitted",
+  "filtered": "SURVIVED",
+  "filtered_killers": [],
+  "panic": [],
+  "whole_lib": "SURVIVED",
+  "whole_killers": []
+ },
+ {
+  "mutant": "resize-inplace-arm",
+  "layer": "unit",
+  "matrix": "dromedary-uncommitted",
+  "filtered": "SURVIVED",
+  "filtered_killers": [],
+  "panic": [],
+  "whole_lib": "SURVIVED",
+  "whole_killers": []
+ }
+]
