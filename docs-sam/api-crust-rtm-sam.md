@@ -1409,8 +1409,9 @@ D1/D2/D3 are ruled on.
 
 This audit's own rules make it unacceptable to quote another lane's test run as evidence, so the gate was re-run
 here at the commit state this document describes, and each number is a fresh measurement. Scope note added at
-08:41 UTC: the run is as of `e691c8d`, and `git diff --name-only e691c8d..HEAD -- fibmalloc-core/` is empty (all
-seven commits since it touch `docs-sam/` only, two of them goat's u10-review lane), so the figures below are still
+08:41 UTC: the run is as of `e691c8d`, and `git diff --name-only e691c8d..HEAD | grep -vc '^docs-sam/'` returns **0**
+- every commit since it, of which there were 12 when last counted, touches `docs-sam/` only, two of them goat's
+u10-review lane - so the figures below are still
 the figures HEAD produces - stated
 that way rather than re-dated, because I did not re-run it and a timestamp I did not measure is the thing this
 document keeps catching itself doing:
@@ -1442,4 +1443,33 @@ the zeros rather than the totals, because this file grows every revision and a t
 an hour - an earlier draft of this section printed 855/88, which was true at 08:15 and false by 08:45. §7.5's rule
 is that `anchor_miss` is triaged, not asserted clean. I also wrote, in that same earlier draft, that the tool
 "reports 0", which was a guess about its output format rather than a reading of it - and it is the kind of number
-this document exists to catch.
+this document exists to catch. The count of intervening commits went stale the same way: this section said "seven"
+at 08:41 and the tree is at twelve by 08:55, which is why the claim above is now the `grep -vc` check that
+re-derives it instead of the number.
+
+**Those zeros are per-document and the repository gate is red, so stating only mine would be the substitution this
+audit exists to catch.** Measured at 08:54 UTC on `ec2b75b`: `cargo test -p fibmalloc-sam-tools --test
+citation_gate_sam` fails 3 tests - `gate_citations_in_range_sam` (20 broken coordinates of 4359 in 3134 clusters),
+`gate_drift_against_head_sam`, and `gate_resolver_work_sam` (238 candidate resolutions). The 20 are all in three
+other documents, and `git blame` puts every one on a single commit, `a8f39ac`, authored by dromedary at 02:07 -
+11 findings in `fibmalloc-requirements-traceability-sam.md` (10 lines), 6 in `fibmalloc-unit-map-sam.md` (5 lines),
+3 in `u10-review-goat-sam.md` (2 lines, and that line is dromedary's by blame, not goat's, which matters because
+the fix would otherwise be routed to the wrong lane). I first sorted these into three defects and that was wrong in
+its own way, so the classification here is the measured one, from `fib-citation-sam --show` run on each written
+string: **18 of 20 are Unresolved and all 18 are one class - a path written from the wrong base directory**, which
+is §7.5's rule with four sub-forms, not four different rules. The doc's `tests/` prefix on the gate and mpsc test
+cites has no candidate, because from the repo root that path does not exist - the resolving form is the same name
+under `fibmalloc-core/`. The tools-crate cite written without the parent step has no candidate where the `../` form
+resolves. The workspace-root markdown is outside every swept root, reachable only with the parent step. The
+`cycles-sam` paths are one parent step too far. Each broken string is described rather than quoted for the reason
+§7.5 gives: backticking it in this document turns the audit's own defect list into three new findings, which I
+confirmed the minute I wrote them and undid. The remaining **2 are genuine OutOfRange** at
+`u10-review-goat-sam.md:367`, where arena.rs line numbers are pasted under the config.rs basename - config.rs is 688
+lines, so 6765 and 6905 cannot be it. The other two test failures are
+that same red gate propagating, not new defects, and raising a budget to make them green is exactly what §7.7
+forbids. Recorded here so nobody reads this section as "the gate is clean": my lane is clean and the gate is not,
+and the correction that belongs to this lane is that a `--show` on the bare name `gate_test.rs` resolves cleanly
+while the prefixed string in that document does not - the defect is the prefix, so "the file is outside the roots"
+was the wrong diagnosis and one character per cite is the fix. The fix is a per-cite path correction in three of
+dromedary's documents; nothing in this lane is actionable from it, and this lane's only change here is recording
+the state of the gate it sits on top of.
