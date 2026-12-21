@@ -1277,8 +1277,8 @@ no bearing on the result: **a bare name is searched only within the roots, so an
 whatever its trackedness; a path must be written relative to a root to reach outside it.** A nonexistent file with a
 correct path also reports ABSENT, so ABSENT means "unreachable by that string", not "untracked" and not, as I first
 wrote, "not in the shipped tree". Dromedary reached the same reading independently, and I checked it here rather
-than citing it on their authority - which is what caught that the line they gave for this function, colon-471, is
-`sweep_files`, a different function.
+than citing it on their authority - which is what caught that the line they gave for this function, colon-471, sits
+inside `sweep_files`, whose doc comment starts at `:471` and whose signature is at `:476`, not at `candidates`.
 
 Worth keeping in the record as a method failure rather than deleting: I ran a two-observation experiment where the
 hypothesis variable and a confound changed together, and the confound was the very rule §2.1 had already recorded
@@ -1354,6 +1354,16 @@ the caveat itself then tripped the same rule until it was reworded.
 5. Do not read a **truncated evidence field as a complete one**. The crust drivers cap killer lists at three
    (`unit_killers`/`scen_killers` are `[:3]`), so a set-difference claim across two runs needs the untruncated
    sibling (the panic-line lists) or a re-run with the cap raised. §7.3.2's shipped error came from exactly this.
+6. A **coordinate relayed from another agent is still a coordinate I publish.** Open the file. In the ABSENT
+   exchange above, dromedary's report was right about the mechanism and wrong about the line number for it, and
+   "they said" is not a check - it is how a reviewed document ends up carrying a defect neither author verified.
+   The general form: a report's conclusion and its pointers are independent failure modes.
+7. **Vary one thing at a time, and only claim what the varied axis supports.** My ABSENT conclusion had two
+   observations that differed in path form and in git state simultaneously, so it supported neither. A passing
+   control proves the tool works; it does not prove which variable the failing case hinged on. And a
+   **negative-result demo cannot be quoted verbatim in the screened document**: the parser turns any backticked
+   Rust-extension filename into a live citation, fenced or not, so §7.5 states such strings as descriptions. The
+   document that audits citations must itself pass the citation screen while describing citation failures.
 
 ## 8. Verdict and the numbers restated
 
