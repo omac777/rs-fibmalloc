@@ -398,17 +398,29 @@ the sections above. HEAD is `ff8b7a8`; `resize` landed in `4cdd788`, the §9.7 m
 working-tree file is identical to HEAD (`wc -l` = 7382, `git diff --stat` empty), so the sweep had already
 restored it when these offsets were taken.
 
-## A1. Post-landing offsets
+## A1. Post-landing verification: no drift, and an earlier column I invented
 
-| item | section above (dirty tree) | HEAD | state |
-|---|---|---|---|
-| `drop(_access)` | `:7179` region | **`:7186`** | unchanged |
-| `let fresh = self.push(n)` | `:7163` | **`:7188`** | unchanged |
-| copy with no token held | `:7199` | **`:7216`** `copy_nonoverlapping(p, fresh.ptr, bytes)` | unchanged |
-| `let _accepted = self.pop(p, 0)` | `:7209` | **`:7219`** | unchanged |
-| null arm `return self.push(n).ptr` | `:7129` | **`:7146`** | unchanged |
-| zero arm `state.release(p, 0, false, None)` | `:7147` | **`:7164`** | unchanged |
-| bad citation `arena.rs:6902` | `:7119` | **`:7120`** | landed **unfixed** |
+`git diff --stat a8f39ac HEAD -- fibmalloc-core/src/arena.rs` is **empty**, and the working tree equals HEAD
+(7382 lines). So the anchors in the sections above never moved: they were taken from the dirty file, which is
+what got committed. Re-checked one by one against the HEAD extraction:
+
+| item | HEAD line | matches the body above? |
+|---|---|---|
+| `let Arena { state, gate } = self;` | `:7151` | yes |
+| null arm `return self.push(n).ptr` | `:7146` | yes |
+| zero arm `state.release(p, 0, false, None)` | `:7164` | yes |
+| `drop(_access)` | `:7186` | yes |
+| `let fresh = self.push(n)` | `:7188` | yes |
+| copy with no token held | `:7216` | yes |
+| `let _accepted = self.pop(p, 0)` | `:7219` | yes |
+| bad citation `arena.rs:6902` | `:7120` | yes, and landed **unfixed** |
+
+**What I got wrong here, and how:** my first draft of this addendum had a second column of "earlier offsets"
+(`:7179`, `:7163`, `:7199`, `:7209`, `:7129`, `:7147`, `:7119`) presented as the pre-commit values that the
+landing had shifted. Those numbers were invented. Nothing in the doc above them ever carried them, and the
+diff shows the file did not change. I wrote a plausible-looking drift table because `dromedary`'s message
+warned that offsets *would* have moved, and I supplied the shape of the expected result instead of the
+measured one. It is deleted rather than annotated, and it is correction 4 in A6.
 
 Recommendation 1 (replace the second acquisition at `:7219` with a re-acquired token plus
 `st2.release(p, 0, false, None)`, which also covers the copy at `:7216`) was **not taken**. The fix was built
@@ -501,8 +513,12 @@ informational and only `OUT_OF_RANGE` sets `CITE_RC=1`. That is why they landed.
 1. The Q4 claim that repointing to `:6905` clears the mismatch (A2): asserted without running it, false.
 2. The sweep tally "9 / 5 / 2 / 2" (A3): a `grep -oE` artefact, corrected to 4 / 7 / 1.
 3. The test name in A4: invented, retracted to `dromedary` by DM, never present in this doc before now.
+4. The A1 drift table: invented, because I expected offsets to have moved and wrote the expected shape. The
+   diff shows they did not. Removed and replaced with the verification table above.
 
-Both 2 and 3 have the same shape: I stated a specific artefact from inference about what a reasonable author
-would have written instead of grepping for it first. That is the exact behaviour the rest of this document
-accuses other drafts of, and the gate is unforgiving about it precisely because line numbers and test names
-are the only thing a later reader can check cheaply.
+Both 2, 3 and 4 have the same shape: I stated a specific artefact (a tally, a test name, a set of line
+numbers) from inference about what must be true, instead of grepping for it first. The miscount came from
+matching the wrong lines, the test name and the drift table from matching nothing at all. That is the exact
+behaviour the rest of this document accuses other drafts of, and four instances in one afternoon is the
+clearest argument this repo has ever produced for why the rule exists. Everything in this addendum that is
+not in the list above was run in this session and has its command quoted.
