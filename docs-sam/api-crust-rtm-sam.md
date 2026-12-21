@@ -1351,7 +1351,12 @@ D1/D2/D3 are ruled on.
 ### 8.1 Final gate, measured by this lane rather than inherited (08:15 UTC)
 
 This audit's own rules make it unacceptable to quote another lane's test run as evidence, so the gate was re-run
-here at the commit state this document describes, and each number is a fresh measurement:
+here at the commit state this document describes, and each number is a fresh measurement. Scope note added at
+08:41 UTC: the run is as of `e691c8d`, and `git diff --name-only e691c8d..HEAD -- fibmalloc-core/` is empty (all
+seven commits since it touch `docs-sam/` only, two of them goat's u10-review lane), so the figures below are still
+the figures HEAD produces - stated
+that way rather than re-dated, because I did not re-run it and a timestamp I did not measure is the thing this
+document keeps catching itself doing:
 
 | check | command | result |
 |---|---|---|
