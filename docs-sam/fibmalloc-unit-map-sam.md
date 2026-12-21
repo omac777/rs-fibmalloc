@@ -15,8 +15,8 @@ file asserted something the measurements contradict, the contradiction is named 
 2. **The authoritative table** is `docs-sam/fibmalloc-arena-plan-sam.md:694` (heading) with rows at
    `:733-744`. The note at `:746` supersedes parts of those rows for U1-U9.
 3. **There is no U0 unit.** Every other `U0` in the repo is the git flag `git diff -U0` (zero context
-   lines). There are 3 such hits outside this file, not the "2" a previous draft claimed: `../../cycles-sam/2026-12-17_1759EST-workspace-tooling.md:420`,
-   `../../cycles-sam/2026-12-20_2334EST-u10-resize.md:197`, and `docs-sam/fibmalloc-arena-lane-sam.md:1977`.
+   lines). There are 3 such hits outside this file, not the "2" a previous draft claimed: `../cycles-sam/2026-12-17_1759EST-workspace-tooling.md:420`,
+   `../cycles-sam/2026-12-20_2334EST-u10-resize.md:197`, and `docs-sam/fibmalloc-arena-lane-sam.md:1977`.
 4. **U1 through U9 have landed**, with gaps (U9's concurrent-read test was not built as written; U8's
    `launder`/`maybe_drain` and U7's three lifecycle bodies are deliberately unbuilt). **U10 is in
    flight right now**, uncommitted. U11 has `purge` landed and two names left, U12 has not started.
@@ -129,9 +129,9 @@ correct behaviour, not a missing file.
 ### On U0
 
 There is no U0 unit. Every occurrence of `U0` in this repo is a git flag (zero context lines), not a
-sub-unit. The three hits outside this file are `../../cycles-sam/2026-12-17_1759EST-workspace-tooling.md:420`, `../../cycles-sam/2026-12-20_2334EST-u10-resize.md:197`, and
+sub-unit. The three hits outside this file are `../cycles-sam/2026-12-17_1759EST-workspace-tooling.md:420`, `../cycles-sam/2026-12-20_2334EST-u10-resize.md:197`, and
 `docs-sam/fibmalloc-arena-lane-sam.md:1977`, all inside sentences about `git diff`. An earlier draft of
-this file said "exactly 2 hits"; that was wrong - it missed `../../cycles-sam/2026-12-20_2334EST-u10-resize.md:197`, and it also
+this file said "exactly 2 hits"; that was wrong - it missed `../cycles-sam/2026-12-20_2334EST-u10-resize.md:197`, and it also
 counted with its own mentions excluded in an ad-hoc way. The reproducible command below counts 3.
 
 ## Suffixes: what a/b means
@@ -141,7 +141,7 @@ land in one commit, or when part of it was blocked and part was not. Each real o
 
 | label | what it is | landed | where recorded |
 |---|---|---|---|
-| U1a | shorthand in `8c77c5d`'s title, "port reserve_run as the grant path U1a calls through". The commit is dated 2026-12-16 13:26, *after* U3a (`9bdc11c`, 05:27) and `release_run` (`df800b3`, 07:17), so it is not an early unit: it names the grant path this function serves, from a U1a-era draft of the plan. `U1a` is not in the plan doc, not in the lane doc, and not in any other commit title; before this file the only doc mentions were `../../cycles-sam/2026-12-20_2334EST-u10-resize.md` (which flags the label as orphaned) | yes, as `reserve_run` (`8c77c5d`, landed under the U3b window) | one commit title + a handoff critique |
+| U1a | shorthand in `8c77c5d`'s title, "port reserve_run as the grant path U1a calls through". The commit is dated 2026-12-16 13:26, *after* U3a (`9bdc11c`, 05:27) and `release_run` (`df800b3`, 07:17), so it is not an early unit: it names the grant path this function serves, from a U1a-era draft of the plan. `U1a` is not in the plan doc, not in the lane doc, and not in any other commit title; before this file the only doc mentions were `../cycles-sam/2026-12-20_2334EST-u10-resize.md` (which flags the label as orphaned) | yes, as `reserve_run` (`8c77c5d`, landed under the U3b window) | one commit title + a handoff critique |
 | U3a, U3b | the U3 split the plan's ordering failure forced | yes, both | `docs-sam/fibmalloc-arena-lane-sam.md:79` (a), `:83` (b), close-outs `:476`/`:532` |
 | U4 pair / U4 tail | `publish_run`+`new_small` first, then `cache_slot`/`take_slot`/`small` | yes | `1feff79`, `a9494d5`, `8072c77`; lane §13 (heading line 605) |
 | U5 tail | `drop_direct` + `dedicated` after `whole`/`bin`/`cache_whole` | yes | `be96679`, `ee2449d`; lane §15-§16 close-outs |
@@ -154,7 +154,7 @@ So: real suffixed sub-units stop at U8b. There is no landed U9a, U10a, U11a, or 
 that those strings can appear as *illustrative examples* inside prose (including this file and the
 U10 pause note's discussion of the orphan `U1a` label); "0 hits across the whole repo including docs" is
 not true, "0 hits in the plan doc, the lane doc, and commit titles" is. `U1a` itself is the weak case:
-one commit title, criticized in `../../cycles-sam/2026-12-20_2334EST-u10-resize.md`, never adopted in the docs.
+one commit title, criticized in `../cycles-sam/2026-12-20_2334EST-u10-resize.md`, never adopted in the docs.
 
 ## Permanent skips
 
@@ -232,7 +232,7 @@ is `pub fn resize` (uncommitted) inside `impl Arena`, with its rustdoc and an
 `#[allow(clippy::not_unsafe_ptr_arg_deref)]` directly above it. It is not in HEAD:
 `git show HEAD:fibmalloc-core/src/arena.rs | grep -c 'fn resize'` returns 0.
 
-The resume note for it is `../../cycles-sam/2026-12-20_2334EST-u10-resize.md` (written 2026-12-21T04:34Z). Its own verification table
+The resume note for it is `../cycles-sam/2026-12-20_2334EST-u10-resize.md` (written 2026-12-21T04:34Z). Its own verification table
 says: release check passed, clippy failed then a fix was written but **not re-run**, `cargo fmt` **not
 run** on the new code, **zero tests written** (`grep -c resize arena_test.rs` = 0), gates not run. The
 contested decision under review is that `resize` is `pub fn` rather than `pub unsafe fn`, with that
@@ -316,8 +316,8 @@ Every claim above, with the file:line and the command that checked it.
   §31 `:2750` (U9)
 - `README.md:95` (the "57 of 74" ledger line), `:99` (overload collapse), `:102` (the 17 remaining names),
   `:113-116` (why `launder`/`maybe_drain`/`freeze` stay open)
-- `../../cycles-sam/2026-12-20_2334EST-u10-resize.md`: `:30-36` the in-flight `resize` verification table, `:185` and `:225-226` the
-  orphaned `U1a` label critique, `:197` a `git diff -U0` hit; `../../cycles-sam/2026-12-17_1759EST-workspace-tooling.md:420` another `-U0` hit
+- `../cycles-sam/2026-12-20_2334EST-u10-resize.md`: `:30-36` the in-flight `resize` verification table, `:185` and `:225-226` the
+  orphaned `U1a` label critique, `:197` a `git diff -U0` hit; `../cycles-sam/2026-12-17_1759EST-workspace-tooling.md:420` another `-U0` hit
 
 **Code (coordinates re-opened in this tree, not inherited):** <!-- citation-check:ignore -->
 
@@ -372,7 +372,7 @@ representative name, test commits located by `git show --stat`):
 | U7 | `6d822ad` (U7a only) | `6d822ad` (in-commit) | lane §25 (line 2122) |
 | U8 | `5f7236f` (a), `912bb8b` (b) | in-commit (71 / 540 test lines) | `e2eb255`; lane §29, §30 |
 | U9 | `7918341` | `7918341` (202 test lines), `463af55` | `dc34129`; lane §31 (line 2750) |
-| U10 | none committed (`resize` dirty) | none | `../../cycles-sam/2026-12-20_2334EST-u10-resize.md` |
+| U10 | none committed (`resize` dirty) | none | `../cycles-sam/2026-12-20_2334EST-u10-resize.md` |
 | U11 | `40e844b` (`purge` only) | `440441f` | lane §21 (line 1753) |
 | U12 | none | none | none |
 
