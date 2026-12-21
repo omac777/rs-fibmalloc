@@ -1191,6 +1191,23 @@ records panic *sites* next to killer *names* rather than trusting either alone.
 `probe_resize_at_exact_old`, kills by `assert_eq!(r, o.ptr)`), both in `scripts/crust-probe-2c-sam.rs`. The
 matrix should absorb them as rows 12 and 13 of §9.7, which is dromedary's lane.
 
+**Why `n == old` and `keep > old`, stated as a condition rather than a guess (measured 08:28 UTC).** The `keep`
+values the committed matrix actually uses are `usize::MAX` (six sites: `:10364`, `:10384`, `:10408`, `:10438`,
+`:10458`, `:10512`), `n / 3` (`:10483`), `SMALL` (`:10542`), `FIB_UNIT / 2` (`:10580`), `FIB_UNIT` (`:10615`) and
+`0` (`:10657`). So `keep > old` *is* present six times, and a claim that it is absent would be false. What is
+absent is `keep > old` **on a grow**, which is the only place the clamp can differ from the mutant: five of the
+six are `:1188`/`:1190`/`:1193` paths that return before the `min` is reached, and the sixth (`:10512`, shrink to
+`n = FIB_UNIT / 4`) has `n < old`, where `min(usize::MAX, old, n) == n == min(old, n)`, so `keep.min(n)` and
+`keep.min(old).min(n)` are the same value and no assertion can separate them. That is an equivalence argument
+about one expression at one input class, and it is the reason 11 added cases moved no verdict. `resize-inplace-arm`
+is the mirror case: `n <= old` vs `n < old` differ at exactly one input, `n == old`, which no matrix site uses -
+and it is already proven killable, because `uc02_realloc_test.rs:444` asserts precisely that shape at scenario
+altitude (`a.resize(c.ptr, len, len)` at `:451`, pointer identity over five sizes, with `:441` naming it as the
+only witness for the mutation). So row 13 is a port of a demonstrated scenario killer into the unit layer, not an
+experiment. Row 12 is different in kind: the probe kills by faulting, so a permanent case should assert on
+`size_of_alloc` or neighbour bytes rather than reproduce the SIGSEGV, or it enters the ledger as a panic-kill with
+no witness - the failure mode §7.4.1's artefact (2) describes.
+
 **Generator-input count, corrected by dromedary at 07:57 UTC (mine was wrong twice, once in each direction).** I wrote
 that the mutation engine reads 13 generator inputs. It reads **12**: 11 `read_script(SCRIPTS / ...)` calls plus one
 `read_script(PROBES / "mutate-u3a-sam.py")`. Thirteen `mutate-*.py` files exist on disk, and my 13 came from an
