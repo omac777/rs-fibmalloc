@@ -1288,7 +1288,9 @@ any backticked token that looks like `name.ext:number`, including a dotted metho
 Line 570 quotes a C++ predicate from the batch-run witness, and the parser reads the receiver's `.has` call in it
 as a citation for a C++ header named after three characters of that expression, reporting UNVENDORED for a file
 that no one claimed. Writing the witness path with its `fib/` directory prefix in the same sentence adds a second
-finding, because a path prefix defeats basename resolution (§7.4.3). Rewritten here as prose for exactly that
+finding, because a prefix is read as a real relative path from the library root and the witness is not there (§2.1:
+a *correct* relative path resolves; `../fibmalloc-sam-tools/src/mutate_rounds.rs` did, at 08:43 UTC, with no
+finding). Rewritten here as prose for exactly that
 reason: the caveat has to survive being read by the tool it documents. Every UNVENDORED finding on this document is
 that class (57 as of `38c66bd`+this revision, reproducible with `../target/release/fib-quote-sam --full | grep
 api-crust-rtm | grep -c UNVENDORED`; the set is C++ witness paths under `fib/`, `rigor/`, `core/`, `doctor/`,
@@ -1395,8 +1397,10 @@ Screen state at the same moment, run from `rs-fibmalloc/` (the one tree where th
 §7.4.3): `fib-citation-sam --all` reports **0** hard defects for this document - no OutOfRange, no Unresolved.
 `fib-quote-sam --full` reports **0** QUOTE_MISMATCH and **0** ABSENT, leaving 57 UNVENDORED, all of them the
 dotted-snippet class explained in §7.5 rather than 57 missing witnesses. `fib-bare-sam` is a per-document counter, not a finding printer, and its line for this document reads:
-`855 in docs-sam/api-crust-rtm-sam.md; range_fail=0 unanchored=0 unvendored=0 anchor_miss=88`. The three zeros are
-the gate; `anchor_miss=88` is the informational tail (a cite whose backticked anchor name does not appear on the
-cited line), and §7.5's rule is that it is triaged, not asserted clean. I wrote "reports 0" in an earlier draft of
-this section, which was a guess about the tool's output format rather than a reading of it, and it is the kind of
-number this document exists to catch.
+`range_fail=0 unanchored=0 unvendored=0` with an informational `anchor_miss` tail (a cite whose backticked anchor
+name does not appear on the cited line). Measured at 08:45 UTC on `4a0afb9`: 922 cites, `anchor_miss=114`. I quote
+the zeros rather than the totals, because this file grows every revision and a transcribed count goes stale within
+an hour - an earlier draft of this section printed 855/88, which was true at 08:15 and false by 08:45. §7.5's rule
+is that `anchor_miss` is triaged, not asserted clean. I also wrote, in that same earlier draft, that the tool
+"reports 0", which was a guess about its output format rather than a reading of it - and it is the kind of number
+this document exists to catch.
