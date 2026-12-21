@@ -161,7 +161,7 @@ DOC_RC=$?
 # retired shell reported (`source_warnings=10` on a nine-warning log). Excluding it here is a deliberate
 # divergence recorded under the section 2.3 exception clause: the invariant is "no source doc warning", and a
 # count that includes rustdoc's own summary can never reach zero even for a warning-free build.
-doc_warns=$(grep -E '^warning' "$DOC_LOG" | grep -cvE '^warning: .* generated [0-9]+ warnings$' || true)
+doc_warns=$(grep -E '^warning' "$DOC_LOG" | grep -cvE '^warning: .* generated [0-9]+ warnings?$' || true)
 say "    doc -> rc=$DOC_RC source_warnings=$doc_warns"
 if [ "${doc_warns:-0}" -gt 0 ]; then
   say "    DOC: VIOLATION, crate source produced doc warnings"
