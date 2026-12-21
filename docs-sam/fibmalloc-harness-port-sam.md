@@ -105,8 +105,8 @@ property the gates were built on, and it is why they pinned that one number as a
 the span and inventory numbers as floors. The pin has since been replaced: `104` turned out to be
 reachable by no tree at all, because the capture was taken from a dirty working tree and stamped no
 revision, and the absolute count also punished repairs, since removing a bad citation removes a
-verdict. `tests/quote_gate_sam.rs` now derives its expectation claim by claim from the capture, which is
-checked in at `fibmalloc-sam-tools/tests/data/quote-full-sam.log`. See 5.2.1.
+verdict. `fibmalloc-sam-tools/tests/quote_gate_sam.rs` now derives its expectation claim by claim from the capture,
+which is checked in at `fibmalloc-sam-tools/tests/data/quote-full-sam.log`. See 5.2.1.
 
 ### 2.1 The most important fact in this document
 

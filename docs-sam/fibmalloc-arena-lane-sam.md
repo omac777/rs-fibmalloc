@@ -2819,6 +2819,27 @@ capture comparisons. `README.md` is not in the screened scope, so README prose c
 this section was appended the screen reads 3714 citations with 499 spans, `quote_mismatch` still 104, and the
 verdict *set* is unchanged, which is what the parity capture is compared against.
 
+**Successor to that paragraph: the pin is gone, and why it had to go.** The sentence above is left as written and is
+superseded, because the parity it describes no longer holds as stated and two of its claims were already in tension.
+`quote_mismatch` staying exactly 104 while citations grew by 44 is only possible if new prose never touches a verdict
+site, which the pin also silently forbade in the other direction: repairing a stale citation *removes* a verdict, so the
+absolute total punished the exact work the screen exists to prompt. Measured, the number was worse than brittle. The
+capture is now tracked at `fibmalloc-sam-tools/tests/data/quote-full-sam.log` instead of living only in ignored
+`target/.harness-baseline-sam/`, and stamping its provenance was the step that broke the story: the closest library
+commit is `7918341`, and today's port over a clean worktree at that ref reports **105** verdicts against the 104
+recorded. The delta is two stale coordinates in this very document, one pointing at `FIB_DIAGNOSTIC` five lines off and
+one pointing inside `size_of_alloc` for `window_of`. So the shell-era log disagrees with the committed tree at the
+commit that best matches it, which means it was captured from a dirty working tree and `104` was reachable by no tree at
+all. The gate now derives its expectation claim by claim: each captured verdict whose claim is still literally written at
+its citing site must still be reported, a note flip does not count as loss, prose growth is allowed, and repairs that
+retire a claim are allowed with the retirement reason recorded. The companion rule needs no oracle at all: every verdict
+the screen prints must be literally explained by its own citing line, which is what catches a screen that invents or
+replays findings. Current measurements: 5091 citations, `out_of_range=0`, `quote_mismatch=123`; against the capture,
+18 added and 0 removed; of the 104 captured claims, 104 are still asserted and 0 retired, with 0 unexplained verdicts.
+Only `QUOTE_MISMATCH` lines are carried into the tracked capture, so the other classes survive as summary floors rather
+than as sets. The paragraph's README claim does hold and was re-checked at the source: `default_docs` screens
+`docs-sam` markdown and `fibmalloc-core` Rust, nothing else.
+
 **Drift this unit caused, and the live pointers that needed a hand.** U9 opens `size_of_alloc` at `arena.rs:6108`
 as a net 163-line insertion, and a 4-line net shift from `ae27e61` sits below it, so coordinates in the lane's
 section 30 drift table moved as follows. `drop_spare` `6035`→`6039`; the `allocate` `/// # Deviations` block `6368`→`6535`
