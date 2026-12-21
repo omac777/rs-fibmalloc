@@ -249,14 +249,12 @@ counting lines in a buffer until the nearest occurrence came into view:
   ignoring every other line a capture holds, so parity with a retired shell is a report
   rather than two `wc -l` results being believed equal.
 
-The parity capture lives at `../target/.harness-baseline-sam/quote-full-sam.txt` in the workspace
-repository. `target/` is gitignored, so `tests/quote_gate_sam.rs` skips that comparison rather
-than failing when the capture is absent. The capture is of the shell run before U8b's prose, so
-its summary totals are lower than a current run renders: 3381 citations / 444 spans / 628 lines
-against 3714 / 499 / 737 today, with `quote_mismatch=104` unchanged. Only the verdict set and
-the parity numbers have to agree; the capture is not rewritten to match each new tree, because
-then it would no longer be evidence about the old one. A fresh clone has nothing to compare
-against until it makes one with `./target/release/fib-quote-sam --full`.
+The parity capture now lives at `../fibmalloc-sam-tools/tests/data/quote-full-sam.log`, tracked, because
+the untracked copy in `target/` proved to be a weak oracle: it printed no revision, was taken from a dirty
+working tree, and no commit reproduces its 104 verdicts (this port over a clean `7918341` reports 105).
+So the gate derives its expectation from the capture's verdict lines rather than its count: a claim still
+written on its citing line must still be reported, note flips aside. Totals only grow, since the capture
+predates U8b's prose; today's run is larger in every counter and the delta is corpus, not behaviour.
 
 The two-line insert above lands at 162, so it moves every later line of this file by two.
 Checked rather than assumed, because this file is cited by line number from inside the
