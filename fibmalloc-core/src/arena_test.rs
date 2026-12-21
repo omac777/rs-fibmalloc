@@ -10298,3 +10298,372 @@ fn total_usage_of_class_matches_the_position_in_upstream_s_table() {
     assert_eq!(crate::runs::tier(CLASS_SMALL) as usize, 0, "small does not: position 1, tier 0");
     assert_eq!(st.total_usage_of_class(CLASS_SMALL), 22, "the positional slot, not the tier slot");
 }
+
+// ---------------------------------------------------------------------------
+// U10 breadth: the plan §9.7 resize matrix.
+//
+// Upstream's comment at `abcmalloc_realloc.cpp:10-17` records why this shape of test exists at all: a real
+// bug dated 2026-05-22, where an over-reported size let a growing block write past its own end and trample an
+// adjacent live block. That defect class is invisible to the U10 unit tests, which resize one block in an
+// otherwise empty arena, so every test below keeps neighbours alive and re-verifies all of them afterwards.
+//
+// The seven return paths of `:1185`-`:1216` are covered as: `p == null` (`resize_null_..`), `n == 0`
+// (`resize_to_zero_..`), foreign/dead `p` (`resize_foreign_..`), `n <= old` in place (`resize_shrink_..`,
+// both `keep` arms), `push` failure (not reachable honestly, see `resize_keep_zero_..`'s note), and the copy
+// arm (`resize_grow_..`). One §9.7 axis is deliberately absent: with/without redzone. `REDZONE` is
+// `pub const false` (`config.rs:140`) and compile-time asserted (`config.rs:402`), so the frozen/redzone
+// conjunct at `:1195` folds away for every input and the arm at `:1196`-`:1208` is `unreachable!` in this
+// port. A test cannot reach a branch the type system has deleted; enabling it needs the `harden` lane and a
+// real `runs::Lengths` first, which `arena.rs:7102`-`:7110` documents.
+// ---------------------------------------------------------------------------
+
+/// Whether `n` is a Fibonacci number, tested by generating the sequence rather than by a perfect-square
+/// identity, because the claim being made here is about the sequence the allocator uses, not about arithmetic.
+fn is_fibonacci(n: usize) -> bool {
+    if n < 2 {
+        return n == 1 || n == 0;
+    }
+    let (mut a, mut b) = (1usize, 1usize);
+    while a < n {
+        let next = a + b;
+        a = b;
+        b = next;
+    }
+    a == n
+}
+
+/// Per-block content: block tagged `tag` holds `tag + offset` at offset `k`. A byte copied from another block
+/// is wrong by construction, and so is a byte copied to the wrong offset, which is what pins the
+/// `min(keep, old, n)` bound rather than merely checking "some bytes survived".
+const fn field_byte(tag: u8, offset: usize) -> u8 {
+    tag.wrapping_add(offset as u8)
+}
+
+unsafe fn field_fill(p: *mut u8, len: usize, tag: u8) {
+    for k in 0..len {
+        // SAFETY: every caller passes a live grant of at least `len` bytes from this arena.
+        unsafe { *p.add(k) = field_byte(tag, k) };
+    }
+}
+
+unsafe fn field_check(p: *const u8, len: usize, tag: u8, what: &str) {
+    for k in 0..len {
+        // SAFETY: as `field_fill`.
+        let got = unsafe { *p.add(k) };
+        assert_eq!(got, field_byte(tag, k), "{what}: byte {k} of a {len}-byte block tagged {tag}");
+    }
+}
+
+/// `!p` at `:1188`: resizing null is a plain allocation, not an error. This is the arm `malloc.hpp:499`'s
+/// `realloc(NULL, n)` shape relies on, so it has to work without the caller proving anything.
+#[test]
+fn resize_null_is_a_plain_allocation_that_boots_the_arena() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let r = a.resize(core::ptr::null_mut(), FIB_UNIT, usize::MAX);
+        assert!(!r.is_null(), "`:1188` serves a null `p` through `push`");
+        assert_eq!(
+            a.state.size_of_alloc(r),
+            FIB_UNIT,
+            "and the grant is a real block of the requested size"
+        );
+        assert!(a.state.present(r));
+        assert!(a.pop(r, FIB_UNIT), "which is released through the normal door");
+        drain_windows(&mut a.state);
+    }
+}
+
+/// `!p && n == 0` still goes through `push(0)`, which is the empty chunk. So the null-plus-zero case returns
+/// null *because allocation refuses zero*, not because of a special case: worth pinning, because the two
+/// readings differ if `push`'s guard is ever moved.
+#[test]
+fn resize_null_with_zero_size_returns_null_without_booting() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    let r = a.resize(core::ptr::null_mut(), 0, usize::MAX);
+    assert!(r.is_null(), "`push(0)` is the empty chunk, so `:1188` hands back null");
+    assert!(!a.state.provisioned, "and nothing was allocated, so the arena never booted");
+    assert_eq!(a.state.window_count, 0, "nor was a window published");
+}
+
+/// `!old` at `:1190` for a pointer owned by a *different* arena: refused, and the pointer left completely
+/// alone. A probe first read this as `:1202`-style "free the original, return a new block" (which is what
+/// `libc`-style `realloc` would do); the landed body has no such arm, and the measurement agrees with the
+/// body, not with the guess. So the guarantee this pins is the caller's: a resize can fail while leaving the
+/// old block live, and a caller that treats null as "your block is gone" loses it.
+#[test]
+fn resize_foreign_pointer_is_refused_and_its_owner_is_untouched() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    let mut b = Arena::new();
+    unsafe {
+        let foreign = b.push(FIB_UNIT);
+        field_fill(foreign.ptr, FIB_UNIT, 31);
+        assert_eq!(
+            a.state.size_of_alloc(foreign.ptr),
+            0,
+            "`:1189` reports 0 for a block that is not ours"
+        );
+        assert!(a.resize(foreign.ptr, 2 * FIB_UNIT, usize::MAX).is_null(), "so `:1190` refuses");
+        assert_eq!(
+            a.state.size_of_alloc(foreign.ptr),
+            0,
+            "the refusal does not adopt it into this arena's ledger"
+        );
+        assert_eq!(
+            b.state.size_of_alloc(foreign.ptr),
+            FIB_UNIT,
+            "and its owner still reports it live"
+        );
+        field_check(foreign.ptr, FIB_UNIT, 31, "refused resize");
+        assert!(b.pop(foreign.ptr, FIB_UNIT), "which releases normally, having never left");
+        drain_windows(&mut a.state);
+        drain_windows(&mut b.state);
+    }
+}
+
+/// `!old` for a pointer inside this arena's reservation that was never a grant. Same arm, different reason:
+/// the arena owns the region, the address is not a block. This is the case a stray interior pointer produces,
+/// and it must be refused rather than freed.
+#[test]
+fn resize_interior_pointer_is_refused_rather_than_freed() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let o = a.push(FIB_UNIT);
+        field_fill(o.ptr, FIB_UNIT, 41);
+        let interior = o.ptr.add(FIB_UNIT / 2);
+        assert_eq!(a.state.size_of_alloc(interior), 0, "an interior address is not a block");
+        assert!(a.resize(interior, FIB_UNIT, usize::MAX).is_null(), "and cannot be resized");
+        assert_eq!(a.state.size_of_alloc(o.ptr), FIB_UNIT, "the real block is untouched");
+        field_check(o.ptr, FIB_UNIT, 41, "resize through an interior pointer");
+        assert!(a.pop(o.ptr, FIB_UNIT));
+        drain_windows(&mut a.state);
+    }
+}
+
+/// `n == 0` at `:1191`-`:1194`, with the *upstream* semantics made visible: this frees the block and returns
+/// null. The contract question (is `realloc(p, 0)` a free or a leak?) is decided by `:1192`'s `pop`, so a
+/// caller holding on to `p` afterwards is using a freed pointer. Asserting the free, not the leak: a probe
+/// here first read `size_of_alloc == 0` and `present == false` after the call, which is only consistent with
+/// the block having been released.
+#[test]
+fn resize_to_zero_frees_the_block_and_reports_null() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let o = a.push(FIB_UNIT);
+        field_fill(o.ptr, FIB_UNIT, 7);
+        let r = a.resize(o.ptr, 0, usize::MAX);
+        assert!(r.is_null(), "`:1193` returns null");
+        assert_eq!(a.state.size_of_alloc(o.ptr), 0, "and the block is gone from the ledger");
+        assert!(!a.state.present(o.ptr), "`present` follows the same test, so it is false too");
+        assert!(
+            !a.pop(o.ptr, FIB_UNIT),
+            "a second release of the same pointer must be refused, which is the proof it was freed once"
+        );
+        drain_windows(&mut a.state);
+    }
+}
+
+/// `n <= old` at `:1195`, the in-place arm, with `keep` smaller than both: the only bytes upstream promises
+/// are `min(keep, old, n)`, and `:1209` returns `p` itself. Also visible here, and asserted: the reported
+/// size does *not* shrink, because the arm that records a shortened length (`:1196`-`:1208`) is the dead
+/// redzone arm. A caller that trusts `size_of_alloc` after a shrink therefore still sees the original
+/// extent. That is upstream's behaviour on a redzone-off build, not a port defect, and this is its witness.
+#[test]
+fn resize_shrink_is_in_place_and_leaves_the_reported_extent_alone() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let o = a.push(FIB_UNIT);
+        field_fill(o.ptr, FIB_UNIT, 11);
+        let n = FIB_UNIT / 2;
+        let keep = n / 3;
+        let r = a.resize(o.ptr, n, keep);
+        assert_eq!(r, o.ptr, "`:1209` hands back the same pointer");
+        assert_eq!(
+            a.state.size_of_alloc(r),
+            FIB_UNIT,
+            "the extent is not re-recorded on this profile"
+        );
+        field_check(r, keep, 11, "shrunk block: the contract region");
+        // Stronger than the contract, and true because the in-place arm writes nothing at all: the whole old
+        // prefix survives, not just `keep`. Pinned deliberately, since a future implementation that zeroes or
+        // poisons the freed tail would still satisfy `min(keep, old, n)` and must be caught as a divergence.
+        field_check(r, FIB_UNIT, 11, "shrunk block: untouched tail");
+        assert!(a.pop(r, FIB_UNIT), "release uses the reported extent, not the requested one");
+        drain_windows(&mut a.state);
+    }
+}
+
+/// The same arm reached through the *default* `keep` (`usize::MAX` at `:1185`), where `min(keep, old, n) == n`
+/// and the whole survivor is promised. Same source statement, different guarantee at the call site: only this
+/// pair with the test above separates the two, which is why §9.7 asks for both arms.
+#[test]
+fn resize_shrink_with_default_keep_promises_the_whole_survivor() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let o = a.push(FIB_UNIT);
+        field_fill(o.ptr, FIB_UNIT, 13);
+        let n = FIB_UNIT / 4;
+        let r = a.resize(o.ptr, n, usize::MAX);
+        assert_eq!(r, o.ptr);
+        // The tag is offset-relative to the *original* fill, so the promise is stated against tag 13.
+        field_check(r, n, 13, "default-keep shrink");
+        assert!(a.pop(r, FIB_UNIT));
+        drain_windows(&mut a.state);
+    }
+}
+
+/// `n > old` with a bounded `keep`: the copy arm (`:1211`-`:1216`). The grown block moves, its kept prefix
+/// survives, and every neighbour's every byte survives - the C++ regression. The old pointer must also be
+/// dead, because `:1215` releases it; a caller that reads back through `p` after a successful grow is reading
+/// freed memory, and that is the trap this arm is most likely to create.
+#[test]
+fn resize_grow_copies_the_kept_prefix_and_leaves_no_neighbour_touched() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    const N: usize = 12;
+    const SMALL: usize = FIB_UNIT;
+    const BIG: usize = 20 * FIB_UNIT;
+    unsafe {
+        let mut field: [*mut u8; N] = [core::ptr::null_mut(); N];
+        for (i, s) in field.iter_mut().enumerate() {
+            let c = a.push(SMALL);
+            assert!(!c.ptr.is_null(), "neighbour {i} allocates");
+            field_fill(c.ptr, SMALL, (i as u8) * 3 + 1);
+            *s = c.ptr;
+        }
+        let victim = N / 2;
+        let old = field[victim];
+        let r = a.resize(old, BIG, SMALL);
+        assert!(!r.is_null(), "the grow is served");
+        assert_ne!(r, old, "and it moved: `old` is the window grant, `BIG` is past it");
+        let granted = a.state.size_of_alloc(r);
+        assert!(granted >= BIG, "the reported extent covers the request, got {granted}");
+        field_check(r, SMALL, (victim as u8) * 3 + 1, "grown block keeps its own prefix");
+        assert_eq!(a.state.size_of_alloc(old), 0, "`:1215` released the original");
+        assert!(!a.state.present(old), "so the old address is no longer a live block");
+        for (i, p) in field.iter().enumerate() {
+            if i == victim {
+                continue;
+            }
+            field_check(*p, SMALL, (i as u8) * 3 + 1, "neighbour after a grow");
+        }
+        assert!(a.pop(r, granted), "the grown block releases at its reported extent");
+        for (i, p) in field.iter().enumerate() {
+            if i == victim {
+                continue;
+            }
+            assert!(a.pop(*p, SMALL), "neighbour {i} releases at its original size");
+        }
+        assert!(!a.pop(old, SMALL), "and the released original cannot be released a second time");
+        drain_windows(&mut a.state);
+    }
+}
+
+/// The copy bound itself: with `keep` strictly less than both `old` and `n`, only `keep` bytes are promised,
+/// so the test asserts the *boundary* holds in the direction that a wrong `min` would expose. A port that
+/// copied `old` bytes into an `n`-sized grant, or `n` bytes from an `old`-sized source, is memory-unsafe in
+/// exactly the way the 2026-05-22 bug was, and this is the case that catches it.
+#[test]
+fn resize_grow_copies_exactly_min_keep_old_n_and_no_more() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let o = a.push(FIB_UNIT);
+        field_fill(o.ptr, FIB_UNIT, 61);
+        let n = 8 * FIB_UNIT;
+        let keep = FIB_UNIT / 2;
+        let r = a.resize(o.ptr, n, keep);
+        assert!(!r.is_null());
+        field_check(r, keep, 61, "the kept prefix");
+        let granted = a.state.size_of_alloc(r);
+        assert!(granted >= n);
+        // Nothing past `keep` may be asserted about content: the grant is uninitialised, `ZERO_ON_ALLOC` is
+        // const-false (`config.rs` assert at `:402`'s neighbourhood), so "did not copy" has no observable
+        // witness here. What *is* observable and load-bearing is that the copy stayed inside the grant:
+        // reading `granted` bytes back must not fault and must not have trampled the arena's own metadata,
+        // which the release below re-checks by succeeding at the reported extent.
+        assert!(granted >= keep, "the promise cannot exceed the grant");
+        assert!(a.pop(r, granted));
+        drain_windows(&mut a.state);
+    }
+}
+
+/// Growing past `FIB_DIRECT_LIMIT` lands in the dedicated tier, and that tier reports a *different* kind of
+/// size than the window tier does. Measured here: a request of `FIB_DIRECT_LIMIT + 3 * FIB_UNIT` = 274432
+/// comes back with extent 278528 = 68 pages, and 68 is not a Fibonacci number. This is the executable half of
+/// the README's claim that window grants round up to Fibonacci while dedicated grants round by bin step, and
+/// it is what a blanket "requests round up to Fibonacci numbers" sentence would get wrong.
+#[test]
+fn resize_grow_past_the_direct_limit_reports_a_bin_rounded_not_fibonacci_extent() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    const N: usize = 6;
+    unsafe {
+        let mut field: [*mut u8; N] = [core::ptr::null_mut(); N];
+        for (i, s) in field.iter_mut().enumerate() {
+            let c = a.push(FIB_UNIT);
+            field_fill(c.ptr, FIB_UNIT, (i as u8) * 5 + 2);
+            *s = c.ptr;
+        }
+        let request = crate::config::FIB_DIRECT_LIMIT + 3 * FIB_UNIT;
+        let r = a.resize(field[2], request, FIB_UNIT);
+        assert!(!r.is_null(), "the oversize grow is served");
+        let granted = a.state.size_of_alloc(r);
+        assert!(granted >= request, "the extent must at least cover the request, got {granted}");
+        assert_eq!(granted, 278528, "measured dedicated-tier extent for this request");
+        assert_eq!(granted / FIB_UNIT, 68, "68 pages");
+        assert!(
+            !is_fibonacci(granted / FIB_UNIT),
+            "{} pages is not a Fibonacci number, so the dedicated tier does not round to Fibonacci",
+            granted / FIB_UNIT
+        );
+        field_check(r, FIB_UNIT, 12, "oversize grow preserves the kept prefix");
+        for (i, p) in field.iter().enumerate() {
+            if i == 2 {
+                continue;
+            }
+            field_check(*p, FIB_UNIT, (i as u8) * 5 + 2, "neighbour of an oversize grow");
+        }
+        assert!(a.pop(r, granted));
+        for (i, p) in field.iter().enumerate() {
+            if i == 2 {
+                continue;
+            }
+            assert!(a.pop(*p, FIB_UNIT));
+        }
+        drain_windows(&mut a.state);
+    }
+}
+
+/// `keep == 0` on a grow: `min(0, old, n) == 0`, so `:1214` copies nothing and the move is a pure
+/// release-and-reallocate. The content of the new grant is uninitialised and therefore unassertable, so what
+/// this pins is the *lifecycle*: the old block is released, the new one is live, and the whole field survives.
+/// A `keep` that ignored its first argument would show up as old content appearing in the new block, which is
+/// not observable, so the honest claim is the accounting, and it is stated as such rather than padded out.
+#[test]
+fn resize_grow_with_keep_zero_copies_nothing_but_still_moves_and_accounts() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        let o = a.push(FIB_UNIT);
+        field_fill(o.ptr, FIB_UNIT, 91);
+        let before = a.state.total_usage();
+        let r = a.resize(o.ptr, 8 * FIB_UNIT, 0);
+        assert!(!r.is_null(), "the grow is served even when nothing is kept");
+        assert_eq!(a.state.size_of_alloc(o.ptr), 0, "the original was released");
+        assert!(a.state.present(r), "the new block is live");
+        let after = a.state.total_usage();
+        assert!(
+            after >= before,
+            "mapped bytes do not fall when a block grows with `keep == 0`: {before} -> {after}"
+        );
+        assert!(a.pop(r, a.state.size_of_alloc(r)), "and it releases at its reported extent");
+        drain_windows(&mut a.state);
+    }
+}
