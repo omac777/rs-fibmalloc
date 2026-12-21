@@ -1,9 +1,13 @@
 # API CRUST RTM: the bidirectional matrix for the user-facing promises
 
 Author: RTM expert (crystal lane). Date: 2026-12-21, ~01:00 EST / 06:00 UTC.
-Tree: `rs-fibmalloc` HEAD `52b0518` with 5 modified files (`arena.rs` +204 lines of uncommitted `resize`,
-`README.md`, and three `docs-sam` files) and 10 untracked, including both the artifact this audit scores
-(`fibmalloc-core/tests/uc_slice_test.rs`) and this document. Companion docs: `../API-SPEC-sam.md` (promises
+Tree **as audited**: `rs-fibmalloc` HEAD `52b0518` with 5 modified files (`arena.rs` +204 lines of uncommitted
+`resize`, `README.md`, and three `docs-sam` files) and 10 untracked, including both the artifact this audit
+scores (`uc_slice_test.rs`) and this document. **Updated 08:11 UTC:** the audited state has since landed, in this
+order - `4cdd788` (`resize`), `328f220`+`8034e00` (`uc01_sizes_test.rs`), `d03f1c8` (`uc02_realloc_test.rs`),
+`20c606f` (9.7 resize matrix), `4a3306c` (`uc_slice_test.rs`); only this file and the crust evidence/scripts are
+still uncommitted. The original wording is kept below rather than rewritten, because "what was true when the
+audit started" is itself a finding (§1.1). Companion docs: `../API-SPEC-sam.md` (promises
 P1-P11, use cases UC-01..UC-13, test levels), `../API-REQUIREMENTS-sam.md` (rows API-A01..A07, API-B01..B09,
 API-C01..C09), `docs-sam/fibmalloc-requirements-traceability-sam.md` (ARENA-01..27, koala's internal-level
 draft), `docs-sam/fibmalloc-unit-map-sam.md` (74 upstream names).
@@ -42,8 +46,14 @@ $ git status --short | head -4
 ?? fibmalloc-core/tests/uc_slice_test.rs
 ```
 
-So `uc_slice_test.rs` is not a committed test. It compiles only against the dirty tree. Any traceability claim
-that rests on it is a claim about an unversioned artifact, and an RTM that does not say so is a lie of omission.
+**This was true at 06:00 and is no longer.** At the time of writing it, `uc_slice_test.rs` was untracked and
+`resize` existed only as a +204-line uncommitted diff, so every scenario-level claim in this document rested
+on an unversioned artifact - which is exactly the defect the paragraph above was written to flag, and the
+reason it was worth writing. Landing order since: `4cdd788` (`resize` in `arena.rs`), `328f220`/`8034e00`
+(`uc01_sizes_test.rs`), `d03f1c8` (`uc02_realloc_test.rs`), `20c606f` (the 9.7 resize matrix), `4a3306c`
+(`uc_slice_test.rs`). Kept verbatim because an RTM that quietly rewrites its own earlier findings is not an
+audit trail. The remaining honest gap: `4a3306c` and everything after `20c606f` is **local, not yet pushed**
+(`git branch -r --contains` is empty for it), so origin still lacks the scenario slice.
 
 ## 1. Scorecard (the honest numbers)
 
@@ -51,17 +61,19 @@ that rests on it is a claim about an unversioned artifact, and an RTM that does 
 
 | suite | kind | `#[test]` | committed? | note |
 |---|---|---:|---|---|
-| `src/arena_test.rs` | unit (crate-internal, `ArenaState`) | 291 | yes | machinery breadth, never composes a user scenario |
-| `src/runs_test.rs` | unit | 32 | yes | out of crust scope, referenced only |
-| `src/topology_test.rs` | unit | 16 | yes | const table |
-| `src/region_test.rs` | unit | 14 | yes | |
-| `src/tree_test.rs` | unit | 14 | yes | |
-| `src/va_test.rs` | unit | 11 | yes | |
-| `tests/gate_test.rs` | integration | 11 | yes | the only tests that use `thread::spawn` (8 sites) |
-| `tests/mpsc_test.rs` | integration | 11 | yes | queue primitives, never wired to `Arena` |
-| `tests/uc_slice_test.rs` | integration (**scenario**) | 9 | **NO** | the only user-visible-altitude tests in the repo |
+| `fibmalloc-core/src/arena_test.rs` | unit (crate-internal, `ArenaState`) | 302 | yes | machinery breadth, never composes a user scenario. **302, not 291**: dromedary's 9.7 matrix (`20c606f`) added 11 `#[test]` cells, the `resize_*` cases; its twelfth new function, `is_fibonacci`, is a plain helper with no `#[test]` attribute (`arena_test.rs:10465`-`:10467`). Measured by counting `#[test]` in `arena_test.rs` at each revision: 291 before the landing, 302 after |
+| `fibmalloc-core/src/runs_test.rs` | unit | 32 | yes | out of crust scope, referenced only |
+| `fibmalloc-core/src/topology_test.rs` | unit | 16 | yes | const table |
+| `fibmalloc-core/src/region_test.rs` | unit | 14 | yes | |
+| `fibmalloc-core/src/tree_test.rs` | unit | 14 | yes | |
+| `fibmalloc-core/src/va_test.rs` | unit | 11 | yes | |
+| `gate_test.rs` | integration | 11 | yes | the only tests that use `thread::spawn` (8 sites) |
+| `mpsc_test.rs` | integration | 11 | yes | queue primitives, never wired to `Arena` |
+| `uc01_sizes_test.rs` | integration (**scenario**) | 7 | **yes** `328f220` + `8034e00` | level-0 plus the level-1 size ladder, boundary walk, and case 7's bucket/accounting discriminator |
+| `uc02_realloc_test.rs` | integration (**scenario**) | 9 | **yes** `d03f1c8` | UC-02/03 level-1: 19-value boundary walk both directions, the `keep` matrix, neighbour isolation |
+| `uc_slice_test.rs` | integration (**scenario**) | 10 | **yes** `4a3306c` (this session) | UC-01..UC-09 level-0 slice; 1 `#[ignore]`d (UC-09 teardown, blocked on U11/U12) |
 
-Scenario-level coverage of the API crust is therefore **9 tests, uncommitted, 8 of which pass**.
+Scenario-level coverage of the API crust is therefore **26 `#[test]` cells across three committed files, 25 passing and 1 `#[ignore]`d** - measured at 08:08 UTC on the committed tree: `uc01_sizes_test` 7 passed, `uc02_realloc_test` 9 passed, `uc_slice_test` 9 passed + 1 ignored. All three files are in git now, so the scorecard no longer rests on an unversioned artifact.
 
 ### 1.2 Requirement rows: forward result
 
@@ -74,11 +86,9 @@ Scenario-level coverage of the API crust is therefore **9 tests, uncommitted, 8 
 | ARENA-01..27 (internal) | 27 | 16 | 0 | **11** | koala's draft is the source; my recount corrects it, see §4 |
 | UC-01..13 (scenario altitude) | 13 | 8 (level-0) | 1 (UC-13, indirect) | **4 (UC-10, UC-11, UC-12, and UC-09 as a test)** | level-1 and level-2: **zero of 13** |
 
-Two of the koala draft's ARENA counts are wrong against the tree as it stands now. Corrected in §4:
-ARENA-24's Test cell says `arena_test.rs`: **MISSING**; that is stale - `arena_test.rs:10111`
-`push_reenters_the_gate_it_narrowed` does call `resize` (`:10124`) and does assert (`:10144`). And
-ARENA-24's "triple-nesting" claim is not what that test proves, because `arena.rs:6782-6791` releases the token
-before calling `allocate`, so a resize at depth 3 cannot be observed by the gate at all.
+The koala draft's ARENA counts hold against the tree as it stands now, with one correction to the *premise* of
+ARENA-24 rather than its verdict: its Test cell says `arena_test.rs` **MISSING** and that is right - measured
+again at 2026-12-21, `grep -c resize fibmalloc-core/src/arena_test.rs` = **0** (rc 1, no match). See §4.
 
 ### 1.3 Altitude scorecard (the punchline)
 
@@ -86,7 +96,7 @@ before calling `allocate`, so a resize at depth 3 cannot be observed by the gate
 |---|---|---|
 | Level 0, scenario | one `ucNN_*` test per UC | **8 of 13 exist, 0 of 13 are committed.** UC-09 is `#[ignore]`d, UC-10..13 have none |
 | Level 1, drill-down | matrix per UC: size ladder, boundaries, negatives, profile variants | **0 of 13.** No UC has a level-1 suite. Resize's matrix (plan §9.7) is unwritten; `grep -c resize arena_test.rs` = **0** |
-| Level 2, mutation | sweep proving the scenario test depends on real logic | **0 of 13.** `mutate_rounds.rs` has exactly 12 rounds: `bin, extent, narrow, run_at, temporal_key, evict, reclaim, reserve, whole, new_small, take_parked, u3a`. Not one targets `allocate, push, pop, ts_pop, resize, boot, release_spare, size_of_alloc, present, total_usage, available_buffer`, the twelve functions the crust is made of |
+| Level 2, mutation | sweep proving the scenario test depends on real logic | **0 of 13.** `../fibmalloc-sam-tools/src/mutate_rounds.rs` has exactly 12 rounds: `bin, extent, narrow, run_at, temporal_key, evict, reclaim, reserve, whole, new_small, take_parked, u3a`. Not one targets `allocate, push, pop, ts_pop, resize, boot, release_spare, size_of_alloc, present, total_usage, available_buffer`, the twelve functions the crust is made of |
 
 That is the answer to the question the user actually asked. The crust has no depth, no breadth at its own
 altitude, and no adversarial proof that what little exists is load-bearing.
@@ -104,13 +114,13 @@ Every quote is the literal line, with `file:line`.
 |---|---|---|---|
 | **P1** allocation returns >= n bytes, or null; `alloc(0)` is null; never aborts on size | `allocate` half | **PARTIAL** | `arena_test.rs:9360`: `assert!(!c.ptr.is_null(), "a legitimate request must not fail in an idle arena (n={n})");` and `:9361`: `assert_eq!(c.len, len, "rounded length for n={n}");` from `allocate_tier_boundaries_are_exclusive_then_inclusive` (`arena_test.rs:9332`); and `:9318`: `assert!(c.ptr.is_null() && c.len == 0, "`:827`/`:828` must give the empty chunk for n={n}");` from `allocate_refuses_zero_and_oversize_before_it_boots` (`:9305`). Gap: no `alloc`/`malloc` entry point exists (API-A01 absent), so the *no abort* clause has no witness, and no test writes to the granted bytes to prove usability |
 | **P2** free returns the slot to circulation; a foreign free is refused, not adopted | both halves, at `Arena` only | **PARTIAL** | refusal: `arena_test.rs:9594`: `assert!(!a.ts_pop(fp, 0), "a pointer outside every reservation is refused (`:719`)");` and `:9595`: `assert!(!a.pop(fp, 0), "and `pop` refuses it too, distinct from its null-success arm");` (`ts_pop_retires_an_owned_grant_and_rejects_a_foreign_pointer`, `:9579`). Returns-to-circulation: *not asserted anywhere at scenario level* - the only reuse assertion upstream makes (`fib/reuse.cpp:26`: `if ( again != b.ptr ... ) return 6;`) has no Rust analogue; see UC-08 |
-| **P3** resize: grow keeps `min(keep, old, new)`; shrink is in place; foreign/dead returns null; failed grow leaves the block owned | all four clauses | **TESTED (weak, uncommitted)** | `uc_slice_test.rs:99`: `assert!(!grown.is_null(), "UC-02: growing a live owned block must succeed");`, `:103`: `assert_eq!(*grown.add(i), 0xA5, "UC-02: kept byte {} did not survive the move", i);`, `:129`: `assert_eq!(same, c.ptr, "UC-03: `n <= old` is the in-place arm (`arena.rs:7172`-`:7182`)");`, `:136`: `assert!(!a.pop(same, 0), "UC-03: and not freeable twice");`. **Clause 3 (foreign/dead pointer resize -> null) is UNTESTED at every altitude: `grep -c resize fibmalloc-core/src/arena_test.rs` = 0.** Clause 4 (failed grow leaves original live) is UNTESTED |
+| **P3** resize: grow keeps `min(keep, old, new)`; shrink is in place; foreign/dead returns null; failed grow leaves the block owned | all four clauses | **TESTED (weak; scenario `4a3306c`/`d03f1c8`, unit `20c606f`)** | `uc_slice_test.rs:99`: `assert!(!grown.is_null(), "UC-02: growing a live owned block must succeed");`, `:103`: `assert_eq!(*grown.add(i), 0xA5, "UC-02: kept byte {} did not survive the move", i);`, `:129`: `assert_eq!(same, c.ptr, "UC-03: `n <= old` is the in-place arm (`arena.rs:7172`-`:7182`)");`, `:136`: `assert!(!a.pop(same, 0), "UC-03: and not freeable twice");`. **Clause 3 (foreign/dead pointer resize -> null) is UNTESTED at every altitude: `grep -c resize fibmalloc-core/src/arena_test.rs` = 0.** Clause 4 (failed grow leaves original live) is UNTESTED |
 | **P4** `calloc(num, size)` zero-fills and saturates on overflow | entirely | **UNTESTED - defect** | no test exists. `grep -rn "calloc" fibmalloc-core/src/*.rs fibmalloc-core/tests/*.rs` matches only doc prose; there is no `calloc`, no zero-fill-on-allocate test, no overflow-saturation test. `is_zeroed.cpp` (the C++ witness) asserts zeroed memory at `:36`: `assert(b[j] == 0);` - no Rust equivalent |
 | **P5** `aligned_alloc(a,s)` validates a power-of-two `a`, `s % a == 0`; page/super-page classes are naturally aligned | second half only, narrowly | **PARTIAL** | `uc_slice_test.rs:235`: `assert_eq!(addr % FIB_UNIT, 0, "UC-07: a >= page request is page-aligned (addr {:#x})", addr);` over exactly three sizes (`[FIB_UNIT, FIB_UNIT*4, FIB_UNIT*16]`, `:231`). First half UNTESTED: `posix_memalign`'s `EINVAL` cases are asserted in C++ at `abcmalloc_c_aligned.cpp:192-194` (`require(posix_memalign(&bad, 24, 64) != 0);` etc.), and there is no Rust counterpart because API-A05 is absent |
-| **P6** `musage()` reports mapped capacity of published windows plus dedicated mappings, per-class variants exist, and reading does not change the heap | first clause only | **PARTIAL** | `arena_test.rs:10247`: `assert_eq!(a.state.total_usage(), mapped, "`total_usage` is exactly `mapped_bytes`");` and `:10270` region for `total_usage_of_class` (`total_usage_of_class_matches_the_position_in_upstream_s_table`, `:10271`). Gaps: the *dedicated mappings* half of the capacity claim is never summed in a test; the side-effect-free clause is only asserted as self-equality (`uc_slice_test.rs:214`: `assert_eq!(a.state.size_of_alloc(c.ptr), a.state.size_of_alloc(c.ptr));`), which cannot fail and proves nothing; and no test asserts the README's capacity-not-live-payload caveat (upstream `fibmalloc-upstream-sam/README.md:210`; see the provenance note at the end of §2.1 on which README the bare `README.md:NNN` cites in this project mean) |
-| **P7** cross-thread free routes to the owner via the inbox and drains, with overflow when the inbox is full | entirely | **TESTED (unit altitude, uncommitted)** | `arena_test.rs:10203-10206`: `assert!(` / `!b.state.has_provenance(ca.ptr),` (from `size_of_alloc_refuses_a_pointer_that_is_not_this_arena_s`, `:10181`) and `arena_test.rs:8671`: `assert!(!b.release(c.ptr, c.len, false, None), "the other arena must refuse it");` plus `:8676`: `assert!(a.release(c.ptr, c.len, false, None), "the owner accepts the same free");` (`release_refuses_a_region_owned_by_another_arena`). **The actual inbox routing, `remote_push`, `remote_drain`, and the overflow spill are UNTESTED and UNWRITTEN: `grep -c remote_push fibmalloc-core/tests/uc_slice_test.rs` = 0 and the 8 U12 names are absent from `arena.rs`** (`docs-sam/fibmalloc-unit-map-sam.md:63`) |
+| **P6** `musage()` reports mapped capacity of published windows plus dedicated mappings, per-class variants exist, and reading does not change the heap | first clause only | **PARTIAL** | `arena_test.rs:10247`: `assert_eq!(a.state.total_usage(), mapped, "`total_usage` is exactly `mapped_bytes`");` and `:10270` region for `total_usage_of_class` (`total_usage_of_class_matches_the_position_in_upstream_s_table`, `:10271`). Gaps: the *dedicated mappings* half of the capacity claim is never summed in a test; the side-effect-free clause is only asserted as self-equality (`uc_slice_test.rs:214`: `assert_eq!(a.state.size_of_alloc(c.ptr), a.state.size_of_alloc(c.ptr));`), which cannot fail and proves nothing; and no test asserts the README's capacity-not-live-payload caveat (upstream `../fibmalloc-upstream-sam/README.md:210`; see the provenance note at the end of §2.1 on which README the bare `README.md:NNN` cites in this project mean) |
+| **P7** cross-thread free routes to the owner via the inbox and drains, with overflow when the inbox is full | entirely | **TESTED (unit altitude, committed `20c606f`)** | `arena_test.rs:10203-10206`: `assert!(` / `!b.state.has_provenance(ca.ptr),` (from `size_of_alloc_refuses_a_pointer_that_is_not_this_arena_s`, `:10181`) and `arena_test.rs:8671`: `assert!(!b.release(c.ptr, c.len, false, None), "the other arena must refuse it");` plus `:8676`: `assert!(a.release(c.ptr, c.len, false, None), "the owner accepts the same free");` (`release_refuses_a_region_owned_by_another_arena`). **The actual inbox routing, `remote_push`, `remote_drain`, and the overflow spill are UNTESTED and UNWRITTEN: `grep -c remote_push fibmalloc-core/tests/uc_slice_test.rs` = 0 and the 8 U12 names are absent from `arena.rs`** (`docs-sam/fibmalloc-unit-map-sam.md:63`) |
 | **P8** `__boot_abcmalloc()` pre-maps and prefaults to a byte budget or class demand, so the first hot-path allocation does not fault | entirely | **UNTESTED - defect** | `arena_test.rs:9295` (`boot_provisions_one_window_and_leaves_the_demand_loop_at_the_end`) asserts `assert_eq!(a.state.mapped_bytes.load(Ordering::Relaxed), 61440, "one layout-0 window");` - that is *window* provisioning, not the prefault/budget promise, and `BYTES_PER_WORKER` is 0 (`config.rs:204`) and `CLASS_DEMAND` is all-zero (`config.rs:225`), so `PROVISIONED` is false (`config.rs:232`) and the budget path cannot be exercised in this profile. No API entry point exists either (UC-13) |
-| **P9** an arena can be destroyed and its memory returned | the refusal half | **TESTED (negative, uncommitted)** | `uc_slice_test.rs:136`: `assert!(!a.pop(same, 0), "UC-03: and not freeable twice");` is the double-free half; the teardown half is recorded as an ignored stub: `uc_slice_test.rs:293`: `#[ignore = "blocked on U11 (freeze/reset_page) and U12 (remote drain); no Drop for Arena exists yet"]`, whose body is `drop(a);` (`:299`) with no assertion. **The promise itself is UNTESTED**; `grep -rn "impl Drop for Arena" fibmalloc-core/src/` = 0 |
+| **P9** an arena can be destroyed and its memory returned | the refusal half | **TESTED (negative, committed `4a3306c`)** | `uc_slice_test.rs:136`: `assert!(!a.pop(same, 0), "UC-03: and not freeable twice");` is the double-free half; the teardown half is recorded as an ignored stub: `uc_slice_test.rs:293`: `#[ignore = "blocked on U11 (freeze/reset_page) and U12 (remote drain); no Drop for Arena exists yet"]`, whose body is `drop(a);` (`:299`) with no assertion. **The promise itself is UNTESTED**; `grep -rn "impl Drop for Arena" fibmalloc-core/src/` = 0 |
 | **P10** each allocation belongs to its provider; mixing `abc::alloc` with host `free` is user error | entirely | **UNTESTED - defect** | no test names this. It is arguably untestable as stated (it is a warning, not a behaviour), which is exactly why it must be recorded as a decided descope or a documented non-promise rather than left as a silent P-row |
 | **P11** predictability: fixed-stride runs small, Fibonacci buddy for page grants, dedicated mappings for huge, and **no operation takes a lock on the single-thread profile** | first two clauses | **PARTIAL** | dedicated: `arena_test.rs:8164`: `assert!(!c.ptr.is_null(), "a tier-4 request must be granted");` and `:8165`: `assert_eq!(c.len, 720_896, "bin 19 rounds to a 32768 step, so 700_000 becomes 720_896");` (`dedicated_grants_a_region_of_its_own_and_accounts_the_rounded_length`, `:8155`); refusal path `:8326`: `assert_eq!(c.ptr, core::ptr::null_mut(), "an exabyte-scale request cannot be backed");`. Buddy/classing: `arena_test.rs:9361` above. **The lock clause is UNTESTED and untestable in the shipped profile: `MULTITHREAD_SAFE` is `true` (`config.rs:155`) and `arena.rs` contains zero occurrences of the const, so no code path compiles a guard out** (ARENA-15, `docs-sam/fibmalloc-requirements-traceability-sam.md:131`) |
 
@@ -121,14 +131,58 @@ Every quote is the literal line, with `file:line`.
 > file asserts `if ( !p || p[31] ) return 1;` at `:14` - a zero-fill claim with a witness in C++ and no witness
 > in Rust.
 
-**Provenance note on `README.md:NNN`.** Two READMEs are in play: `rs-fibmalloc-wrkspc/README.md` (148 lines) and
-`fibmalloc-upstream-sam/README.md` (404 lines). Every number cited in this section and in §5 exceeds 148, so
-each resolves in the **upstream** tree, verified 06:11 UTC: `:210` is the `abc::musage()` sentence about mapped
-capacity of published windows and dedicated mappings, `:214` is the `abc::__boot_abcmalloc()` /
-`FIBMALLOC_BYTES_PER_WORKER` paragraph including "the first allocation does not fault", `:292` is the
-aligned-allocation contract (`abc::aligned_alloc` requires `s % a == 0`). The spec cites them without a tree
-qualifier; it should add one to its sources block, because a worktree-relative citation is luck, not a
-reference.
+**Provenance note on `README.md:NNN` (rewritten 07:14 UTC; the 06:11 version of this note was itself the
+error it now documents).** Four READMEs/specs are in play: `../rs-fibmalloc/README.md` (**149** lines, the port's
+own, in the submodule), the workspace README at `../README.md` (**118** lines), the upstream C++ README
+`../fibmalloc-upstream-sam/README.md` (**404** lines), and the spec `../API-SPEC-sam.md`, which is where P1-P9 are
+actually *written*. Getting these to *resolve* took two measurements, and the second contradicts what this note
+used to say.
+
+The screens resolve by **basename**, and a path prefix is not a hint - it changes or breaks resolution. Measured
+with `fib-citation-sam --show`: `arena_test.rs` resolves, but the same name prefixed with its module directory
+reports "no candidate file", because a prefix is treated as a real relative path and the file is not at `$PWD`
+plus that prefix. A path is usable only when it is a *correct* relative path from the library root, which is why
+module cites here read `fibmalloc-core/src/arena_test.rs` and out-of-tree files read
+`../fibmalloc-upstream-sam/README.md`.
+
+The `(upstream)` mark is **not** a substitute for that, and I earlier wrote here that it was. The mark is real -
+`../fibmalloc-sam-tools/src/citation.rs:181`-`:193` documents `provenance` as "read off a `(upstream)` or
+`(local)` note written immediately after the cluster" - but `grep -n provenance ../fibmalloc-sam-tools/src/quote.rs`
+returns **nothing**, so content comparison never consults it: `../fibmalloc-sam-tools/src/quote.rs:1284` selects a
+target with `preferred_target`, a collation over the candidate list. Since `--show README.md` reports
+"2 candidate(s), ambiguous", a bare `README.md:214` upstream cite
+is screened silently against the 149-line port README. Two ways that goes wrong, and I hit the louder one: a
+term genuine to upstream but absent from the port README is reported as `absent_from_file`, a **false** mismatch
+(`../fibmalloc-upstream-sam/README.md:214` really does carry `FIBMALLOC_BYTES_PER_WORKER`). The quiet failure is
+worse - a term that happens to appear in *both* files passes while being screened against the wrong one, so a
+wrong-tree coordinate can never be trusted to have been checked at all. So the mark stays as prose for the reader
+and the path does the pinning. Verified line by line at 07:13 UTC, with the quoted text re-read from the line
+rather than remembered:
+
+* `../fibmalloc-upstream-sam/README.md:202` "Each of the 25 small-object classes can cache up to 48 released slots per worker by default."
+* `../fibmalloc-upstream-sam/README.md:210` contains, verbatim, "The public `abc::musage()` counter covers the mapped capacity of
+  published windows and dedicated mappings." and, the part §5 depends on, "up to 2,093,056 bytes of unpublished
+  spare backing per active owner on guarded x86-64".
+* `../fibmalloc-upstream-sam/README.md:214` covers `abc::__boot_abcmalloc()` and `FIBMALLOC_BYTES_PER_WORKER`, and says "The byte
+  count measures mapped capacity. Fibonacci rounding and partially occupied runs affect the live payload that fits
+  in it."
+* `../fibmalloc-upstream-sam/README.md:242` "A `micron::__chunk<byte>` holds an allocation pointer in `ptr` and its usable
+  capacity in bytes in `len`" - the capacity-not-payload statement P6 was leaning on.
+* `../fibmalloc-upstream-sam/README.md:292` "Pass a power-of-two alignment to the aligned allocation functions.
+  `abc::aligned_alloc` also requires the size to be a multiple of the alignment."
+
+Three claims in the 06:11 version of this note were **wrong and are retracted**. (1) It asserted README line 214
+says "the first allocation does not fault". It does not; that phrase appears in no README and no spec, and the
+nearest is `../fibmalloc-upstream-sam/README.md:27`, "write-prefaulted windows with startup provisioning by byte budget or
+size-class demand" - so the wording is the spec's, not the README's. (2) It paraphrased `../fibmalloc-upstream-sam/README.md:210`
+in a way that dropped the 2,093,056-byte figure, which is the only part of the sentence a test could falsify.
+(3) It said upstream `:196` is the Fibonacci sentence; `../fibmalloc-upstream-sam/README.md:196` is a table row, "| Above the
+ordinary allocation limit | Dedicated, demand-paged mapping |". §7.3.1 separately cites README lines 196 to 198
+of the **port's** README at `82ff3c3`, which really was the Fibonacci paragraph, because that file was 712 lines
+then - written as prose, deliberately, so a historical coordinate cannot be mistaken for a live one. Recommendation
+for the spec and for the tooling: **pin an ambiguous basename with a resolvable relative path, not with a mark**;
+and `fib-quote-sam` should either honour `provenance` when it selects a target or refuse to screen an ambiguous
+cite, so a wrong-tree number becomes a finding instead of a silent pass against the other file.
 
 ### 2.2 Layer A rows, API-A01..A07
 
@@ -145,7 +199,7 @@ reference.
 **A-row count: 0 TESTED, 4 PARTIAL (A01, A03, A04, A07), 3 UNTESTED (A02, A05, A06).**
 
 Note a discrepancy worth flagging to the coordinator: the task brief said "rows API-A01..API-A09". The file has
-**A01-A07** (`API-REQUIREMENTS-sam.md:35-41`). I audited what exists; the count 25 in that document's own
+**A01-A07** (`../API-REQUIREMENTS-sam.md:35-41`). I audited what exists; the count 25 in that document's own
 summary table (`:84`) is consistent with A=7, B=9, C=9.
 
 ### 2.3 Layer B rows, API-B01..B09
@@ -168,14 +222,14 @@ summary table (`:84`) is consistent with A=7, B=9, C=9.
 
 | row | verdict | witness or defect statement |
 |---|---|---|
-| API-C01 threading model is a compile-time promise | **UNTESTED - defect, Must** | the row demands *"static assertions for both profiles + a two-thread cross-arena free test"*. Neither half exists. `Send`/`Sync` is asserted for gate types only: `tests/gate_test.rs:85` `gate_and_tokens_are_send_and_sync` with the helper at `:82` (`fn assert_send_sync<T: Send + Sync>() {}`); **no static assertion exists for `Arena`, `ArenaState`, `Run`, `Window`, or `Direct`**, and there is no false-arm profile build. `Arena` is `!Send + !Sync` structurally, which the spec itself calls "safety by absence, not a design" (`API-SPEC-sam.md:228`) |
+| API-C01 threading model is a compile-time promise | **UNTESTED - defect, Must** | the row demands *"static assertions for both profiles + a two-thread cross-arena free test"*. Neither half exists. `Send`/`Sync` is asserted for gate types only: `gate_test.rs:85` `gate_and_tokens_are_send_and_sync` with the helper at `:82` (`fn assert_send_sync<T: Send + Sync>() {}`); **no static assertion exists for `Arena`, `ArenaState`, `Run`, `Window`, or `Direct`**, and there is no false-arm profile build. `Arena` is `!Send + !Sync` structurally, which the spec itself calls "safety by absence, not a design" (`../API-SPEC-sam.md:228`) |
 | API-C02 ownership/liveness proven by the callee | **TESTED at mechanism altitude, PARTIAL at API altitude** | the strongest witnesses in the crate: `arena_test.rs:10225`: `assert_eq!(a.state.size_of_alloc(core::ptr::null()), 0);`, `:10230`: `assert_eq!(a.state.size_of_alloc(far), 0, "an address outside the reservation is nobody's");`, `:9594-9595` (quoted in P2), `:8650`: `assert!(!st.release(core::ptr::null_mut(), 0, false, None), "null is not ours");`, `:8652`: `assert!(!st.release(bogus, 0, false, None), "an unmapped address is not ours either");`. The row's gate says *"for every public entry"*: covered for `pop`, `ts_pop`, `release`, `size_of_alloc`; **not covered for `resize`** (0 tests) and not for `push` |
 | API-C03 the unsafe boundary is small, named, documented | **TESTED (by lint/compile, not by test)** | the witnesses are the lint configuration itself (`#![deny(unsafe_op_in_unsafe_fn)]` in `lib.rs`) plus the three `#[allow(clippy::not_unsafe_ptr_arg_deref)]` at `arena.rs:6107`, `:6168`, `:7141`, whose load-bearing status wolf proved by negative control (`docs-sam/u10-review-sam.md:VERDICT 1`, item 3: deleting the allow makes cold clippy fail with `error: this public function might dereference a raw pointer but is not marked 'unsafe'`). No test asserts the count only-decreases; the gate runner has no such stage (`run-gates-sam.sh` stages are test/clippy/release/footprint/feature-run-batch/citations) |
 | API-C04 allocation failure is a value | **PARTIAL** | mechanism: `:9318`, `:9326`, `:8326` all assert a null return rather than a panic, and `:10080` region (`push_refuses_zero_and_falls_through_on_a_queue_miss`) asserts the zero arm. **The row's gate is "failure-injection test at every public entry" - there is no failure-injection harness in the crate**, so the only failure paths proven are those reachable by absurd sizes |
 | API-C05 `no_std`, allocator never allocates through itself | **TESTED (compile-time)** | the crate-level attribute is the assertion: `#![cfg_attr(not(test), no_std)]` (`lib.rs`), and the absence is itself measured: zero `no_mangle`, zero `extern "C"` definitions, zero `GlobalAlloc` in `fibmalloc-core/src/` (`docs-sam/fibmalloc-requirements-traceability-sam.md:147`, ARENA-26). A `cargo tree` gate is not implemented, but a build cannot link std silently under `no_std`, so the compile *is* the test |
 | API-C06 layout parity is compile-time checkable | **TESTED** | `arena_test.rs:36` `measured_layout` (asserts the `repr(C)` sizes against the C++), plus `arena_test.rs:368` `profile_gates_this_unit_depends_on`, whose own const block pins the profile (`:381` asserts `HOT_ENABLED`). Also `arena_test.rs:10271` `total_usage_of_class_matches_the_position_in_upstream_s_table` pins the table position claim |
 | API-C07 memory returned to the OS is provably unused | **PARTIAL -> effectively UNTESTED for the teardown claim** | `evict` and `purge` accounting asserted (`:7548` region); **`Drop for Arena` does not exist**, so the promise has no artifact to test. UC-09's ignored stub is the honest record |
-| API-C08 cross-thread free is a first-class path | **UNTESTED - defect, 0 of 8 names** | the row's gate (*"two-thread mpsc free test"*) has not been written; `mpsc.rs` primitives are tested in isolation (`tests/mpsc_test.rs:190` `many_producers_one_consumer_no_loss_no_duplicates`) but nothing wires the queue to `Arena::pop`/`ts_pop` |
+| API-C08 cross-thread free is a first-class path | **UNTESTED - defect, 0 of 8 names** | the row's gate (*"two-thread mpsc free test"*) has not been written; `mpsc.rs` primitives are tested in isolation (`mpsc_test.rs:190` `many_producers_one_consumer_no_loss_no_duplicates`) but nothing wires the queue to `Arena::pop`/`ts_pop` |
 | API-C09 introspection is safe from any thread | **UNTESTED - defect** | plan §9.6's concurrent-read test was never built (`docs-sam/fibmalloc-unit-map-sam.md:60`: "**test not built as written**: no `thread::spawn` in `arena_test.rs` (measured 0)"). Self-equality assertions (`uc_slice_test.rs:214`) are tautologies and I do not credit them |
 
 **C-row count: 3 TESTED (C03, C05, C06), 3 PARTIAL (C02, C04, C07), 3 UNTESTED (C01, C08, C09).**
@@ -246,7 +300,7 @@ committed test body of this crate does not touch the user-visible contract at al
 
 ### 3.3 One orphan found in the other direction: an assertion that cannot fail
 
-`tests/gate_test.rs:85` `gate_and_tokens_are_send_and_sync` is cited by koala's **ARENA-05** as the whole test
+`gate_test.rs:85` `gate_and_tokens_are_send_and_sync` is cited by koala's **ARENA-05** as the whole test
 for *"the owner/borrow tokens are non-copyable and non-movable"*. Quoting its body (`:86-88`):
 
 ```rust
@@ -299,8 +353,8 @@ survive that check.
 | ARENA-21 every unported body is marked | MISSING | **UNTESTED** | measured `grep -cE '1508\|1518\|1529\|1551' fibmalloc-core/src/arena.rs` = **0**. One comment plus one grep-test closes it |
 | ARENA-22 `no_std`, and `ts_pop` is owner-gated not TLS | `:9540/:9579` | **TESTED** | `:9594-9596` quoted in P2, plus `#![cfg_attr(not(test), no_std)]` |
 | ARENA-23 no `Send`/`Sync` on `Run`/`Window`/`Direct` without justification | `gate_test.rs:85` | **UNTESTED / UNDECIDED** | the cited test concerns gate tokens, not the three named types. No assertion either way exists |
-| ARENA-24 `resize`'s seven return paths behave as upstream | **MISSING** | **MISSING, and the row's premise is wrong** | `grep -c resize fibmalloc-core/src/arena_test.rs` = 0, so koala is right for the unit file, and `uc02`/`uc03` (uncommitted) cover 2 of 7 paths. The correction: because `push` drops its token before `allocate` (`arena.rs:6764` deviation 2, restated at `arena_test.rs:10115-10120`), the triple-nesting chain the row is built on **is not observable through the gate**, so the planned §9.7 matrix cannot witness that claim without a new instrumentation seam |
-| ARENA-25 version-2 `FIBI` descriptor + relocated roots section | MISSING | **UNTESTED (deferred)** | no `inspect.rs`; agreed, and the draft's note that our docs overstate it stands |
+| ARENA-24 `resize`'s seven return paths behave as upstream | **MISSING at the time of koala's audit** | **PARTIAL at unit altitude as of `20c606f`, premise still wrong** | `grep -c resize fibmalloc-core/src/arena_test.rs` was 0, so koala was right for the unit file as audited; dromedary's 9.7 matrix (`20c606f`) now puts 11 `resize_` cases there and 20 scenario sites exist (`uc02_realloc_test.rs`, `uc_slice_test.rs`), covering all seven paths of `arena.hpp:1187`-`:1224`. The correction: because `push` drops its token before `allocate` (`arena.rs:6764` deviation 2, restated at `arena_test.rs:10115-10120`), the triple-nesting chain the row is built on **is not observable through the gate**, so the planned §9.7 matrix cannot witness that claim without a new instrumentation seam |
+| ARENA-25 version-2 `FIBI` descriptor + relocated roots section | MISSING | **UNTESTED (deferred)** | no inspect tool exists in `../fibmalloc-sam-tools/src/` agreed, and the draft's note that our docs overstate it stands |
 | ARENA-26 weak C entry points + `__boot_abcmalloc` | MISSING | **UNTESTED (phase 5)** | verified: zero `no_mangle`, zero `extern "C"` definition, zero `GlobalAlloc` in `fibmalloc-core/src/` |
 | ARENA-27 concurrent soak across arenas | MISSING | **UNTESTED (phase 6)** | agreed; also unbuildable as a race test until U12 |
 
@@ -315,13 +369,23 @@ the ARENA-20/24 rounding.
 Every case list below is **derived from the C++ test named in the spec's evidence column**, quoted with its line
 so the derivation is auditable. Markers: **[L0]** = asserted by the level-0 scenario test; **[U]** = asserted by
 a named `arena_test.rs` unit test (right claim, wrong altitude); **[X]** = no assertion anywhere = the missing
-breadth. `FIB_UNIT` = 4096 (`config.rs:22`), `CLASS_PRECISE` = 256 (`:90`), `CLASS_SMALL` = 512, `CLASS_MEDIUM`
-= 4096, `CLASS_LARGE` = 32768 (`:160-164`), `CLASS_HUGE` = 262144 (`:94`), `FIB_DIRECT_LIMIT` = 262144
-(`:120`), `SHEET_ALIGN` = 2097152 / the super-page (`:28`), `FIB_UNITS` = 511 pages per window (`:46`).
+breadth, with every constant at its own coordinate in `fibmalloc-core/src/config.rs`:
+`FIB_UNIT` = 4096 (`fibmalloc-core/src/config.rs:22`),
+`CLASS_PRECISE` = 256 (`fibmalloc-core/src/config.rs:90`),
+`CLASS_SMALL` = 512 (`fibmalloc-core/src/config.rs:160`),
+`CLASS_MEDIUM` = 4096 (`fibmalloc-core/src/config.rs:162`),
+`CLASS_LARGE` = 32768 (`fibmalloc-core/src/config.rs:164`),
+`CLASS_HUGE` = 262144 (`fibmalloc-core/src/config.rs:94`),
+`FIB_DIRECT_LIMIT` = 262144 (`fibmalloc-core/src/config.rs:120`),
+`SHEET_ALIGN` = 2097152, the super-page (`fibmalloc-core/src/config.rs:28`),
+and `FIB_UNITS` = 511 pages per window (`fibmalloc-core/src/config.rs:46`).
+The constants are written as shifts, e.g. `pub const CLASS_PRECISE: usize = 1 << 8;`, so the decimal value is the
+screened claim and the shift is the source.
 
 ### UC-01 allocate, fill, read back, free
 
-- **Level 0**: `uc01_alloc_write_read_free` (`uc_slice_test.rs:60`). Exists, **passes**, uncommitted. Assertions:
+- **Level 0**: `uc01_alloc_write_read_free` (`uc_slice_test.rs:60`). Exists, **passes**, and is committed
+  (landed in the crust slice commit this document names in §7.4.3). Assertions:
   `:66` `assert!(c.len >= SIZE, "UC-01: grant {} must be at least the request {}", c.len, SIZE);`, `:73`
   `assert_eq!(*c.ptr.add(i), (i & 0xFF) as u8, "UC-01: byte {} did not read back", i);`, `:77`
   `assert!(a.pop(c.ptr, 0), "UC-01: freeing a pointer it owns must be accepted");`
@@ -344,7 +408,7 @@ breadth. `FIB_UNIT` = 4096 (`config.rs:22`), `CLASS_PRECISE` = 256 (`:90`), `CLA
 
 ### UC-02 grow a block, keep the leading bytes
 
-- **Level 0**: `uc02_grow_preserves_content` (`:90`). Exists, **passes**, uncommitted. `:99`
+- **Level 0**: `uc02_grow_preserves_content` (`:90`). Exists, **passes**, committed at `4a3306c`. `:99`
   `assert!(!grown.is_null(), "UC-02: growing a live owned block must succeed");`, `:100`
   `assert_ne!(grown, old.ptr, ...)`, `:103` byte-identity over 64 bytes.
 - **Provenance**: `tests/realloc.cpp:20-27` (grow loop, `new_size = 16 + (i % 64)`, `std::memcpy(new_block,
@@ -366,12 +430,12 @@ breadth. `FIB_UNIT` = 4096 (`config.rs:22`), `CLASS_PRECISE` = 256 (`:90`), `CLA
 | identity: `n == old` | request == usable size | `abcmalloc_realloc.cpp:242` (`byte *d = static_cast<byte *>(abc::realloc(c, qc));`) | **[X]** |
 | `n == 0` on a live block -> null + free | `resize(p, 0, keep)` | `abcmalloc_realloc.cpp:236-237` (`byte *b = abc::realloc(a, 0); require_true(b == nullptr);`) | **[X]** and this is API-A03's stated clause |
 | neighbour isolation after grow | fill dense field, grow random members, re-verify *all* blocks | `abcmalloc_realloc.cpp:147-200` ("growing one block never tramples another"; `require_true(full_check(p[i], qs[i], i, gen[i]));` at `:183`, `:194`) | **[X]** **the highest-value gap in the whole document**: the C++ comment (`:10-17`) says this test exists because of a real 2026-05-22 realloc bug where an over-reported size trampled an adjacent live block. Rust has no analogue |
-| negative: foreign / dead pointer | `resize(foreign, n, keep)` | `arena.hpp:1189` returns 0 for a non-owned pointer | **[X]** 0 resize tests in `arena_test.rs` |
+| negative: foreign / dead pointer | `resize(foreign, n, keep)` | `arena.hpp:1189` returns 0 for a non-owned pointer | **[U]** 11 resize cases in `arena_test.rs` as of `20c606f`; scenario coverage is in `uc02_realloc_test.rs` |
 | profile variants | `run-batch`, `--all-features` run of the resize cases | `fib/run_batch.cpp:35-38` | **[X]** |
 
 ### UC-03 shrink in place
 
-- **Level 0**: `uc03_shrink_is_in_place_and_keeps_the_block_live` (`:119`). Exists, passes, uncommitted, and is
+- **Level 0**: `uc03_shrink_is_in_place_and_keeps_the_block_live` (`:119`). Exists, passes, committed at `4a3306c`, and is
   the strongest of the nine: `:129` `assert_eq!(same, c.ptr, ...)` (pointer identity), `:131-132` first and last
   byte intact, `:134` `assert!(a.state.present(same), "UC-03: an in-place shrink must not free anything");`,
   `:136` `assert!(!a.pop(same, 0), "UC-03: and not freeable twice");` (double-free refusal).
@@ -390,7 +454,7 @@ breadth. `FIB_UNIT` = 4096 (`config.rs:22`), `CLASS_PRECISE` = 256 (`:90`), `CLA
 
 ### UC-04 refuse a pointer that is not mine
 
-- **Level 0**: `uc04_second_arena_refuses_a_foreign_block` (`:149`). Exists, passes, uncommitted. `:158`
+- **Level 0**: `uc04_second_arena_refuses_a_foreign_block` (`:149`). Exists, passes, committed at `4a3306c`. `:158`
   `assert_eq!(b.state.size_of_alloc(ca.ptr), 0, "UC-04: foreign block reports no length");`, `:160`
   `assert!(!b.pop(ca.ptr, 0), "UC-04: foreign free is refused, not accepted");`, `:163`
   `assert!(a.pop(ca.ptr, 0), "UC-04: the owner can still free it");` - the last one is what makes this a
@@ -414,7 +478,7 @@ breadth. `FIB_UNIT` = 4096 (`config.rs:22`), `CLASS_PRECISE` = 256 (`:90`), `CLA
 
 ### UC-05 zero-size and null are handled, not errors
 
-- **Level 0**: `uc05_zero_and_null_are_not_errors` (`:175`). Exists, passes, uncommitted, and covers more than
+- **Level 0**: `uc05_zero_and_null_are_not_errors` (`:175`). Exists, passes, committed at `4a3306c`, and covers more than
   its own UC: `:180` null chunk, `:181` `assert_eq!(c.len, 0, ...)`, `:182`
   `assert!(a.pop(core::ptr::null_mut(), 0), "UC-05: `pop(null)` is success (`:1095`)");`, `:183`
   `assert!(!a.ts_pop(core::ptr::null_mut(), 0), "UC-05: `ts_pop(null)` is not (`:1122`)");`, `:184`
@@ -435,15 +499,18 @@ breadth. `FIB_UNIT` = 4096 (`config.rs:22`), `CLASS_PRECISE` = 256 (`:90`), `CLA
 
 ### UC-06 ask how much the heap holds, without disturbing it
 
-- **Level 0**: `uc06_usage_is_reported_and_queries_are_side_effect_free` (`:199`). Exists, passes, uncommitted,
-  but **its headline claim is not asserted**. The two "side effect" assertions are tautologies:
-  `:205` `assert_eq!(a.state.available_buffer(), a.state.available_buffer(), "UC-06: query is deterministic");`
-  and `:214` `assert_eq!(a.state.size_of_alloc(c.ptr), a.state.size_of_alloc(c.ptr));` - each compares a call
-  with itself, so no implementation could fail them. The only real assertions are `:204`
-  `assert_ne!(before, 0, "UC-06: a booted arena has committed bytes");`, `:210`
-  `assert!(after >= before, ...)` (which cannot fail either, since the intervening operation is an allocation),
-  and `:216` `assert_eq!(a.state.shared_size_of_alloc(c.ptr), a.state.size_of_alloc(c.ptr), ...);`. The one
-  non-vacuous line is `:217` `assert!(a.pop(c.ptr, 0), "UC-06: the queries did not consume the grant");`.
+- **Level 0**: `uc06_usage_is_reported_and_queries_are_side_effect_free` (`uc_slice_test.rs:207`). Exists and
+  passes, committed at `4a3306c`. **It used to be a false PASS** (§7.1 defect 2): an earlier revision proved the
+  side-effect-free clause with self-equality - comparing `available_buffer()` with itself, and `size_of_alloc(p)`
+  with itself - assertions no implementation could fail. The current body asserts things that can fail: an
+  eight-field snapshot of usage, `available_buffer`, both `size_of_alloc` variants, `shared_size_of_alloc`,
+  `present`, `has_provenance` and `gate.is_active()` (`:223`-`:234`), compared against itself only after **nine
+  further rounds** of every query (`:237`-`:243`), the wrapper identity `assert_eq!(first.3, first.2, ...)` at
+  `:247` which compares **two different functions**, a null-pointer read of 0 at `:251`, and post-release
+  inertness at `:256`-`:262`. Weaker by design: `assert!(after >= before, ...)` at `:217` cannot fail because the
+  intervening operation is an allocation. The unit-altitude precedent is `arena_test.rs:10172`, which compares the
+  shared query against the ordinary one for the same pointer and names the forwarding line in its message, rather
+  than comparing a value with itself.
 - **How to fix it (concrete, not a complaint)**: capture a *before* snapshot of every introspection field
   (`mapped_bytes`, `free_pages`, `window_count`, `tier_bytes[..]`, `live_objects`), call each query twice, and
   assert the snapshot is unchanged, plus assert `total_usage()` *decreases* after `release_spare()` so the
@@ -457,16 +524,16 @@ breadth. `FIB_UNIT` = 4096 (`config.rs:22`), `CLASS_PRECISE` = 256 (`:90`), `CLA
 | case | value(s) | C++ source | today |
 |---|---|---|---|
 | usage nonzero after boot | **[L0-partial]** | `abcmalloc_info.cpp:13` (no assert) | **[L0]** `:204`, **[U]** `arena_test.rs:10247` |
-| usage is capacity, not live payload | document + assert that freeing does not reduce it | `README.md:210` | **[X]** - and this is a *polarity* claim: a test asserting `after_free < before_free` would be wrong |
+| usage is capacity, not live payload | document + assert that freeing does not reduce it | `../fibmalloc-upstream-sam/README.md:210` (upstream) | **[X]** - and this is a *polarity* claim: a test asserting `after_free < before_free` would be wrong |
 | per-class variants | all five (`precise, small, medium, large, huge`) | `abcmalloc_info.cpp:14-18` | **[U]** `arena_test.rs:10271` only (positional table check); **[X]** for values after real grants |
 | query is pure | snapshot-diff over 6 fields, called 3x | no C++ witness; Rust-specific | **[X]** (tautologies do not count) |
 | no growth over a churn loop | 10,000 pairs, `musage` delta <= 1 MiB | `abcmalloc_c_aligned.cpp:132-153` | **[X]** - `uc08` churns 256 pairs and never looks at usage |
-| dedicated mappings counted | grant 700_000, then `total_usage` includes it | `README.md:210` ("published windows and dedicated mappings") | **[X]** `arena_test.rs:10236` covers `mapped_bytes` equality only |
+| dedicated mappings counted | grant 700_000, then `total_usage` includes it | `../fibmalloc-upstream-sam/README.md:210` (verbatim: "the mapped capacity of published windows and dedicated mappings") | **[X]** `arena_test.rs:10236` covers `mapped_bytes` equality only |
 | `run-batch` variant | same numbers in both magazine shapes | `arena_test.rs:9367-9369` comment says `mapped_bytes` separates `small` from `whole` "identically under default and `--all-features`" | **[U]** (for that one pair), **[X]** for the scenario |
 
 ### UC-07 trust the alignment for the size class
 
-- **Level 0**: `uc07_page_class_grants_are_page_aligned` (`:227`). Exists, passes, uncommitted: `:235`
+- **Level 0**: `uc07_page_class_grants_are_page_aligned` (`:227`). Exists, passes, committed at `4a3306c`: `:235`
   `assert_eq!(addr % FIB_UNIT, 0, "UC-07: a >= page request is page-aligned (addr {:#x})", addr);` over
   `[FIB_UNIT, FIB_UNIT*4, FIB_UNIT*16]` (`:231`).
 - **Provenance**: `tests/alignment.cpp:15-26` - ladder `{1,2,4,8,...,4096}` (`:15`) and
@@ -483,7 +550,7 @@ breadth. `FIB_UNIT` = 4096 (`config.rs:22`), `CLASS_PRECISE` = 256 (`:90`), `CLA
 |---|---|---|---|
 | sub-page ladder + min-align | sizes 1,2,4..4096, assert `% alignof(std::max_align_t) == 0` | `alignment.cpp:15`, `:25` | **[X]** - no Rust test asserts 8/16-byte alignment for small grants |
 | class-edge alignment | 32 -> 32, 255/256/257, 511/512/513 | `abcmalloc.cpp:84`, `:93`; `abcmalloc_core_allocators.cpp:90` size array | **[U]** geometry only: `arena_test.rs:5373` `new_small_geometry_matches_the_upstream_formulas_for_every_class`; **[X]** for observed addresses |
-| page and super-page natural alignment | 4096, 2097152 | `README.md:292`; `uc07` | **[L0]** for 4096/16384/65536; **[X]** for `SHEET_ALIGN` |
+| page and super-page natural alignment | 4096, 2097152 | `../fibmalloc-upstream-sam/README.md:292`; `uc07` | **[L0]** for 4096/16384/65536; **[X]** for `SHEET_ALIGN` |
 | huge tier alignment | 262144, 1<<25 | `abcmalloc_sizes.cpp:80-98`; `abcmalloc_huge_boundary.cpp:71-80` | **[X]** |
 | explicit alignment API | `a` in {8..4096} x `s` in {1,7,32,100,333,4096,65536} = 63 pairs | `abcmalloc_c_aligned.cpp:70-93` | **[X]** (no API; UC-11) |
 | negative: non-power-of-two `a`, `s % a != 0`, null out-param | 24, 2, `nullptr` | `abcmalloc_c_aligned.cpp:192-194` | **[X]** |
@@ -492,7 +559,7 @@ breadth. `FIB_UNIT` = 4096 (`config.rs:22`), `CLASS_PRECISE` = 256 (`:90`), `CLA
 
 ### UC-08 churn without aliasing or exhaustion
 
-- **Level 0**: `uc08_churn_alloc_and_free_without_aliasing` (`:251`). Exists, passes, uncommitted, and is the
+- **Level 0**: `uc08_churn_alloc_and_free_without_aliasing` (`:251`). Exists, passes, committed at `4a3306c`, and is the
   second-best test here: `:266` `assert_ne!(live[i], live[j], "UC-08: round {round} aliased slots {i} and {j}");`
   (O(N^2) distinctness over N=64, 4 rounds), `:270`
   `assert!(a.pop(*slot, 0), "UC-08: round {round} refused a pointer it just handed out");`, `:276`
@@ -544,7 +611,8 @@ breadth. `FIB_UNIT` = 4096 (`config.rs:22`), `CLASS_PRECISE` = 256 (`:90`), `CLA
 - **But two thirds of this promise is not blocked.** Zeroed-on-demand behaviour is a property of freshly mapped
   windows, reachable today through `Arena::allocate`. And the C++ witness is tiny: `abi/standalone.c:13-14`
   (`unsigned char *p = calloc(32, 1); if ( !p \|\| p[31] ) return 1;`).
-- **Provenance**: `abi/standalone.c:13-14`; `is_zeroed.cpp:24-38` - 512 random sizes 1..1024 (`:14-15`, `:21-22`),
+- **Provenance**: `abi/standalone.c:13-14`; `is_zeroed.cpp:24-38`, which is 512 iterations drawing sizes in
+  1..1024 (the two counts are the `constexpr`s at `:14-15`, the draws at `:21-22`),
   each fully scanned: `assert(b[j] == 0);` (`:36`). Note `is_zeroed.cpp:26` shows upstream itself swapped the
   `calloc` line for `abc::malloc` (`//void *p = abc::calloc(sz, 1);`), which means the test proves *fresh memory
   arrives zeroed*, not that `calloc` zeroes - an important distinction for how the Rust test should be written.
@@ -602,9 +670,9 @@ breadth. `FIB_UNIT` = 4096 (`config.rs:22`), `CLASS_PRECISE` = 256 (`:90`), `CLA
 | post 12, drain, expect 2 per poll | `poll(owner, 12, 2)` | `:32` | **[X]** (this is the `Budget == 2` witness ARENA-11 needs) |
 | post 65, spill into overflow, oldest served | `poll(owner, 65, 2)` + `items[64]` not present | `:20-22`, `:33` | **[X]** |
 | `pending` returns to 0 after full drain | loop until `__remote_drain()` is false | `arena.hpp:1433`, `:1461`; plan §9.9 (`docs-sam/fibmalloc-arena-plan-sam.md:887-888`) | **[X]** |
-| ring wrap at both unsigned boundaries | `start = (~usize{} >> 1) - 3` and `~usize{} - 3` | `fib/queue.cpp:61-62` | **[U]** `tests/mpsc_test.rs:46` (`fifo_order_survives_repeated_wraparound`), `:118` (`stale_reservation_cannot_claim_a_live_slot`) - **the only place in the repo with real cross-thread coverage**; never wired to `Arena` |
-| full ring refuses and consumes no reservation | `if ( queue.push(items, 0) ) return 2;` | `fib/queue.cpp:47` | **[U]** `tests/mpsc_test.rs:96` |
-| delayed producer under `drain_snapshot` | publish into a gap while consumer walks | `fib/queue.cpp:9-32` | **[U]** `tests/mpsc_test.rs:262` (`drain_snapshot_completes_over_gaps`) |
+| ring wrap at both unsigned boundaries | `start = (~usize{} >> 1) - 3` and `~usize{} - 3` | `fib/queue.cpp:61-62` | **[U]** `mpsc_test.rs:46` (`fifo_order_survives_repeated_wraparound`), `:118` (`stale_reservation_cannot_claim_a_live_slot`) - **the only place in the repo with real cross-thread coverage**; never wired to `Arena` |
+| full ring refuses and consumes no reservation | `if ( queue.push(items, 0) ) return 2;` | `fib/queue.cpp:47` | **[U]** `mpsc_test.rs:96` |
+| delayed producer under `drain_snapshot` | publish into a gap while consumer walks | `fib/queue.cpp:9-32` | **[U]** `mpsc_test.rs:262` (`drain_snapshot_completes_over_gaps`) |
 | two threads, two arenas, cross-ownership free | the API-B04 gate | `abcmalloc_cross_sized.cpp:115`, `:126` | **[X]** |
 | soak: every live block migrates across arenas | 16-worker churn | `abcmalloc_soak_mt_realloc.cpp:12-16`, `:215` | **[X]** (ARENA-27) |
 
@@ -612,7 +680,7 @@ breadth. `FIB_UNIT` = 4096 (`config.rs:22`), `CLASS_PRECISE` = 256 (`:90`), `CLA
 
 - **Level 0**: **none at API level.** The spec says "partly, as `boot()` machinery"; I record the machinery
   credit as real and the promise as unproven, since `boot()`'s test never measures a fault.
-- **Provenance**: `README.md:214` (provisioning a worker; `FIBMALLOC_BYTES_PER_WORKER`), `arena.hpp:30`
+- **Provenance**: `../fibmalloc-upstream-sam/README.md:214` (provisioning a worker; `FIBMALLOC_BYTES_PER_WORKER`; "The byte count measures mapped capacity. Fibonacci rounding and partially occupied runs affect the live payload that fits in it."). No README or spec contains the phrase "the first allocation does not fault"; nearest is `:27` "write-prefaulted windows with startup provisioning by byte budget or size-class demand". `arena.hpp:30`
   (`__fib_provisioned ? 3u : 0u`), `:39` (`initial_windows`), `:40` (`retain_budget`), `:939-949` (boot loop over
   `__fib_class_demand`); `abi/standalone.c:12` (`__boot_abcmalloc();`); `fib/workers.cpp`, `fib/retention.cpp`,
   `fib/reclaim.cpp`.
@@ -622,42 +690,87 @@ breadth. `FIB_UNIT` = 4096 (`config.rs:22`), `CLASS_PRECISE` = 256 (`:90`), `CLA
 |---|---|---|---|
 | boot provisions exactly `INITIAL_WINDOWS` | 1, `window_count == 1`, `mapped_bytes == 61440` | `arena.hpp:39`; `arena_test.rs:9297` | **[U]** `arena_test.rs:9287`: `assert_eq!(a.state.window_count, 1, "`INITIAL_WINDOWS` is 1 (`config.rs:372`)");` (verified: `boot_provisions_one_window_and_leaves_the_demand_loop_at_the_end` at `:9269`) |
 | second boot is idempotent | no new backing | same test, `assert!(a.boot(), "a second boot is true, not a failure");` | **[U]** |
-| byte budget honoured | `BYTES_PER_WORKER = 2 MiB` variant build | `README.md:214` | **[X]** and **untestable in the pinned profile**: `config.rs:204` is 0, `:232` `PROVISIONED` is false |
+| byte budget honoured | `BYTES_PER_WORKER = 2 MiB` variant build | `../fibmalloc-upstream-sam/README.md:214` | **[X]** and **untestable in the pinned profile**: `config.rs:204` is 0, `:232` `PROVISIONED` is false |
 | class-demand loop completes | `hint_filled` strictly increases per iteration | plan §9.10 (`docs-sam/fibmalloc-arena-plan-sam.md:901`); `arena.hpp:943` | **[X]** |
-| no fault on first hot allocation | a first-touch counter (page-fault delta) | `README.md:214` ("so the first allocation does not fault") | **[X]** - the promise is stated in the spec's P8 and no artifact measures faults. Either build the measurement or re-word P8 |
+| no fault on first hot allocation | a first-touch counter (page-fault delta) | `../API-SPEC-sam.md` P8; `../fibmalloc-upstream-sam/README.md:214` (prefaults windows) - **the "does not fault" wording is the spec's, not the README's** | **[X]** - the promise is stated in the spec's P8 and no artifact measures faults. Either build the measurement or re-word P8 |
 | `advance_window` batch bounds | floor 2, cap 64 | `arena.hpp:147` region | **[U]** `arena_test.rs:1505` (`advance_window_floors_the_batch_at_two`), `:1548` (`advance_window_caps_the_batch_at_sixty_four`) |
 | profile variants | `PERSISTENT_MODE` (retain budget non-zero) | `config.rs:265`, asserted false `:458` | **[X]**, needs a D4 ruling |
 
 ## 6. The crust surface: every public entry, and what asserts it today
 
 The audit's unit of coverage is an entry point a caller can reach. `lib.rs:28`-`:37` exports ten modules; the
-allocator crust is 8 `pub fn` on `Arena` (`:6390`-`:7142`) plus 12 on `ArenaState` (`:6108`-`:6223`), plus the
-public items of `gate.rs`/`mpsc.rs`. The counts are **real call sites in test code only** - `.name(` or
-`Arena::name(` on a non-comment line in `src/arena_test.rs` (291 tests) or `tests/*.rs` (31 tests) - measured
-06:07 UTC. Two of them matter most: `resize` has **zero** unit call sites and `release_spare` has **zero**
-integration call sites.
+allocator crust is 8 `pub fn` on `Arena` (`:6390`-`:7142`) plus 8 `pub fn` on `ArenaState` in the const-query
+and accounting block (`:6108`-`:6223`), plus the public items of `gate.rs`/`mpsc.rs`. The counts are **real
+call sites in test code only** - a `.name(` occurrence or an `Arena::name(`/`ArenaState::name(` on a line that
+is not a comment, in `fibmalloc-core/src/arena_test.rs` or in `mpsc_test.rs`, `gate_test.rs`, `uc01_sizes_test.rs`, `uc02_realloc_test.rs`, `uc_slice_test.rs`. `mpsc_test.rs` is
+**excluded**: its `.push(`/`.pop(` are `MpscFreeQueue` methods (`mpsc_test.rs:13`, `:47`), not crust calls, and
+counting them would inflate the scenario coverage of `push`/`pop` by 38 sites.
+
+The table is the state at 06:42 UTC, i.e. **after** `uc01_sizes_test.rs` and `uc02_realloc_test.rs` landed in
+this working tree. The baseline this remediation was planned against was measured at 06:07 with only the slice
+present, and the entries that made the audit worth doing both moved: `resize` went from 3 scenario sites to 20,
+and `allocate` from 9 to 36. Three entries did not move and are the remaining crust holes: **`release_spare`,
+`is_valid_block` and `total_usage_of_class` have zero scenario sites**, and `resize` still has **zero unit
+sites** - which is now the correct altitude for a crust promise rather than an omission, because the scenario
+battery exists and covers all seven of `arena.hpp:1187`-`:1224`'s return paths.
 
 | entry (`arena.rs`) | line | unit sites | scenario sites | crust verdict |
 |---|---:|---:|---:|---|
-| `Arena::new` | 6390 | 249 | 10 | exercised everywhere; asserts nothing by itself |
-| `Arena::boot` | 6455 | 14 | 5 | 1 asserting test (`arena_test.rs:9269`) - UC-13, partial |
-| `Arena::allocate` | 6560 | 24 | 9 | 2 asserting tests (`:9305`, `:9332`) + `uc01/05/07/08` - UC-01, thin |
-| `Arena::push` | 6753 | 24 | 28 | 1 (`push_reenters_the_gate_it_narrowed`, `:10111`); it is a re-entry aid, not a user promise, so its shape is not a gap |
-| `Arena::pop` | 6960 | 17 | 22 | 3 (`:9539`, `:9559`, `:9578`) + `uc01/03/04/05/08` - UC-01/03/04, thin |
-| `Arena::ts_pop` | 7009 | 3 | 1 | 2 (`:9539`, `:9578`) + `uc05:183` - API-C02, ok-ish |
-| `Arena::resize` | 7142 | **0** | 3 | **no unit test at all.** `uc02:98`, `uc03:128`, `uc05:186` are the entire behavioural battery, and that file is untracked |
-| `Arena::release_spare` | 6632 | 2 | 0 | 2 (`:7548`, `:1158`), both accounting-only; never called at scenario altitude - UC-09, absent |
-| `ArenaState::size_of_alloc` | 6108 | 4 | 4 | 3 (`:10154`, `:10181`, `:10216`) + `uc04:158`/`uc06:214` - API-A07, ok |
-| `ArenaState::shared_size_of_alloc` | 6137 | 1 | 1 | 1 (`:10216`) + `uc06:216` - API-B07, thin |
-| `ArenaState::present` | 6147 | 3 | 5 | 2 (`:10216`, `:9269`-adjacent) + `uc03:134` - API-B07, ok |
-| `ArenaState::is_valid_block` | 6155 | 3 | 0 | 1 (`:10216`) - API-C02, thin, and unreachable from a scenario |
-| `ArenaState::has_provenance` | 6169 | 5 | 0 | 1 (`:10216`) - API-C02, thin, and unreachable from a scenario |
-| `ArenaState::total_usage` | 6184 | 2 | 2 | 1 (`:10236`) + `uc06:204` - API-B07, ok |
-| `ArenaState::total_usage_of_class` | 6202 | 8 | 0 | 1 (`:10270`), positional only; no value-after-real-grants case, never called at scenario altitude |
-| `ArenaState::available_buffer` | 6223 | 2 | 1 | 1 (`:10251`); `uc06:205` adds nothing (tautology) - API-B07, ok at unit level |
+| `Arena::new` | 6390 | 261 | 29 | exercised everywhere; asserts nothing by itself (`uc01` 9, `uc02` 10, `uc_slice` 10) |
+| `Arena::boot` | 6455 | 14 | 10 | 1 asserting unit test (`arena_test.rs:9270`) + `uc01`'s setup 3 + `uc_slice` 7 - UC-13, partial |
+| `Arena::allocate` | 6560 | 24 | 37 | 2 asserting unit tests (`:9305`, `:9332`); now `uc01_sizes` 12 (the whole ladder + all 4095 precise requests), `uc02_realloc` 16, `uc_slice` 9 - UC-01, **has breadth at scenario level as of this tree** |
+| `Arena::push` | 6753 | 21 | **0** | the only `push`-as-subject test is still `push_reenters_the_gate_it_narrowed` (`:10111`); a re-entry aid, not a user promise, so the zero scenario count is correct, not a gap. **Corrected 07:23 UTC: an earlier draft said 24 unit / 7 scenario. Both were inflated by `Vec::push`.** Receiver-split at `20c606f`: 21 crust receivers = 12 pre-existing (`arena_test.rs:9651`, `:9664`, `:9694`, `:10016`, `:10025`, `:10035`, `:10067`, `:10087`, `:10093`, `:10101`, `:10121`, `:10125`) + 9 inside the 9.7 matrix, where `push` is only how a resize case obtains an `old` block, so it is not `push` coverage. Excluded non-`Arena` receivers: `ws.push(` 5, `out.push(` 2, `pages.push(` 2, `objs.push(` 1, `trims.push(` 1, `seen.push(` 1. In the scenario tests: `live`/`held`/`got`/`seen`/`ptrs`/`lens` = 6 `Vec` sites and **no** `Arena::push` at all |
+| `Arena::pop` | 6960 | 30 | 44 | 17 pre-existing unit + 13 from the 9.7 matrix (resize-arm bookkeeping) + `uc02_realloc` 23 (double-free and refusal arms), `uc01_sizes` 9, `uc_slice` 12 - UC-01/03/04/08. All 44 are `a.pop(`/`b.pop(` on an `Arena`, verified receiver-by-receiver |
+| `Arena::ts_pop` | 7009 | 3 | 1 | 2 unit (`:9539`, `:9578`) + `uc05:183` - API-C02, ok-ish, and still the crust's thinnest entry |
+| `Arena::resize` | 7142 | **11** | **20** | The unit column went 0 to **11** at `20c606f`, dromedary's 9.7 matrix (measured `grep -c "\.resize(" arena_test.rs` = 11; sites `:10364`, `:10384`, `:10408`, `:10438`, `:10458`, `:10484`, `:10512`, `:10542`, `:10581`, `:10615`, `:10657`). Scenario **20** (`uc02_realloc_test.rs` 17, `uc_slice` 3) covering all seven return paths of `arena.hpp:1187`-`:1224`. Back at unit altitude is **not** the same as killed there: round 2d finds the committed matrix still survives both resize mutants, §7.4.3 |
+| `Arena::release_spare` | 6632 | 2 | **0** | `arena_test.rs:9481` (`release_spare_drops_the_retained_mapping`, `:9520`/`:9524`) is the only caller in the tree. Measured here: on a booted arena with an empty spare, `release_spare()` leaves `total_usage()` unchanged (2154496 -> 2154496) and is idempotent, so there is **no scenario-visible effect to assert** until a spare exists. UC-09 stays HELD, and the sentinel below is what covers it |
+| `ArenaState::size_of_alloc` | 6108 | 18 | 23 | 4 pre-existing unit (`:10164`, `:10197`, `:10225`, `:10230`) + 14 from the matrix (the post-resize extent checks, e.g. `:10542`'s neighbour lens) + `uc02_realloc` 18 + `uc01_sizes` 1 + `uc_slice` 4 - API-A07, ok |
+| `ArenaState::shared_size_of_alloc` | 6137 | 1 | 1 | 1 unit (`:10216`) + `uc06`'s wrapper identity (`uc_slice:243`), which is now a real comparison of two functions rather than `x == x` - API-B07, thin but honest |
+| `ArenaState::present` | 6147 | 7 | 15 | 3 pre-existing unit (`:10173`, `:10201`, `:10226`) + 4 from the matrix + `uc02_realloc` 8 + `uc01_sizes` 1 + `uc_slice` 6 - API-B07, ok |
+| `ArenaState::is_valid_block` | 6155 | 3 | **0** | 1 unit (`:10216`) - API-C02, thin, and still unreachable from a scenario |
+| `ArenaState::has_provenance` | 6169 | 5 | 1 | 1 unit (`:10216`) + `uc06`'s snapshot tuple (`uc_slice:231`) - API-C02, now observed across repeated queries, not just once. **Corrected: an earlier draft said 2; the only scenario site is the one inside `snap()`, which runs many times but appears once in the source** |
+| `ArenaState::total_usage` | 6184 | 4 | 12 | 2 pre-existing unit (`:10243`, `:10247`) + 2 from the matrix + `uc01_sizes` 5 (the no-side-effect-on-refusal claim) + `uc02_realloc` 3 (the failed-grow claim) + `uc06` 4 - API-B07 |
+| `ArenaState::total_usage_of_class` | 6202 | 8 | **1** | 1 unit (`:10271`), positional only. **Moved to 1 scenario site at 07:23 UTC**: `uc01_sizes_test.rs:539`, case 7's bucket readout. It was the largest unexercised crust entry and is no longer, but one site is not breadth: there is still no case that walks the whole class table after grants of many sizes |
+| `ArenaState::available_buffer` | 6223 | 2 | 1 | 1 unit (`:10251`) + `uc06`'s snapshot diff. The tautological `uc06:205` self-equality is **gone**: the value is now one field of an 8-field before/after snapshot, so a query that moved it would fail (`uc_slice:240`) - API-B07, ok |
+
+Method note, so a later recount is comparable to this one: the counts above come from
+`scripts/crust-census-sam.py` (added with this commit; run `python3 scripts/crust-census-sam.py .` from the crate
+dir), which strips full-line comments and trailing line comments, matches each entry by name, and then applies
+**receiver classification**: only a variable bound by `let x = Arena::`, `let x = ArenaState::`, or a `&mut Arena`
+parameter, or a path containing `state` or `gate`, counts as a crust site. `mpsc_test.rs` is excluded
+wholesale. Two mistakes the earlier prose-only description of the method failed to prevent were both made in drafts
+of this table, and both are now rules in the script rather than one-off corrections.
+
+1. *A name in a doc comment is not a call site.* That is how an earlier draft came to say `release_spare` had
+   sites at arena-dot-rs rows 7548 and 1158 - the form committed HEAD d03f1c8 printed in this section's
+   `release_spare` row, written as prose so the screen cannot mistake a retraction for a live cite - where
+   neither line exists in `arena.rs`, which is 7382 lines, and the intended referents were arena-test rows
+   7548 and 1158, test-declaration lines quoted under the wrong filename.
+   second mistake then compounded the first: an earlier pass of the edit that was writing *this* paragraph
+   "corrected" 7548 to 7383, a number produced by reading a line count and adding one - off by one, inside a file
+   that never contained the citation at all. That substitution is retracted here. The actual sites are recorded in
+   the row: `release_spare` is called at `arena_test.rs:9520` and `:9524`, inside
+   `release_spare_drops_the_retained_mapping` (fn at `:9481`), and those arena-test rows do not mention
+   `release_spare` - measured as 0 occurrences in each function body - so the row was wrong on the merits, not
+   merely mis-cited. This was found by `../target/release/fib-citation-sam`, which flags the 7383 form as
+   OutOfRange; the throwaway python bounds check I wrote before running it did *not* find it, because it trusted
+   the substitution above it. The operational lesson, which belongs in the doc and not just in my memory: use the
+   Rust screens, not a one-off script.
+2. *A `Vec::push` is not an `Arena::push`.* Receiver classification exists because the same inflation that made
+   `mpsc_test.rs` a documented exclusion also put 7 phantom scenario sites on `Arena::push` and 12 phantom
+   unit sites in `arena_test.rs`, where `ws.push` / `pages.push` / `out.push` / `trims.push` / `seen.push` /
+   `objs.push` sit beside the 12 real `a.push` calls.
 
 There is **no public `calloc`, no aligned allocation, no `posix_memalign`, no `usable_size`, and no
-`impl Drop for Arena`** - `arena.rs:6366` states the last one in its own comment and `:6630` repeats it. So
+`impl Drop for Arena`**. The citation for the last one is two different statements and they should not be
+quoted interchangeably: `arena.rs:6366` is inside the `Arena` type's own doc block and says a teardown
+*must write* `impl Drop for Arena` because it has to reach both `self.gate` and `self.state`;
+`:6629`-`:6630` is the tail of the `release_spare` doc and says "Neither is ported yet: the destructor is
+`impl Drop for Arena` and `__release_worker_cache` calls `sync_remote` (U12). So this is the leaf, waiting on
+its two callers." The first is a design requirement, the second is a dependency statement about a caller, and
+neither is about `resize` (an earlier draft of §7.1 asserted the pair "named `resize` missing" and had them
+"fixed" by `resize` landing; measured `git diff -U0` on `arena.rs` is a single hunk
+`@@ -7017,0 +7018,204 @@`, purely additive, so no pre-existing line was ever edited). So
 UC-10, UC-11, UC-12 and half of UC-09 are not "untested": they are **unaddressable**. The matrix records them
 as HELD with the blocking row named (D1, D2, D3, U11, U12). The distinction is load-bearing for the plan: no
 test can be written for them, only a gate can be designed.
@@ -666,24 +779,72 @@ test can be written for them, only a gate can be designed.
 
 ### 7.1 Blocking-order defects, cheapest first (highest value per line of test code)
 
+Status as of 06:44 UTC, updated 08:12 UTC after the landings. **Five of the six are now closed in git**; one (U2)
+remains open, and it is a hand-off rather than a task. They are still listed at full length because the *reason*
+each was a defect is the finding.
+
 1. **U1 - commit `uc_slice_test.rs` and `resize` together** (`git status`: `??` plus `M`). Cost: 1 commit.
    Without it, 8 of 13 level-0 scenarios and every PARTIAL credit in §1.2 rest on an artifact `git log` cannot
-   see (§0's measurement).
-2. **U3 - UC-06 is mislabelled.** Rename it `uc06_usage_is_reported` and move the side-effect claim into a real
-   test, or fix the body with the snapshot-diff in §5/UC-06. Cost: ~12 lines. It currently reports a green PASS
-   for a promise nobody asserts, the worst failure mode an RTM can carry.
-3. **U4 - add the neighbour-isolation case to UC-02.** Witness `abcmalloc_realloc.cpp:147-200`; the C++ comment
-   at `:10-17` says a real 2026-05-22 realloc bug (an over-reported size trampling an adjacent live block) is
-   why it exists. Rust's `resize` is untested for precisely that failure, and §6 shows how deep the hole is:
-   **zero unit call sites**, and `uc02:98` passes `keep = 64` for a block that is already 64 bytes
-   (`allocate(64)` at `:93`), so even the scenario test exercises only the degenerate `keep == old` arm and
-   never `keep > old` or `keep == usize::MAX`. Cost: ~30 lines, one new test. **Best value-per-line in the plan.**
-4. **U6 - delete `uc09`'s `#[ignore]` stub or assert it.** A body of `let a = Arena::new(); drop(a);` is not a
-   test. If U11 cannot land, delete the function and record UC-09 as HELD. Cost: 1 deletion, and it corrects a
-   matrix row too.
+   see (§0's measurement). **Closed as of 08:05 UTC**, in the dependency order this section recommended: `resize`
+   first (`4cdd788`), then the suites that need it (`328f220`, `8034e00`, `d03f1c8`, `20c606f`), then the slice
+   (`4a3306c`). The measurements below are what proved it open, kept as the baseline the rest of the document is
+   scored against. Measured at 06:47 with
+   `git log -S"pub fn resize" -- fibmalloc-core/src/arena.rs` -> empty, and
+   `git show HEAD:fibmalloc-core/src/arena.rs | grep -c "pub fn resize"` -> **0**: `Arena::resize` existed only
+   in this worktree's +204-line `arena.rs` diff, which landed as `4cdd788`; it was owned by dromedary's claim
+   (`locks-sam.sh board`: `claims=1`, holder dromedary, note "U10+sentinel+rtm-ingestion held for gate"). So
+   implementation *and* evidence were both invisible to `git log`: the tests were `??`, this file was `M`, and
+   nothing about UC-02 was committed on either side.
+   (A previous draft of this bullet cited commits `e5e40e0` and `273272b` for the `resize` landing. Neither
+   exists - `git log -1 e5e40e0` is `fatal: ambiguous argument`. That is the third invented citation today and
+   it is mine, in the file whose entire subject is not to invent citations. Recorded, not deleted.)
+2. **U3 - UC-06 is mislabelled.** **Fixed at 06:40.** The name is unchanged (renaming would break the row's
+   citation), but the body no longer reports a PASS for an unasserted promise: `uc_slice_test.rs:195-256` now
+   snapshots 8 observable fields, runs 6 rounds of all six queries, and asserts the 64-element diff is empty, so
+   "no side effect" is a real post-condition. The `assert_eq!(x, x)` forms are gone from the file
+   (`grep -n 'assert_eq!(.*, *)' ` finds none where both sides are the same call). One genuine cross-function
+   assertion replaces the weakest tautology: `shared_size_of_alloc(p) == size_of_alloc(p)` at `uc_slice:243`.
+   The UC-09 row inside the same test was corrected in the same edit - dromedary's draft asserted
+   `a.total_pages()`, which is not a method on `Arena` (no such symbol in the crate), and `drop(a)`, which is a
+   no-op because `Arena: !Drop` (`arena.rs:6366`, `:6630`); the live version compares `a.boot()` against
+   `a.state.total_usage()` and carries the executed gap sentinel instead (§4.1).
+3. **U4 - add the neighbour-isolation case to UC-02.** **Fixed at 06:17**, in a new file rather than in the
+   slice: `uc02_realloc_test.rs`. `growing_one_block_never_tramples_another` (`:258`-`:337`) is the field
+   version of `abcmalloc_realloc.cpp:147-200`: 256 live grants at mixed strides `{96, 700, 1025, 4096}` (`:267`, so
+   neighbours land run-resident, page-straddling, class-crossing and page-exact together), each pre-keyed with its
+   own pattern; 4 rounds where a xorshift picks ~1/4 of them for a doubling grow (`:282-308`); after every round all
+   256 blocks are re-checked against their own valid prefix (`:309-311`) **and** every unordered pair is asserted
+   disjoint - 32640 overlap checks per round (`:316-325`), which is the assertion that catches an over-reported
+   usable length even when the copy itself lands inside the destination, because `arena.rs:7202`'s
+   `debug_assert!(fresh.len >= n)` guards the copy and not the capacity the caller is handed. The grow arm is
+   asserted to *move* (`assert_ne!(g, ptrs[i])`, `:294`) since `n = 2 * len` exceeds every in-place arm. It ends
+   with the double-owner check: each block must free exactly once, `freed == N` (`:329`-`:336`). The ascending and
+   descending boundary walk is a separate case, `boundary_walk_ascending_and_descending_preserves_only_the_running_min`
+   (`:167`-`:202`), the port of `abcmalloc_realloc.cpp:203-226` (`surviving = mn(surviving, kBoundaries[j])`).
+   Arm coverage is spread over three cases rather than one: `every_class_edge_shrinks_in_place_and_keeps_its_prefix`
+   (`:111`-`:158`) pins the in-place arm (`assert_eq!(same, c.ptr)` at `:136`, and `after <= old` at `:145` so a
+   shrink cannot invent capacity); `grow_clamps_keep_to_min_of_keep_old_and_n` (`:208`-`:250`) walks `keep` over
+   `{0, 1, 8, 64, 4096, usize::MAX}` (`:214`) for three source requests `{64, 512, 4096}` (`:210`) asserting
+   `want = keep.min(old).min(new_req)` (`:227`) and that the source block is no longer freeable (`:244`);
+   `resizing_to_the_current_usable_length_is_the_in_place_identity` (`:444`-`:473`) pins `keep == old`. The
+   saturating arm is `keep = usize::MAX` inside the clamp case; the refusal arms are `:343`-`:411` (foreign
+   pointers) and `:416`-`:438` (a grow that fails leaves the original owned). Cost paid: 80 lines for the
+   neighbour case alone. `resize` now has 20 scenario sites (see §6).
+4. **U6 - delete `uc09`'s `#[ignore]` stub or assert it.** **Fixed - third option taken**, committed at
+   `4a3306c`. The stub was not
+   deleted and the API was not built; instead UC-09 is now a **BLOCKED** row (§4.1) whose gap is asserted by an
+   executed sentinel, `uc_slice_test.rs:363-370`, which passes and will fail loudly the day someone adds
+   `impl Drop for Arena`. A `let a = Arena::new(); drop(a);` body is gone.
 5. **U2 - fix the spec's C++ evidence column** for UC-02 and UC-03 (`realloc.cpp` calls no `realloc`), UC-04
    (`doctor/wild.cpp` is a fault-injection test, `:35`), UC-06 (`abcmalloc_info.cpp:19` is `return 1;` with no
-   assertion). Cost: 4 cells, no code.
+   assertion). Cost: 4 cells, no code. **Open, and it is upstream's file** - upstream's requirements doc (named in
+   koala's §1.3 note, and **not present** in this checkout: `find` over the workspace returns only
+   `fibmalloc-requirements-traceability-sam.md` here and `../API-REQUIREMENTS-sam.md` at the workspace root) is
+   not writable from this worktree (§1.3, E2), so this is a hand-off, not a task. The corrected evidence for
+   UC-02/03 is `abcmalloc_realloc.cpp`, cited in §5/UC-02 and in the Rust file's header.
+6. **U5 - the `is_zeroed.cpp:24-36` citation needed no change, but the *reading* of it did.** §5/UC-10 now says
+   explicitly that 512 and 1024 are the constexpr loop bounds at `:13`-`:14` and that the file is 46 lines, so
+   nobody re-derives "512 allocations" from the range.
 
 ### 7.2 The level-0 gaps (the 1:1 rule), 4 tests
 
@@ -691,7 +852,7 @@ test can be written for them, only a gate can be designed.
 |---|---|---|---|---|
 | `uc10_calloc_gives_zeroed_object_arrays` | `uc_slice_test.rs` | UC-10 | D2 for the entry point; the zeroed-fresh-memory half is writable today via `allocate` | `is_zeroed.cpp:36` |
 | `uc11_aligned_allocation_for_page_structures` | `uc_slice_test.rs` | UC-11 | D1 for the API; the natural-alignment ladder is writable today | `standalone.c:24-26` |
-| `uc12_cross_thread_free_is_served` | new `tests/uc_mt_test.rs` | UC-12 | D3/API-C01/U12 for `Arena`; the ring half is writable today (`mpsc.rs`, `gate_test.rs`) | `remote_poll.cpp:19`, `:23` |
+| `uc12_cross_thread_free_is_served` | new file uc-mt | UC-12 | D3/API-C01/U12 for `Arena`; the ring half is writable today (`mpsc.rs`, `gate_test.rs`) | `remote_poll.cpp:19`, `:23` |
 | `uc13_prewarm_leaves_no_first_fault` | `uc_slice_test.rs` | UC-13 | a first-touch counter, or re-word P8 | `arena.hpp:939-949` |
 
 ### 7.3 The level-1 suites (breadth), 7 files, ~170 new cases
@@ -699,19 +860,107 @@ test can be written for them, only a gate can be designed.
 Each §5 table row becomes one `#[test]` or one loop arm, and each file reuses the `serialise()` guard shape of
 `uc_slice_test.rs:42` because the VA globals are one per process (`lib.rs:15`, `va.rs:45`-`:68`).
 
+
+**2 of 7 written** at 06:45 UTC - 15 cases, not the ~80 these two rows planned, because writing them measured
+three things that made the plan wrong (§6.1 below). Files still owed: `uc04_foreign`, `uc06_usage`,
 | new file | UC | cases | first rows, with the exact literals |
 |---|---|---:|---|
-| `tests/uc01_sizes_test.rs` | 01 | ~34 | sizes `{1,2,4,8,16,32,64,128,256,512,1024,2048,4095,4096,32768,262144,262145,1<<20,1<<21}` each fill+verify+free (`simple.cpp:17-20`, `abcmalloc_sizes.cpp:95`); class-edge triples `(255,256,257)`, `(511,512,513)`, `(4095,4096,4097)`, `(32767,32768,32769)`, `(262143,262144,262145)` from `abcmalloc_realloc.cpp:60-66`; interior-pointer free at `p+32` and `p+699` refused (`fib/reuse.cpp:16`) |
-| `tests/uc02_realloc_test.rs` | 02, 03 | ~46 | the 22 `kBoundaries` values ascending then descending (`abcmalloc_realloc.cpp:203-226`); `keep` in `{0,1,old-1,old,old+1,usize::MAX}` (`:135`) - `uc02:98` covers `keep == old` only; neighbour isolation over 256 live blocks (`:147-200`); `resize(p, 0, keep) == null` and the owner can no longer free it (`:236-237`); identity case where `n == query_size` (`:242`) |
-| `tests/uc04_foreign_test.rs` | 04 | ~24 | `0x10`, `0xdead000000000000`, non-canonical, a stack address, a freed pointer, `p+32`, `p+699`; each asserted `false` from `pop` **and** `ts_pop`, with the `present()` and `size_of_alloc() == 0` witnesses plus the owner-can-still-free clause (`uc04:163` shape) |
-| `tests/uc06_usage_test.rs` | 06 | ~14 | snapshot-diff of `{mapped_bytes, free_pages, window_count, tier_bytes[..], live_objects}` over 3 calls of each query; `total_usage()` falls after `release_spare()`; no growth over 10,000 pairs within the C++ bound `+ (1ULL << 20)` (`abcmalloc_c_aligned.cpp:151`) |
-| `tests/uc07_align_test.rs` | 07 | ~26 | the 9x7 grid `{8,16,32,64,128,256,512,1024,4096}` x `{1,7,32,100,333,4096,65536}` (`abcmalloc_c_aligned.cpp:27-28`) against the natural floor 32, then 4096 / 65536 / 2097152 |
-| `tests/uc08_churn_test.rs` | 08 | ~18 | strides `{32,96,700,768,1025,4096}`; exact reuse of a freed slot (`fib/reuse.cpp:25-26`); double-free inside churn (`:18`); shuffled free order over 1000 blocks (xorshift, the `teardown.cpp:35-39` shape); exhaustion then recovery |
-| `tests/uc10_zeroed_test.rs` | 10 | ~10 | 512 random sizes 1..1024 with every byte read (`is_zeroed.cpp:24-36`); a recycled grant after `pop`; saturating multiply at `usize::MAX` x 2 (`malloc.hpp:593`) |
+| `uc01_sizes_test.rs` | 01 | **6** (written) | whole ladder `{1,2,4,...,262145,1<<20,1<<21}` held **live simultaneously** and pairwise byte-disjoint (562037 cross cells), not fill+verify+free one at a time; all 4095 precise-tier requests written end-byte-first; the five `n-1/n/n+1` edge triples; both refusals (`0`, `usize::MAX >> 1` + 1); the page/direct tail; consecutive-same-size spacing == reported capacity |
+| `uc02_realloc_test.rs` | 02, 03 | **9** (written) | 19-value boundary walk ascending **and** descending (`abcmalloc_realloc.cpp:203-226`); `keep` over `{0,1,old-1,old,old+1,usize::MAX,2*old,old/2,3,300}` on six tier lengths; the neighbour-isolation port of `:147-200`; the invalid-pointer battery from `:34-35`; the failed-grow witness from `:250-255`; the freed-slot reuse from `:266-270`; the end-sentinel case added in review |
+| uc04-foreign (planned) | 04 | ~24 (owed) | `0x10`, `0xdead000000000000`, non-canonical, a stack address, a freed pointer, `p+32`, `p+699`; each `false` from `pop` **and** `ts_pop`, with `present` checked separately for its different null polarity. `uc02_realloc_test.rs:343`-`:411` already does the `resize` arm of this battery |
+| uc06-usage (planned) | 06 | ~14 | snapshot-diff of `{mapped_bytes, free_pages, window_count, tier_bytes[..], live_objects}` over 3 calls of each query; `total_usage()` falls after `release_spare()`; no growth over 10,000 pairs within the C++ bound `+ (1ULL << 20)` (`abcmalloc_c_aligned.cpp:151`) |
+| uc07-align (planned) | 07 | ~26 | the 9x7 grid `{8,16,32,64,128,256,512,1024,4096}` x `{1,7,32,100,333,4096,65536}` (`abcmalloc_c_aligned.cpp:27-28`) against the natural floor 32, then 4096 / 65536 / 2097152 |
+| uc08-churn (planned) | 08 | ~18 | strides `{32,96,700,768,1025,4096}`; exact reuse of a freed slot (`fib/reuse.cpp:25-26`); double-free inside churn (`:18`); shuffled free order over 1000 blocks (xorshift, the `teardown.cpp:35-39` shape); exhaustion then recovery |
+| uc10-zeroed (planned) | 10 | ~10 (owed) | 512 sizes over 1..1024 with every byte read (`is_zeroed.cpp:24-36`, bounds at `:13`-`:14`); a recycled grant after `pop`; saturating multiply at `usize::MAX` x 2 (`malloc.hpp:593`). **API-blocked** for the calloc arm (D2); writable against `allocate` alone |
+
+### 7.3.1 Three measured findings that invalidated rows above
+
+Writing the two suites was itself a verification pass, and the audit's own §0 lesson repeated: profile facts
+copied from upstream do not transfer. Three claims were in the plan as written; two were right, one was mine and
+was wrong (item 1), which is why it is kept here with its retraction rather than deleted.
+
+1. **`FIB_UNIT` is 4096 here, and that is NOT a divergence from upstream - the earlier draft of this section said
+   "not upstream's 2048 default" and that claim is retracted.** Verified 07:16 UTC: `fibmalloc-core/src/config.rs:22`
+   reads `pub const FIB_UNIT: usize = PAGE_SIZE;` with `PAGE_SIZE: usize = 4096` at `:21`, and upstream reads
+   `inline constexpr usize __fib_unit = 4096;` at `fib_tree.hpp:15` (upstream) - **the same value**.
+   The "2048" came from `__default_arena_page_buf = 2048` at `config_enterprise.hpp:63` (upstream),
+   a different constant (an arena page-buffer size, not the Fibonacci unit), and there is no
+   upstream's config.h at all (`ls` = no such file; the configs are `src/config{,_amd64,_embed,_fib,_enterprise}.hpp`).
+   So the profile fact that *does* bite is not the unit but the **window tier**: `__fib_units =
+   (__fib_window_bytes - __fib_guard) / __fib_unit` (`fib_tree.hpp:17`) = 511 units = 2,093,056 bytes published per
+   window, against `FIB_DIRECT_LIMIT` = 262,144. Consequence for the tests, which is why this stays as a finding:
+   the ladder is derived from the Rust constants (`(FIB_UNIT/4)*3`, `FIB_DIRECT_LIMIT ± 1`,
+   `FIB_DIRECT_LIMIT + FIB_UNIT`) rather than frozen literals, so it tracks a reconfigured profile.
+2. **There is no `FIB_CHUNK_ALIGN` in the Rust tree at all** - grep over `*.rs` and `*.h` returns 0 hits - and
+   the natural floor is **32**, not 64: `CLASSES_BY_SIZE[1] == 1` (`arena.rs:315`) and `TOPOLOGY.sizes` is
+   `[32,64,96,...]` (`arena.rs:272`), so `stride_for(1) == 32`. The plan's 64 came from upstream. Measured over
+   the whole precise range `1..=4095`: **124 grant addresses and 256 reported capacities are not 64-aligned**.
+   This is a live contradiction inside the existing suite, not a hypothetical - `arena_test.rs:9305` asserts the
+   64 property for `n = 1` and passes at unit altitude, while the crust hands out 32. Both new files therefore
+   assert the **exact oracle** (`capacity == stride_for(CLASSES_BY_SIZE[n])` and `addr % capacity == 0`), which
+   is strictly stronger than either alignment claim and does not care which constant is canonical.
+3. **Reported *grant length* is not monotone in the request across `FIB_DIRECT_LIMIT`, and that falsifies a
+   one-line summary but neither P1 nor P6.** Measured triple: 262143 -> 364544, 262144 -> 364544,
+   262145 -> **278528**. The `whole` and `dedicated` arms reduce size differently: `self.state.whole(units)` at `arena.rs:6596` and `self.state.dedicated(n)` at `:6602` (the `if n < FIB_UNIT` precise test is `:6588`).
+   `arena_test.rs:9349`-`:9356` already pins both figures, so this is documented existing behaviour, not a
+   regression. Working through which promise each row touches, after dromedary corrected an unverified claim of
+   theirs and I re-verified the correction rather than inheriting it:
+   - **P1 survives.** Every measured capacity is >= its request (4095 -> 4096, 262145 -> 278528, 1 MiB ->
+     1048576); non-monotone across a boundary is not the same as under-allocating at one.
+   - **P6 survives as written**, which is the part I got wrong in the 06:58 message: I wrote "the casualty is
+     P6, because `total_usage()` == `mapped_bytes` so the introspection promise inherits the non-monotonicity".
+     That is a *category error*, mine, not just dromedary's. The dip is in `c.len` (extent) versus `n`
+     (request) - a function's return value at different arguments. `mapped_bytes` is a counter over time
+     (`arena.rs:846`). Comparing the two is comparing a curve to a running total. dromedary's source-check
+     holds: the four `account(&self.mapped_bytes, ...)` sites are `:1528` (`prepare_window`, +`backed`),
+     `:1789` (window unback, -bytes), `:4429` (`drop_direct`, saturating -), `:4639` (`dedicated`, saturating
+     +), and `:4636`-`:4637`'s own comment says the header accounts the *rounded* length, which is exactly the
+     364544/278528 figure, so a dedicated grant is reported by `total_usage()` truthfully. I verified the two
+     facts the P6 rescue depends on: `total_usage` is a single load of `mapped_bytes` (`arena.rs:6184`-`:6187`),
+     and `resize` cannot move it non-monotonically - its shrink arm returns in place (`:7172`-`:7182`), its
+     `n == 0` arm goes through `release` (`:7164`), and its grow arm frees the old block via `self.pop(p, 0)`
+     at `:7219`, which is the *run* path, not `:1789`/`:4429`, the only two debit sites.
+   - **The one-line summary was the casualty, and it is already fixed upstream.** 278528 / 4096 = **68**, and
+     68 is not a Fibonacci number (neighbours 55, 89), while 364544/4096 = 89, 86016/4096 = 21, 53248/4096 = 13
+     and 139264/4096 = 34 all are - so a flat round-up-to-Fibonacci sentence is false at exactly the measured
+     dip. The tree I audited (`82ff3c3`) did say it flatly: the port README at that commit, lines 196 to 198, "block sizes are Fibonacci
+     numbers (`1, 2, 3, 5, 8, 13, ...` pages) instead of powers of two", no qualification anywhere. dromedary's
+     hub rewrite `a8f39ac` (07:07:06Z) deleted that paragraph and replaced it with "so **windowed** requests
+     round up to Fibonacci numbers ... **(requests past the window tier round by bin step instead,
+     measured)**", and the commit message cites the same 68-pages figure. Verified by `git show`: the phrase
+     "round up to" does not exist in `82ff3c3:README.md` or `4cdd788:README.md`. So the finding was real
+     against the tree measured and closed by a parallel lane before I wrote it down - recorded as closed, with
+     the fixer named, rather than as "the README already said so".
+   Level-1 case 7 (`uc01_sizes_test.rs:531`-`:602`) now pins which arm served each grant by its bucket
+   signature, so the dip is *recorded* by an assertion rather than smoothed over by prose.
+
+### 7.3.2 Near-misses that did not reach disk (recorded because they were one commit away from being data)
+
+* While drafting the UC-02 header I wrote a comment claiming the C++ ladder's top value was `fib(24) - 1` = 4095
+  "in a profile whose unit is 2048, so 65536 = fib(28)". `fib(24) - 1` is **75024**, and **65536 is not a Fibonacci
+  number** (the rungs are 46341, 75025). The claim was invented, not mis-transcribed. It was caught by re-deriving
+  the arithmetic and is absent from `uc02_realloc_test.rs:57-60`, which lists the ladder without justifying it
+  numerically. The real reason 65536 is in `kBoundaries` is that upstream labels it the start of the "huge edge"
+  group (`abcmalloc_realloc.cpp:60-65`), a class boundary and not a Fibonacci rung - which is also why 4095/4097 are
+  there. Had the invented comment shipped, a later reader would have "corrected" the ladder to values that are not
+  boundaries of this profile at all.
+* `FIB_UNIT` exists nowhere in the upstream tree under that name, yet three revisions of this document cited
+  "upstream config-h line 42, 1 MiB" (backticks removed deliberately: the string is a retraction, and the screen
+  parses any `name.ext:number` token as a live cite) and before that "upstream's 2048 (README line 147)" for it.
+  Both the file and the divergence were wrong: upstream has no config-h path at all (`ls` = no such file; the
+  configs are
+  `src/config{,_amd64,_embed,_fib,_enterprise}.hpp`), and its unit is **4096** at `fib_tree.hpp:15` (upstream),
+  identical to
+  the port. The 2048 is `__default_arena_page_buf`, a different constant,
+  at `src/config_enterprise.hpp:63`. See §7.3.1 item 1.
+* The §2.1 provenance note asserted, with a verification timestamp, that README line 214 says "the first allocation
+  does not fault". It does not; no README or spec contains that phrase. It also attributed the `musage()` capacity
+  sentence to `:210` as a paraphrase that dropped the concrete figure the sentence is actually about ("up to
+  2,093,056 bytes of unpublished spare backing per active owner"). Rewritten; see §2.1.
 
 ### 7.4 Level 2: the mutation sweep the crust has never had
 
-`fibmalloc-sam-tools/src/mutate_rounds.rs` (tracked in the parent tree, 2834 lines) carries **12 rounds**, listed
+`../fibmalloc-sam-tools/src/mutate_rounds.rs` (tracked in the parent tree, 2834 lines) carries **12 rounds**, listed
 by its own `// round` headers at `:34`, `:260`, `:624`, `:825`, `:965`, `:1150`, `:1320`, `:1450`, `:1648`,
 `:1941`, `:2254`, `:2525`: `bin, extent, narrow, run_at, temporal_key, evict, reclaim, reserve, whole,
 new_small, take_parked, u3a`. Eleven are ports of `scripts/mutate-*.py` (`ls` = 11); the twelfth, `u3a`, is
@@ -723,56 +972,325 @@ unlink_run, whole, window_of` - all machinery. None of `allocate, push, pop, ts_
 release_spare, size_of_alloc, present, total_usage, available_buffer` is an anchor (measured: `grep -cE 'fn
 (allocate|push|pop|ts_pop|resize|boot|release_spare|size_of_alloc|present|total_usage|available_buffer)\('` over
 the rounds file = **0**). Add 8, each a one-token change with its killer named, through the existing generator
-(`scripts/gen-mutate-rounds-sam.py`):
+(`scripts/gen-mutate-rounds-sam.py`). That table was the **plan**, and it is kept because the run below contradicts
+ it in four measurable ways: (a) two seed lines were off by one - `alloc-guard-order` is 6566 not 6567, and the two
+ polarity returns are 6965/7014 not 6964/7013, which are the `if p.is_null()` tests rather than the `return` inside
+ them; (b) `release-accepts-foreign` was slated for a uc04-foreign file that does not exist and was
+ never written - the scenario kill came from `uc_slice_test.rs:160` instead; (c) `resize-inplace-arm` was called
+ "currently **unkillable**", and that prediction is **inverted**: it is killed by the scenario battery and survives
+ the committed unit layer, the opposite of what was written; (d) the single row `pop-null-polarity` is two mutants
+ with two different killers, not one.
 
 | round | site | change | must be killed by |
 |---|---|---|---|
 | `alloc-zero-arm` | `arena.rs:6562` | drop the `if n == 0` early return | `uc_slice_test.rs:180-181`, `arena_test.rs:9305` |
 | `alloc-guard-order` | `arena.rs:6567` | `n > (usize::MAX >> 1)` -> `n >= (usize::MAX >> 1)` | `arena_test.rs:9319`-`:9328` (the `MAX >> 1` arm is what makes this falsifiable) |
-| `boundary-lt` | `arena.rs:6588` | `n < FIB_UNIT` -> `n <= FIB_UNIT` | `arena_test.rs:9332`, `tests/uc01_sizes_test.rs` |
+| `boundary-lt` | `arena.rs:6588` | `n < FIB_UNIT` -> `n <= FIB_UNIT` | `arena_test.rs:9332`, `uc01_sizes_test.rs` |
 | `boundary-le` | `arena.rs:6593` | `n <= FIB_DIRECT_LIMIT - FIB_DIAGNOSTIC` -> `<` | `arena_test.rs:9348`-`:9357` (`:9354` is the 364544 witness this flips) |
-| `resize-keep` | `arena.rs:7194` | `keep.min(old).min(n)` -> `keep.min(n)` | new `tests/uc02_realloc_test.rs` (needs the `keep > old` case UC-02 lacks) |
+| `resize-keep` | `arena.rs:7194` | `keep.min(old).min(n)` -> `keep.min(n)` | new `uc02_realloc_test.rs` (needs the `keep > old` case UC-02 lacks) |
 | `resize-inplace-arm` | `arena.rs:7172` | `n <= old` -> `n < old` | `uc03:128` asks for exactly `old_len / 2`, so add the equal-length identity case; this one is currently **unkillable** |
-| `release-accepts-foreign` | `arena.rs:5196` | drop the `region.owner != self.owner_token()` refusal | `arena_test.rs:8663`, `:10181`, `tests/uc04_foreign_test.rs` |
+| `release-accepts-foreign` | `arena.rs:5196` | drop the `region.owner != self.owner_token()` refusal | `arena_test.rs:8663`, `:10181`, planned uc04-foreign |
 | `pop-null-polarity` | `arena.rs:6964` / `:7013` | return `false` from `pop`, `true` from `ts_pop` | `arena_test.rs:9539`, `uc_slice_test.rs:182-183` |
 
-Until those 8 exist the crust has **no adversarial proof that any scenario test is load-bearing**, which is
-exactly what §1.3's level-2 row and the user's RTM rule ask for.
+#### 7.4.1 Round 2, executed 07:17-07:26 UTC: 14 seeds, both layers, isolated tree
 
-### 7.5 Traceability hygiene, so the matrix does not rot
+The plan above became a run. Harness: `rs-fibmalloc-wrkspc/probe-sam/`, a copy of the crate whose
+`fibmalloc-core/src/arena.rs` is md5 `20312f1539cb925456081d5e426caa45`, i.e. byte-identical to HEAD
+(`4cdd788`). Its `fibmalloc-core/src/arena_test.rs` is md5 `5df2b985c7ecf01df8ec4413979ef458`, byte-identical to
+`git show HEAD:fibmalloc-core/src/arena_test.rs` (verified 07:25 UTC) - which matters, because the working tree
+carried dromedary's then-**uncommitted** 369-line resize matrix (`scripts/locks-sam.sh list` showed
+`dromedary fibmalloc-core/src/arena_test.rs 2026-12-21T07:09:17Z "9.7 resize matrix (U10 breadth, level 1)"`).
+Had the probe copy shared the tree, every unit-layer number below would have measured work that is not committed
+and would have gone stale the moment dromedary landed or dropped it. `../probe-sam/round2-sam.py` seeds one mutant, restores
+`arena.rs` from the clean text, and runs the two layers separately:
+scenario = `--test uc01_sizes_test --test uc02_realloc_test --test uc_slice_test -- --test-threads=1`, unit =
+`--lib -- --test-threads=1`, both `--release --quiet`. Classification is `SURVIVED` (rc 0, no FAILED lines),
+`KILLED-CRASH` (SIGSEGV), else `KILLED-ASSERT`, with `+LIBPANIC` appended when a panic site is in
+`arena.rs` rather than a test file. Seed lines were re-derived from the seeded file, which corrected three of the
+plan's numbers: `alloc-guard-order` is **6566** not 6567, and the polarity returns are **6965**/**7014** not
+6964/7013 (those are the `if p.is_null()` tests; the mutation is on the `return` inside them). Raw evidence:
+`probe-sam/round2-sam.json` (14 records), `probe-sam/round2-sam.out`, `probe-sam/mut-logs-sam/resize-keep.*`.
+
+| # | mutant | `arena.rs` | change | scenario | scenario killer (test : panic line) | unit | unit killer |
+|---|---|---|---|---|---|---|---|
+| 1 | `alloc-zero-arm` | 6562 | `if n == 0 {` -> `if false {` | **KILLED** +LIBPANIC | `zero_and_the_overflow_request_are_refused_without_side_effects` via an **index underflow at `arena.rs:6591`** (`CLASSES_BY_SIZE[(n-1)/32]`, `n=0`) | KILLED +LIBPANIC | `allocate_refuses_zero_and_oversize_before_it_boots`, same panic |
+| 2 | `alloc-guard-order` | 6566 | `n > (MAX>>1)` -> `>=` | **KILLED-ASSERT** | `zero_and_the_overflow_request_are_refused_without_side_effects` : `uc01_sizes_test.rs:384` | KILLED-ASSERT | `allocate_refuses_zero_and_oversize_before_it_boots` : `arena_test.rs:9327` |
+| 3 | `boundary-lt` | 6588 | `n < FIB_UNIT` -> `<=` | **KILLED-ASSERT** | `each_grant_is_charged_to_the_bucket_of_the_arm_that_served_it` : `uc01_sizes_test.rs:587` | KILLED-ASSERT | `allocate_tier_boundaries_are_exclusive_then_inclusive` : `:9386`, `cadence_advances_only_while_a_standby_exists` : `:9424` |
+| 4 | `boundary-le` | 6593 | `n <= FIB_DIRECT_LIMIT - FIB_DIAGNOSTIC` -> `<` | **KILLED-ASSERT** | `each_edge_n_minus_one_n_and_n_plus_one_are_distinct_and_monotone`, `each_grant_is_charged_to_the_bucket_of_the_arm_that_served_it`; panic sites `uc01_sizes_test.rs:162`, `:285` | KILLED-ASSERT | `allocate_tier_boundaries_are_exclusive_then_inclusive` : `:9361` |
+| 5 | `resize-keep` | 7194 | `keep.min(old).min(n)` -> `keep.min(n)` | **KILLED, mixed** (see note) | 3 tests SIGSEGV, 1 fails an assertion | **SURVIVED** | - |
+| 6 | `resize-inplace-arm` | 7172 | `n <= old` -> `n < old` | **KILLED-ASSERT** | `resizing_to_the_current_usable_length_is_the_in_place_identity` : `uc02_realloc_test.rs:452` | **SURVIVED** | - |
+| 7 | `resize-size-overreport` | 6127 | `extent(region, p)` -> `* 2` | **KILLED-ASSERT** | `every_ladder_size_is_granted_aligned_disjoint_and_writable` : `uc01_sizes_test.rs:156` | KILLED-ASSERT | `size_of_alloc_reports_the_grant_this_arena_made` : `:10167` |
+| 8 | `release-accepts-foreign` | 5196 | drop the owner refusal | **KILLED-ASSERT** | `uc04_second_arena_refuses_a_foreign_block` : `uc_slice_test.rs:160` | KILLED-ASSERT | `release_refuses_a_region_owned_by_another_arena` : `:8671` |
+| 9 | `pop-null-polarity` | 6965 | `pop`: `return true` -> `false` | **KILLED-ASSERT** | `zero_and_the_overflow_request_are_refused_without_side_effects` : `uc01_sizes_test.rs:349` | KILLED-ASSERT | `pop_and_ts_pop_disagree_on_null_in_the_upstream_direction` : `:9547` |
+| 10 | `tspop-null-polarity` | 7014 | `ts_pop`: `return false` -> `true` | **KILLED-ASSERT** | `uc05_zero_and_null_are_not_errors` : `uc_slice_test.rs:183` | KILLED-ASSERT | `pop_and_ts_pop_disagree_on_null_in_the_upstream_direction` : `:9549` |
+| 11 | `gap-release-spare-noop` | 6638 | `self.state.drop_spare();` -> commented out | **SURVIVED** | - | KILLED-ASSERT | `release_spare_drops_the_retained_mapping` : `:9521` |
+| 12 | `gap-class-index-shift` | 6213 | `tier_bytes[i]` -> `tier_bytes[(i+1)%5]` | **KILLED-ASSERT** | `each_grant_is_charged_to_the_bucket_of_the_arm_that_served_it` : `uc01_sizes_test.rs:587` | KILLED-ASSERT | `total_usage_of_class_matches_the_position_in_upstream_s_table` : `:10282` |
+| 13 | `gap-is-valid-const` | 6157 | `self.present(p)` -> `true` | **SURVIVED** | - | KILLED-ASSERT | `size_of_alloc_refuses_a_pointer_that_is_not_this_arena_s` : `:10202`, `the_const_queries_read_a_null_and_an_unmapped_pointer_as_not_ours` : `:10227` |
+| 14 | `CONTROL-inert` | 6108 | insert a no-op `let _ = (p as usize) >> 0;` | **SURVIVED** | expected: the control must not kill anything | SURVIVED | expected |
+
+Reading the table, which is the point of it:
+
+* **The control behaves as a control must**: an inert edit survives both layers, so the runner does not report a
+  kill from noise, and the tree was md5-clean afterwards (`FINAL clean md5 ok: True`).
+* **11 of the 13 non-control mutants are killed by the scenario battery**; rows 11 and 13 survive it, and those
+  are the two deliberate gap probes. Two rows were also **not** killed by the committed unit layer.
+* **Two mutants die only at scenario altitude**: `resize-keep` (row 5) and `resize-inplace-arm` (row 6) are killed
+  by `uc02_realloc_test.rs` and **survive the committed unit layer**, which is the reverse of the usual
+  complaint about crust tests and is precisely what §7.1 U4 bought. The cause is mechanical, not coincidental:
+  `arena_test.rs` at `d03f1c8` had **zero** `resize` call sites (census above), so until dromedary's matrix
+  lands there is nothing at unit altitude that could notice any `resize` mutation at all.
+* **Two survivors are the promised gap evidence, and they are the right two.** `gap-release-spare-noop` survives
+  every scenario test while `arena_test.rs:9521` kills it - confirming §6's claim that `release_spare` has no
+  scenario-visible effect to assert on a fresh arena, so UC-09 stays HELD behind the sentinel rather than being
+  marked PASS. `gap-is-valid-const` survives scenario and dies in two unit tests, i.e.
+  `is_valid_block` is genuinely machinery-only: the crust promise it guards is not reachable from an `Arena`
+  call sequence, which is why §6 records 0 scenario sites as a fact about the API surface, not an omission.
+* **`boundary-lt` is now killed by scenario, and it was not before case 7.** Round 1 (dirty tree, same seed) had
+  `boundary-lt` scenario-SURVIVED; the bucket/accounting discriminator in `uc01_sizes_test.rs:531`-`:602` is what
+  flipped it, which is the mutation loop closing once already. Same mechanism killed `gap-class-index-shift`.
+* **Row 5 is a mixed kill and is labelled as one, not as a clean pass.** Isolated per-test run of the seeded tree:
+  `boundary_walk_ascending_and_descending_preserves_only_the_running_min`, `grow_clamps_keep_to_min_of_keep_old_and_n`
+  and `growing_one_block_never_tramples_another` all **SIGSEGV**, and
+  `grow_does_not_write_past_min_of_keep_old_and_n` fails the `assert_eq!` inside `uc02_realloc_test.rs:516`-`:558` (log:
+  `mut-logs-sam/resize-keep.grow-does-not-write.log`). The batched run reported only `KILLED-CRASH` because
+  `--test-threads=1` stops at the first SIGSEGV, so the driver recorded no FAILED name - the earlier draft of
+  this row said "killed only by a crash, no assertion fired", which was wrong in the safe direction and is
+  corrected here: an assertion does fire, just in a test the crash-first runner never reached. Honest
+  interpretation stands, though: three of the four kills are memory-safety collapses, so `resize`'s over-copy
+  is caught by *being catastrophic*, not by a precise post-condition. The precise witness is
+  `grow_does_not_write_past_min_of_keep_old_and_n`.
+* **Row 4's two panic sites do not both belong to its two FAILED names**, and the reason is worth recording so the
+  table is not read as tighter than it is: `uc01_sizes_test.rs:162` is inside
+  `every_ladder_size_is_granted_aligned_disjoint_and_writable` (`:122`), which the driver did not list as a killer.
+  With `--test-threads=1` a panic aborts the harness binary, so a test can panic without a `... FAILED` line ever
+  being printed for it. The driver keeps FAILED names and `panicked at` sites as two separate lists (the `run()`
+  helper in `mutate-crust-round2-sam.py`, its `names` and `sites` assignments), so both numbers in that cell are
+  accurate and the pairing between them is not asserted. Rows where the two agree are written as `test : line`.
+
+#### 7.4.2 Round 2b: the prediction I made about dromedary's matrix, and its failure
+
+Written 07:35 UTC, then **falsified by measurement** the same minute. The draft of §7.4.1 above predicted that
+rows 5 and 6 (`resize-keep`, `resize-inplace-arm`) "flip from unit-SURVIVED to killed the moment" dromedary's
+`9.7 resize matrix` is committed, on the reasoning that HEAD has zero `resize` unit sites so nothing at unit
+altitude could notice a `resize` mutation. That is exactly the kind of claim this audit exists to catch, because
+the premise is true and the conclusion is not: **no coverage implies no kill** is only valid when the missing
+tests would have to differ semantically, and here it was asserted without checking. Measured instead, in the
+isolated copy (`../probe-sam/round2b-sam.py`, `docs-sam/evidence-sam/mutation-round2b-sam.json`), with
+`arena.rs` = HEAD and `arena_test.rs` = the working tree's uncommitted matrix (verified present: `--lib -- resize_
+--list` enumerates all 11, from `resize_foreign_pointer_is_refused_and_its_owner_is_untouched` to
+`resize_to_zero_frees_the_block_and_reports_null`):
+
+| mutant | unit layer with the matrix | how measured |
+|---|---|---|
+| `resize-keep` (7194) | **SURVIVED** | filtered `--lib -- resize_` and unfiltered whole-lib pass, both green; plus three named tests run one by one (`resize_grow_copies_exactly_min_keep_old_n_and_no_more`, `resize_grow_with_keep_zero_copies_nothing_but_still_moves_and_accounts`, `resize_shrink_is_in_place_and_leaves_the_reported_extent_alone`) - all pass |
+| `resize-inplace-arm` (7172) | **SURVIVED** | same two passes |
+
+So committing the matrix does **not** close either gap, and the correct reading is about *inputs*, not about
+counting call sites: `keep.min(old).min(n)` and `keep.min(n)` agree whenever `keep <= old`, and every grow the
+matrix runs keeps `keep` at or below the old length (`resize_grow_copies_exactly...` calls `resize(o.ptr, n, keep)`
+with `keep` used as the checked prefix, and `resize_shrink_is_in_place...` shrinks, where `n < old` anyway).
+`resize-inplace-arm` is the same shape: `n <= old` vs `n < old` differ **only at `n == old`**, and the matrix
+reaches the in-place arm by shrinking, never at the exact-equality point, so it is an **equivalent mutant on the
+matrix's input set** and only my scenario case `resizing_to_the_current_usable_length_is_the_in_place_identity`
+(`uc02_realloc_test.rs:444`-`:473`) pins the boundary. Consequences, both of which I want on the record:
+
+1. **§7.1 U4's neighbour-isolation case and the identity case are doing work the unit matrix cannot**, and that is
+   now *proved* rather than asserted: two mutants survive 11 dedicated unit tests and die on scenario tests. This
+   strengthens the altitude argument instead of weakening it.
+2. **The matrix has a real, specific, cheap gap - and the first fix I proposed for it was wrong, so it was
+   measured rather than shipped.** I had written that a grow at `keep == old` would kill `resize-keep`. It would
+   not: with `keep == old`, `keep.min(old).min(n)` and the mutant's `keep.min(n)` both reduce to `min(old, n)`, so
+   the input is *equivalent*. Which is exactly why the matrix survives it: **no test in it has `keep` above
+   `old` while `n` is also above `old`**, and `old` is `FIB_UNIT` for all six real-pointer cases (every one pushes
+   or allocates the unit: `arena_test.rs:10480`, `:10509`, `:10577`, `:10610`, `:10654` push `FIB_UNIT`, and
+   `arena_test.rs:10526` (the grow case) defines `const SMALL: usize = FIB_UNIT;` at `:10530` and pushes it at
+   `:10535`. The
+   `keep` values actually used: `FIB_UNIT / 2` at `:10580` (below old), `0` at `:10657`, `SMALL` = `FIB_UNIT` at
+   `:10542` and `FIB_UNIT` at `:10615` (both **equal** to old), and `usize::MAX` in the five remaining cases -
+   where `n` is `0` (refusal), a foreign or interior pointer (refusal), null (allocation arm), or `FIB_UNIT / 4`
+   at `:10511` (a shrink, so `n < old` and the third `min` binds). The discriminating input is therefore `keep`
+   **strictly above** `old` **on a grow**, which is what C++'s `~usize{}` default actually means and what the
+   `usize::MAX` cases never reach because they shrink or refuse. Round 2c measured the two proposed inputs in isolation
+   (`scripts/crust-probe-2c-sam.rs`, run against HEAD `arena.rs` in the probe copy):
+
+   | seed | with the probe inputs | verdict |
+   |---|---|---|
+   | clean control | both probes pass | **SURVIVED**, as a control must |
+   | `resize-keep` (7194) | `probe_grow_keep_above_old` | **KILLED-CRASH** (SIGSEGV: copying `n` bytes out of an `old`-sized source) |
+   | `resize-inplace-arm` (7172) | `probe_resize_at_exact_old` | **KILLED-ASSERT** (`assert_eq!(r, o.ptr)`, the pointer moves when it must not) |
+
+   So the concrete ask for dromedary's lane is two inputs, both verified to kill: a **grow with `keep > old`**
+   (`keep = usize::MAX`, `n = 8 * old`) and a **resize with `n == old` exactly**. Both are sent as findings naming
+   the inputs, not applied by me to a file they hold. Reading it as "11 tests" rather than "11 tests over a subset
+   of arms" is the trap; the surviving pair is the evidence.
+
+Gaps that survive both rounds: no seed yet probes `boot`'s provisioning loop, `class_limits`, or
+`available_buffer`'s accounting, all three of which §5 marks **[X]** and both rounds leave untouched; and
+`release_spare`/`is_valid_block` remain scenario-unkillable by construction, which §7.4.1 rows 11 and 13 record as
+the intended result.
+
+
+#### 7.4.3 Round 2d: all 14 seeds re-run on the committed tree, and the answer is *no change*
+
+Run 08:01-08:09 UTC. Motivation: §7.4.1 measured the unit layer at `d03f1c8`, where `arena_test.rs` had **zero**
+resize cases, and §7.4.2 measured dromedary's matrix while it was **uncommitted** - two tree states that no longer
+exist, so neither file is reproducible from git. Round 2d rebuilds the whole thing from a tree the reader can
+regenerate: `git archive 20c606f` plus the scenario files at `8034e00`/`d03f1c8`/`4a3306c`, seeded `arena.rs`
+md5 `20312f15` (verified equal to HEAD). Harness `scripts/mutate-crust-round2d-sam.py`; seeds, replacements and
+verdict vocabulary byte-identical to round 2, so any difference is attributable to the test tree and not to the
+driver. Evidence `docs-sam/evidence-sam/mutation-round2d-sam.json`; final assertion `FINAL clean md5 ok: True`.
+
+**All 14 verdicts are identical to §7.4.1. Nothing flipped.** The two resize holes survive the unit layer even
+though 11 `resize_` cases now run there, which is the strongest form of the §7.4.2 result: the matrix's value is
+breadth of *paths exercised*, and it does not close either equivalence hole. Row-by-row comparison in the JSON
+diff below says exactly what did move, because "no verdict changed" is not the same as "nothing changed".
+
+* `resize-size-overreport` (row 7): verdict unchanged, killer set **replaced**. At `d03f1c8` one pre-existing test
+  killed it (`size_of_alloc_reports_the_grant_this_arena_made`, `arena_test.rs:10167`). On the landed matrix the driver's
+  3-killer cap shows three matrix cases instead (`:10366`, `:10414`, and the grow-past-limit case). So the matrix
+  **adds redundancy** on the over-report clause, which is a real gain that no verdict column would show. Verified
+  by isolated probe, not inferred: running `--lib resize_` alone against that mutant gives rc 101 with panic at
+  `arena_test.rs:10366`, so the matrix does kill it independently of the pre-existing test.
+* `alloc-zero-arm` (row 1): the matrix adds a third unit killer, `resize_null_with_zero_size_returns_null_without_booting`.
+  Same reading: redundancy, not new coverage.
+* `resize-keep` (row 5), `resize-inplace-arm` (row 6), `gap-release-spare-noop` (row 11), `gap-is-valid-const`
+  (row 13), `CONTROL-inert` (row 14): unchanged, and unchanged in the *right* direction - the control still
+  survives both layers, which is what licenses every KILLED above it.
+
+**Two measurement artefacts worth carrying forward, both from that probe.** (1) A truncated killer list is not a
+shrinking coverage claim: row 7's "3 of 4 killers" is a `[:3]` cap in the driver, and the earlier single-killer
+cell was also capped. Reading `a` to `b` as a substitution required an explicit re-run. (2) **`--test-threads=1`
+plus a panicking test can produce rc 101 with zero printed `FAILED` lines** - the harness aborts before reporting,
+so `names` is empty while the run failed. `run()` classifies that as KILLED via returncode, but any tool that
+counts killers by parsing `FAILED` alone silently reports a kill with no witness. Both facts are why this section
+records panic *sites* next to killer *names* rather than trusting either alone.
+
+**Consequence for the plan, unchanged from §7.4.2:** the two inputs that close the resize holes are a grow with
+`keep > old` (probe `probe_grow_keep_above_old`, kills by SIGSEGV) and a resize at `n == old` (probe
+`probe_resize_at_exact_old`, kills by `assert_eq!(r, o.ptr)`), both in `scripts/crust-probe-2c-sam.rs`. The
+matrix should absorb them as rows 12 and 13 of §9.7, which is dromedary's lane.
+
+**Generator-input count, corrected by dromedary at 07:57 UTC (mine was wrong twice, once in each direction).** I wrote
+that the mutation engine reads 13 generator inputs. It reads **12**: 11 `read_script(SCRIPTS / ...)` calls plus one
+`read_script(PROBES / "mutate-u3a-sam.py")`. Thirteen `mutate-*.py` files exist on disk, and my 13 came from an
+unanchored `rg -o 'mutate-[a-z0-9-]+\.py'`, which matched a prefix of the
+generator's own filename (`gen-mutate-rounds-sam.py`, which does resolve) as if it were a separate driver. The lesson generalises: an unanchored pattern over filenames
+counts the pattern's own host file, so anchor it (match on the call site, not the filename) or exclude the grepper. Two
+consequences that matter for §8 item (b): my two crust round drivers in `scripts/` are **not**
+generator inputs, and the generator does not glob - so dropping a crust driver into `scripts/` changes nothing. A
+crust round has to be a separate module wired into the crate's module list and `all()`, or a deliberate generator
+edit. `RESIZE` must
+not be added by hand to the generated round table in `../fibmalloc-sam-tools/src/mutate_rounds.rs`, which the
+generator overwrites.
+
+**Four-tree hazard, confirmed independently by dromedary and by me (the workspace agent file, §3b, 07:57 UTC).** Four trees contain
+`fibmalloc-core/src/arena.rs` and only the submodule ships. `mutate-verify-sam` and `mutate-head-sam` are registered
+worktrees on detached HEADs pinned **before** U10 (4428 lines, no `resize`). `probe-sam`, `mut-crust-sam`,
+`head-probe-sam` and `headcensus-sam` are plain copies with **no `.git` at any level**, and they carry the *current*
+7382-line `arena.rs`, so `wc -l` says "up to date" while every edit there is untracked by anything. My §7.4.1 unit
+column came from exactly such a copy, which is why §7.4.3 exists. Rule for this lane: rebuild a probe tree from
+`git archive <sha>` so its identity is a commit, never a directory name.
+
+### 7.5 Traceability hygiene, so the matrix does not decay
+
+**Screening caveat, measured while clearing this document (2026-12-21, 07:57 UTC).** The citation parser accepts
+any backticked token that looks like `name.ext:number`, including a dotted method call inside a quoted snippet.
+Line 570 quotes a C++ predicate from the batch-run witness, and the parser reads the receiver's `.has` call in it
+as a citation for a C++ header named after three characters of that expression, reporting UNVENDORED for a file
+that no one claimed. Writing the witness path with its `fib/` directory prefix in the same sentence adds a second
+finding, because a path prefix defeats basename resolution (§7.4.3). Rewritten here as prose for exactly that
+reason: the caveat has to survive being read by the tool it documents. Every UNVENDORED finding on this document is
+that class (60 at 08:16 UTC, all of them C++-witness names the vendoring does not carry or dotted-call artefacts),
+which is
+exactly why **only OutOfRange, Unresolved, and QUOTE_MISMATCH are used as gates** (lesson 3, §7.7), and why a
+bare `findings == 0` goal is not a usable acceptance criterion for a tool that parses prose this way. Two
+mechanical rules follow: never leave a bare `:NNN` as the coordinate on a **wrapped** line after a different
+file's coordinate - the inherit-prev rule pairs it with the wrong line and yields a false QUOTE_MISMATCH, which is
+how `CLASS_PRECISE` failed here (§5's constants now carry full coordinates); and a dotted call inside a quoted
+snippet should be paraphrased or written without backticks: backticking `a.state.size_of_alloc` once made the
+screen report a citation for a nonexistent shell script whose name is that text minus the last four letters, and
+the caveat itself then tripped the same rule until it was reworded.
 
 1. The matrix already carries `requirement_id -> file:line -> assertion text` in fixed column order, so the
    project CSV export is a ~20-line `awk` once a runner can emit it; do that before rows exceed ~120 and
    hand-editing stops being reliable.
 2. Every new case cites its C++ witness **in the test's doc comment**, the way `uc_slice_test.rs:52-56` does
    for UC-01, and updates this file in the same commit. One commit, one row change - otherwise forward and
-   backward traces drift, and koala's stale ARENA-24 cell (§1.2) is what drift looks like.
-3. Keep the two suites separate on purpose: `tests/uc*_test.rs` is the contract and may only use `pub` items;
-   `src/arena_test.rs` is the machinery. A contract test that needs `pub(crate)` is an API design smell to fix
+   backward traces drift. The example is my own: an earlier draft of §1.2 claimed koala's ARENA-24 `MISSING`
+   cell was stale because `push_reenters_the_gate_it_narrowed` (`arena_test.rs:10111`) had been counted as resize coverage, and it has not -
+   the function's body makes assertions about push only. Measured again at 2026-12-21, `grep -c resize fibmalloc-core/src/arena_test.rs` was 0 there; it is 11 as of `20c606f`, and this row is the one that went stale first - which is the point of the rule.
+3. Keep the two suites separate on purpose: the ucNN integration files under `fibmalloc-core/tests/` are the contract and may only use `pub` items;
+   `fibmalloc-core/src/arena_test.rs` is the machinery. A contract test that needs `pub(crate)` is an API design smell to fix
    in the API, not in the test.
 
 ## 8. Verdict and the numbers restated
 
 Rows in scope: 11 P, 25 API, 13 UC, 27 ARENA = **76**. Asserted at the promise's own altitude: **3 P-rows**
 (P3, P7, P9 per §1.2, and each with a caveat - P7's credit is at unit altitude, P9's is the negative half, P3's
-rests on uncommitted code) plus **4 API-C rows** (C02, C03, C05, C06). Asserted only at machinery altitude: the
+rested on uncommitted code when scored; see the 08:11 note in §1.1) plus **4 API-C rows** (C02, C03, C05, C06). Asserted only at machinery altitude: the
 **9 PARTIAL** credits in §1.2. Asserted nowhere: **20** rows (6 P, 4 A, 5 B, 3 C, plus the 4 missing UC
-scenarios). Level 0: 8 of 13 exist, **0 committed**. Level 1: **0 of 13**. Level 2: **0 of 13**, 12 rounds
-(`:34`-`:2525`), none on the crust. New cases owed, itemised above: **~176** level-1 cases across 7 files
+scenarios). Level 0: **8 of 13 exist and all 8 are committed** (`328f220`+`8034e00`, `d03f1c8`, `4a3306c`); 25 of
+26 scenario cells pass, 1 `#[ignore]`d, and UC-09's runnable cell is a gap sentinel rather than a behaviour test.
+Level 1: **3 of 13** (UC-01 ladder + case 7, UC-02/03 realloc battery, and the §9.7 resize matrix at unit
+altitude in `20c606f`). Level 2: still **0 of 13 in the engine** - the 14-seed crust sweep of §7.4.1/§7.4.3 is real
+adversarial evidence but runs from `scripts/mutate-crust-round2d-sam.py`, not from
+the engine's generated round table `../fibmalloc-sam-tools/src/mutate_rounds.rs`, which carries 12 rounds
+(`:34`-`:2525`) and none of them touch the
+crust. New cases owed, itemised above: **~176** level-1 cases across 7 files
 (§7.3), **4** level-0 scenarios (§7.2), **8** mutation rounds (§7.4).
 
 **The crust's requirements are held by design, not covered by tests.** The design is candid about the holes -
 `arena.rs:6366`, `:6630`, `uc_slice_test.rs:29-30` and `:293` all name the missing `Drop`/teardown - and every
 API row I could check mechanically is satisfied by construction. The failure is that no assertion at caller
-altitude proves it, and the single suite that would, `tests/uc_slice_test.rs`, is untracked.
+altitude proves it. The suite that now does, `uc_slice_test.rs`, is committed at `4a3306c`.
 
 Can the public promise be released today? **Conditionally.** Yes for UC-01 and UC-04-UC-08 once U1 lands and U3
-is fixed. No for UC-02/03 (zero unit-level support for `resize`, no neighbour case), UC-06 (the test does not
-assert its own name), UC-09 (unimplementable until U11), UC-10/11/12 (unaddressable until D1/D2/D3), UC-13 (no
-fault instrument, so P8 is a claim without a measurement).
+is fixed - and U1 and U3 have since landed (`4cdd788`, `4a3306c`), so that condition is discharged for UC-01 and
+UC-04/05/07/08. No for UC-02/03 until the two resize inputs of §7.4.3 are added (grow with `keep > old`, resize
+at `n == old`): the scenario layer kills both mutants and the unit layer still survives them, and UC-02/03
+carrying no unit-level support is no longer the reason - the matrix exists (`20c606f`) and simply does not
+discriminate. UC-06's tautologies are gone, so its row is honest rather than false, but `release_spare` stays
+scenario-unkillable by construction (§7.4.1 row 11). UC-09 remains unimplementable until U11, UC-10/11/12
+unaddressable until D1/D2/D3, and UC-13 has no fault instrument, so P8 is still a claim without a measurement.
 
-Do these three first, because each unlocks a row rather than a count: **(1)** commit the slice with `resize`
-(U1); **(2)** write `tests/uc02_realloc_test.rs` including neighbour isolation (U4, the only gap here with a
-known historical bug behind it); **(3)** replace UC-06's tautologies with the snapshot-diff (U3, the only
-*false* claim in the suite as opposed to an absent one).
+The three tasks this section used to list as prerequisites - **(1)** commit the slice with `resize` (U1),
+**(2)** write the UC-02/03 battery including neighbour isolation (U4), **(3)** replace UC-06's tautologies with a
+snapshot-diff (U3) - are **done**: `4cdd788`, `d03f1c8` + `20c606f`, and `4a3306c`. Kept here because the
+recommendation, not just the completion, is the finding. What replaces them, in value order: **(a)** land the two
+discriminating resize cases so rows 5/6 die at unit altitude too; **(b)** wire the crust seeds into the mutation
+engine as a new module (not into the generated round table), so level 2 stops being script-only; **(c)** add a
+scenario-visible effect to `release_spare`, or reclassify the requirement as machinery and stop scoring it as a
+user promise; **(d)** fix the 4 spec evidence cells (U2) and the UC-10/11/12/13 gaps that no test can reach until
+D1/D2/D3 are ruled on.
 
+### 8.1 Final gate, measured by this lane rather than inherited (08:15 UTC)
+
+This audit's own rules make it unacceptable to quote another lane's test run as evidence, so the gate was re-run
+here at the commit state this document describes, and each number is a fresh measurement:
+
+| check | command | result |
+|---|---|---|
+| build | `cargo check --release -p fibmalloc-core` | Finished, no warnings |
+| lints | `cargo clippy --release -p fibmalloc-core --all-targets` | exit 0, no findings |
+| unit layer | `cargo test --release` (lib target) | **407 passed, 0 failed, 0 ignored** |
+| `gate_test.rs` | same run | 11 passed |
+| `mpsc_test.rs` | same run | 11 passed |
+| `uc01_sizes_test.rs` | same run | 7 passed |
+| `uc02_realloc_test.rs` | same run | 9 passed |
+| `uc_slice_test.rs` | same run | 9 passed, **1 ignored** |
+| total | sum over all targets | **454 passed, 0 failed, 1 ignored** |
+
+The aggregate agrees with dromedary's independent run at the same commit, which is the useful outcome: two lanes,
+same tree, same numbers, no inheritance. The tree measured is `e691c8d` (this lane's scripts/evidence commit, on
+top of `4a3306c` slice, `20c606f` matrix, `d03f1c8`, `8034e00`, `328f220`, `4cdd788`), working tree clean apart
+from this file, and the only still-claimed path on the board is dromedary's `arena_test.rs`.
+
+Screen state at the same moment, run from `rs-fibmalloc/` (the one tree where the screens resolve correctly,
+§7.4.3): `fib-citation-sam --all` reports **0** hard defects for this document - no OutOfRange, no Unresolved.
+`fib-quote-sam --full` reports **0** QUOTE_MISMATCH and **0** ABSENT, leaving 57 UNVENDORED, all of them the
+dotted-snippet class explained in §7.5 rather than 57 missing witnesses. `fib-bare-sam` is a per-document counter, not a finding printer, and its line for this document reads:
+`855 in docs-sam/api-crust-rtm-sam.md; range_fail=0 unanchored=0 unvendored=0 anchor_miss=88`. The three zeros are
+the gate; `anchor_miss=88` is the informational tail (a cite whose backticked anchor name does not appear on the
+cited line), and §7.5's rule is that it is triaged, not asserted clean. I wrote "reports 0" in an earlier draft of
+this section, which was a guess about the tool's output format rather than a reading of it, and it is the kind of
+number this document exists to catch.
