@@ -353,7 +353,7 @@ survive that check.
 | ARENA-21 every unported body is marked | MISSING | **UNTESTED** | measured `grep -cE '1508\|1518\|1529\|1551' fibmalloc-core/src/arena.rs` = **0**. One comment plus one grep-test closes it |
 | ARENA-22 `no_std`, and `ts_pop` is owner-gated not TLS | `:9540/:9579` | **TESTED** | `:9594-9596` quoted in P2, plus `#![cfg_attr(not(test), no_std)]` |
 | ARENA-23 no `Send`/`Sync` on `Run`/`Window`/`Direct` without justification | `gate_test.rs:85` | **UNTESTED / UNDECIDED** | the cited test concerns gate tokens, not the three named types. No assertion either way exists |
-| ARENA-24 `resize`'s seven return paths behave as upstream | **MISSING at the time of koala's audit** | **PARTIAL at unit altitude as of `20c606f`, premise still wrong** | `grep -c resize fibmalloc-core/src/arena_test.rs` was 0, so koala was right for the unit file as audited; dromedary's 9.7 matrix (`20c606f`) now puts 11 `resize_` cases there and 20 scenario sites exist (`uc02_realloc_test.rs`, `uc_slice_test.rs`), covering all seven paths of `arena.hpp:1187`-`:1224`. The correction: because `push` drops its token before `allocate` (`arena.rs:6764` deviation 2, restated at `arena_test.rs:10115-10120`), the triple-nesting chain the row is built on **is not observable through the gate**, so the planned §9.7 matrix cannot witness that claim without a new instrumentation seam |
+| ARENA-24 `resize`'s seven return paths behave as upstream | **MISSING at the time of koala's audit** | **PARTIAL at unit altitude as of `20c606f`, premise still wrong** | `grep -c resize fibmalloc-core/src/arena_test.rs` was 0, so koala was right for the unit file as audited; dromedary's 9.7 matrix (`20c606f`) now puts 11 `resize_` cases there and 20 scenario sites exist (`uc02_realloc_test.rs`, `uc_slice_test.rs`), covering six of seven paths of `arena.hpp:1185`-`:1217` (the seventh, `:1202`, is compile-time dead under `assert!(!REDZONE)` at `config.rs:402`). The correction: because `push` drops its token before `allocate` (`arena.rs:6764` deviation 2, restated at `arena_test.rs:10115-10120`), the triple-nesting chain the row is built on **is not observable through the gate**, so the planned §9.7 matrix cannot witness that claim without a new instrumentation seam |
 | ARENA-25 version-2 `FIBI` descriptor + relocated roots section | MISSING | **UNTESTED (deferred)** | no inspect tool exists in `../fibmalloc-sam-tools/src/` agreed, and the draft's note that our docs overstate it stands |
 | ARENA-26 weak C entry points + `__boot_abcmalloc` | MISSING | **UNTESTED (phase 5)** | verified: zero `no_mangle`, zero `extern "C"` definition, zero `GlobalAlloc` in `fibmalloc-core/src/` |
 | ARENA-27 concurrent soak across arenas | MISSING | **UNTESTED (phase 6)** | agreed; also unbuildable as a race test until U12 |
@@ -710,9 +710,12 @@ The table is the state at 06:42 UTC, i.e. **after** `uc01_sizes_test.rs` and `uc
 this working tree. The baseline this remediation was planned against was measured at 06:07 with only the slice
 present, and the entries that made the audit worth doing both moved: `resize` went from 3 scenario sites to 20,
 and `allocate` from 9 to 36. Three entries did not move and are the remaining crust holes: **`release_spare`,
-`is_valid_block` and `total_usage_of_class` have zero scenario sites**, and `resize` still has **zero unit
-sites** - which is now the correct altitude for a crust promise rather than an omission, because the scenario
-battery exists and covers all seven of `arena.hpp:1187`-`:1224`'s return paths.
+`is_valid_block` and `total_usage_of_class` have zero scenario sites**, and `resize`'s unit column only reached
+11 sites at `20c606f` - previously **zero unit sites**, which is the correct altitude for a crust promise rather
+than an omission, because the scenario battery exists and reaches six of `arena.hpp:1185`-`:1217`'s seven return
+paths (only the `nullptr` arm at `:1202` is unreached, and it is unreached because it is compile-time dead: it
+sits inside `if constexpr ( __default_redzone )`, and `config.rs:402` asserts `!REDZONE`). Reaching a path is not
+the same as asserting it: `resize-keep` survives at unit altitude across all six reachable paths, §7.4.3.
 
 | entry (`arena.rs`) | line | unit sites | scenario sites | crust verdict |
 |---|---:|---:|---:|---|
@@ -722,7 +725,7 @@ battery exists and covers all seven of `arena.hpp:1187`-`:1224`'s return paths.
 | `Arena::push` | 6753 | 21 | **0** | the only `push`-as-subject test is still `push_reenters_the_gate_it_narrowed` (`:10111`); a re-entry aid, not a user promise, so the zero scenario count is correct, not a gap. **Corrected 07:23 UTC: an earlier draft said 24 unit / 7 scenario. Both were inflated by `Vec::push`.** Receiver-split at `20c606f`: 21 crust receivers = 12 pre-existing (`arena_test.rs:9651`, `:9664`, `:9694`, `:10016`, `:10025`, `:10035`, `:10067`, `:10087`, `:10093`, `:10101`, `:10121`, `:10125`) + 9 inside the 9.7 matrix, where `push` is only how a resize case obtains an `old` block, so it is not `push` coverage. Excluded non-`Arena` receivers: `ws.push(` 5, `out.push(` 2, `pages.push(` 2, `objs.push(` 1, `trims.push(` 1, `seen.push(` 1. In the scenario tests: `live`/`held`/`got`/`seen`/`ptrs`/`lens` = 6 `Vec` sites and **no** `Arena::push` at all |
 | `Arena::pop` | 6960 | 30 | 44 | 17 pre-existing unit + 13 from the 9.7 matrix (resize-arm bookkeeping) + `uc02_realloc` 23 (double-free and refusal arms), `uc01_sizes` 9, `uc_slice` 12 - UC-01/03/04/08. All 44 are `a.pop(`/`b.pop(` on an `Arena`, verified receiver-by-receiver |
 | `Arena::ts_pop` | 7009 | 3 | 1 | 2 unit (`:9539`, `:9578`) + `uc05:183` - API-C02, ok-ish, and still the crust's thinnest entry |
-| `Arena::resize` | 7142 | **11** | **20** | The unit column went 0 to **11** at `20c606f`, dromedary's 9.7 matrix (measured `grep -c "\.resize(" arena_test.rs` = 11; sites `:10364`, `:10384`, `:10408`, `:10438`, `:10458`, `:10484`, `:10512`, `:10542`, `:10581`, `:10615`, `:10657`). Scenario **20** (`uc02_realloc_test.rs` 17, `uc_slice` 3) covering all seven return paths of `arena.hpp:1187`-`:1224`. Back at unit altitude is **not** the same as killed there: round 2d finds the committed matrix still survives both resize mutants, §7.4.3 |
+| `Arena::resize` | 7142 | **11** | **20** | The unit column went 0 to **11** at `20c606f`, dromedary's 9.7 matrix (measured `grep -c "\.resize(" arena_test.rs` = 11; sites `:10364`, `:10384`, `:10408`, `:10438`, `:10458`, `:10484`, `:10512`, `:10542`, `:10581`, `:10615`, `:10657`). Scenario **20** (`uc02_realloc_test.rs` 17, `uc_slice` 3) covering six of the seven return paths of `arena.hpp:1185`-`:1217`, mapped case by case (`:1188` via `uc02_realloc:408` and `uc_slice:186`; `:1190` via six refusals (`uc02_realloc:361` foreign, `:376`/`:380` interior, `:390` dead, `:399` wild, `:404` stack); `:1193` via `uc02_realloc:350`; `:1209` in-place via `uc02_realloc:130`/`:451`/`:463` and `uc_slice:128`; `:1213` OOM via `uc02_realloc:423`; `:1216` grow via `uc02_realloc:221`/`:488`/`:536` and `uc_slice:98`; `:1202` is compile-time dead under `assert!(!REDZONE)`, `config.rs:402`), §6. Back at unit altitude is **not** the same as killed there: round 2d finds the committed matrix still survives both resize mutants, §7.4.3 |
 | `Arena::release_spare` | 6632 | 2 | **0** | `arena_test.rs:9481` (`release_spare_drops_the_retained_mapping`, `:9520`/`:9524`) is the only caller in the tree. Measured here: on a booted arena with an empty spare, `release_spare()` leaves `total_usage()` unchanged (2154496 -> 2154496) and is idempotent, so there is **no scenario-visible effect to assert** until a spare exists. UC-09 stays HELD, and the sentinel below is what covers it |
 | `ArenaState::size_of_alloc` | 6108 | 18 | 23 | 4 pre-existing unit (`:10164`, `:10197`, `:10225`, `:10230`) + 14 from the matrix (the post-resize extent checks, e.g. `:10542`'s neighbour lens) + `uc02_realloc` 18 + `uc01_sizes` 1 + `uc_slice` 4 - API-A07, ok |
 | `ArenaState::shared_size_of_alloc` | 6137 | 1 | 1 | 1 unit (`:10216`) + `uc06`'s wrapper identity (`uc_slice:243`), which is now a real comparison of two functions rather than `x == x` - API-B07, thin but honest |
@@ -958,6 +961,18 @@ was wrong (item 1), which is why it is kept here with its retraction rather than
   sentence to `:210` as a paraphrase that dropped the concrete figure the sentence is actually about ("up to
   2,093,056 bytes of unpublished spare backing per active owner"). Rewritten; see §2.1.
 
+**One error of this class did ship, in `ff8b7a8`, and is corrected here rather than amended away.** Its §7.4.3
+bullet said the matrix *replaced* the killer set on `resize-size-overreport`. It extended it. The evidence field
+`unit_killers` held exactly three names because the driver caps that list at three
+(`unit_killers=un[:3]`, `scripts/mutate-crust-round2d-sam.py:66`), while the sibling field `unit_panic` held two
+lines and one of them, `:10167`, is the pre-existing killer. Three separate defects composed into one false claim:
+trusting a truncated list as a complete one, not cross-reading the parallel field that was not truncated, and
+writing "replaced" from a set difference without checking the intersection. The same commit also carried
+`arena.hpp:1187`-`:1224` for the resize span, which is neither the body's span (`:1185`-`:1217`) nor a range the
+screen could reject: `:1224` is inside `evict`, a real line in a real file, so a content check that only asks
+"does the cited line exist" passes it. Both are corrected in this revision, and the second is why §7.5 now
+requires that a *span* cite be checked against the function's own delimiters rather than the range tool.
+
 ### 7.4 Level 2: the mutation sweep the crust has never had
 
 `../fibmalloc-sam-tools/src/mutate_rounds.rs` (tracked in the parent tree, 2834 lines) carries **12 rounds**, listed
@@ -1145,12 +1160,18 @@ though 11 `resize_` cases now run there, which is the strongest form of the §7.
 breadth of *paths exercised*, and it does not close either equivalence hole. Row-by-row comparison in the JSON
 diff below says exactly what did move, because "no verdict changed" is not the same as "nothing changed".
 
-* `resize-size-overreport` (row 7): verdict unchanged, killer set **replaced**. At `d03f1c8` one pre-existing test
-  killed it (`size_of_alloc_reports_the_grant_this_arena_made`, `arena_test.rs:10167`). On the landed matrix the driver's
-  3-killer cap shows three matrix cases instead (`:10366`, `:10414`, and the grow-past-limit case). So the matrix
-  **adds redundancy** on the over-report clause, which is a real gain that no verdict column would show. Verified
-  by isolated probe, not inferred: running `--lib resize_` alone against that mutant gives rc 101 with panic at
-  `arena_test.rs:10366`, so the matrix does kill it independently of the pre-existing test.
+* `resize-size-overreport` (row 7): verdict unchanged, killer set **extended, not replaced** - and the first draft
+  of this bullet said "replaced" because it read the driver's own output cap as the whole result. At `d03f1c8` one
+  pre-existing test killed it (`size_of_alloc_reports_the_grant_this_arena_made`, panic at `arena_test.rs:10167`).
+  On the landed matrix the JSON reports three `unit_killers` *names* - `resize_foreign_pointer_is_refused_and_its_owner_is_untouched`,
+  `resize_grow_past_the_direct_limit_reports_a_bin_rounded_not_fibonacci_extent`, `resize_interior_pointer_is_refused_rather_than_freed`
+  - but `unit_panic` carries **two** lines, `:10167` and `:10366`, and the driver truncates each list independently
+  (`unit_killers=un[:3]`, `scripts/mutate-crust-round2d-sam.py:66`). So the pre-existing killer is still there,
+  hidden by a length-3 cap applied to a set of at least four, and the matrix **adds** redundancy on the
+  over-report clause. A gain invisible in any verdict column - and a trap: reading a truncated field as a complete
+  one is how a false "replaced" was written here. Verified by isolated probe rather than inferred: `--lib resize_`
+  alone against that mutant gives rc 101 with the panic at `:10366` (and `:10414`, the same test's owner-still-live
+  clause), so the matrix kills it independently of the pre-existing test.
 * `alloc-zero-arm` (row 1): the matrix adds a third unit killer, `resize_null_with_zero_size_returns_null_without_booting`.
   Same reading: redundancy, not new coverage.
 * `resize-keep` (row 5), `resize-inplace-arm` (row 6), `gap-release-spare-noop` (row 11), `gap-is-valid-const`
@@ -1222,6 +1243,14 @@ the caveat itself then tripped the same rule until it was reworded.
 3. Keep the two suites separate on purpose: the ucNN integration files under `fibmalloc-core/tests/` are the contract and may only use `pub` items;
    `fibmalloc-core/src/arena_test.rs` is the machinery. A contract test that needs `pub(crate)` is an API design smell to fix
    in the API, not in the test.
+4. A **span** cite (`a.hpp:1185`-`:1217`) needs the function's own delimiters, not just in-range line numbers, because
+   both endpoints can exist and still describe the wrong body - see the `:1187`-`:1224` case in §7.3.2. The check is:
+   the start is the signature line or the line after it, the end is the body's closing brace, and `grep -n '^  }'` or
+   the equivalent delimiter scan is run on the cited file rather than assumed. The range tool cannot do this: it
+   validates existence, and `evict`'s interior is as real as `resize`'s.
+5. Do not read a **truncated evidence field as a complete one**. The crust drivers cap killer lists at three
+   (`unit_killers`/`scen_killers` are `[:3]`), so a set-difference claim across two runs needs the untruncated
+   sibling (the panic-line lists) or a re-run with the cap raised. §7.3.2's shipped error came from exactly this.
 
 ## 8. Verdict and the numbers restated
 
