@@ -10735,10 +10735,10 @@ fn resize_at_exact_old_takes_the_in_place_arm_and_does_not_move() {
 /// the input the RESIZE round's `grow: null fresh unchecked` mutant lacked. Measured, not argued: the grant
 /// stays live (`size_of_alloc` still reports it, `present` still answers true), so dropping the null check
 /// would let `:1214` copy from `p` *to null* and take the `return fresh.ptr` path as if the grow were served.
-/// The mutant dies in the sweep's dev profile on `debug_assert!(fresh.len >= n)` (`:7201`, abort), not on an
-/// assertion in this test, which is why the kill is recorded as KILLED-RUNTIME. A `usize::MAX` request needs
-/// no exhaustion and no boot: `allocate` returns `Chunk::EMPTY` before either, so the claim that the arm is
-/// "never entered through the public API" was simply false.
+/// The mutant dies in BOTH profiles and never on an assertion in this test, so it reads KILLED-RUNTIME in
+/// each: dev aborts at `debug_assert!(fresh.len >= n)` (`:7201`), release SIGSEGVs (exit 139) at the copy,
+/// because with the guard dropped `resize` is undefined before it returns. A `usize::MAX` request needs no
+/// exhaustion and no boot: `allocate` returns `Chunk::EMPTY` first, so "never entered" was simply false.
 #[test]
 fn resize_grow_past_the_harden_ceiling_reports_null_and_leaves_the_grant() {
     let _s = serialise();
@@ -10767,12 +10767,12 @@ fn resize_grow_past_the_harden_ceiling_reports_null_and_leaves_the_grant() {
 /// A grow by exactly one byte past a full-grant request. `push(FIB_UNIT)` reports the requested size
 /// (`resize_grow_with_default_keep_...` pins that at `:10684`), so `n = FIB_UNIT + 1` straddles a grant
 /// boundary: `push(n)` rounds to `2 * FIB_UNIT` while `push(n - 1)` would return the smaller exact grant,
-/// which is *shorter than the request*. The RESIZE round's `grow: off-by-one request` mutant therefore
-/// trips the copy-bound contract at `:7201` (`4096 >= 4097` is false) and the sweep kills it in the dev
-/// profile. In a release build the contract is not runtime-checked and the mutant would silently serve a
-/// block that still satisfies every observable in this test, so the recorded kill is profile-bound, the
-/// same way every `equiv` claim in this battery is, and the equality below is the honest pin: the grant
-/// this request gets is the *next* size up, not merely "enough".
+/// which is *shorter than the request*. The `grow: off-by-one request` mutant trips the copy-bound
+/// contract at `:7201` (`4096 >= 4097` is false). It is NOT profile-bound, which corrects an earlier draft
+/// here: measured in dev it dies on that `debug_assert!`, and in release on the `assert_eq!` below, because
+/// that one pins the exact grant. Had it read `granted >= n` the mutant would pass in release, since a
+/// 4096-byte block for a 4097-byte request is a case only an equality excludes. Pin the size, not the
+/// sufficiency, when the bug under test is an off-by-one.
 #[test]
 fn resize_grow_by_one_past_a_full_grant_rounds_up_not_down() {
     let _s = serialise();
