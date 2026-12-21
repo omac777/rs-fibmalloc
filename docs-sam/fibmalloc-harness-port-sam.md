@@ -101,8 +101,12 @@ the screen: a later clean run from `rs-fibmalloc`, which is where `run-gates-sam
 because the tree gained documents and source comments, and `absent` rose for the same reason plus
 the CWD effect in 4.3. What has *not* moved across any of the three captures is the quote screen's
 verdict: `quote_mismatch=104` is identical in all of them. That stability is the
-property the gates are built on, and it is why they pin that one number as an absolute and treat
-the span and inventory numbers as floors. See 5.2.1.
+property the gates were built on, and it is why they pinned that one number as an absolute and treated
+the span and inventory numbers as floors. The pin has since been replaced: `104` turned out to be
+reachable by no tree at all, because the capture was taken from a dirty working tree and stamped no
+revision, and the absolute count also punished repairs, since removing a bad citation removes a
+verdict. `tests/quote_gate_sam.rs` now derives its expectation claim by claim from the capture, which is
+checked in at `fibmalloc-sam-tools/tests/data/quote-full-sam.log`. See 5.2.1.
 
 ### 2.1 The most important fact in this document
 
@@ -205,7 +209,7 @@ where the runner stands:
 | stderr | upstream header | upstream header | byte-identical |
 | merged `> log 2>&1`, as the runner captures | the same line count with `SHOW=1` | the same line count with `--show` | byte-identical |
 | summary line | six numbers | six numbers | identical |
-| durable screen counters | `quote_spans=445 quote_mismatch=104` | same | identical |
+| screen counters on the captured tree | `quote_spans=445 quote_mismatch=104` | same | identical |
 | wall clock | 237 s | 0.57 s | ~415x |
 
 Only the last two rows are stable claims. The first four assert a *relation* between two programs, and that is
@@ -822,9 +826,9 @@ were about the *shape* of the retirement rather than the port:
   people to skip it. `citation_gate_sam` already reached that conclusion and made its drift count
   `#[ignore]` for exactly this reason.
 
-  This was handled by stating the quote gates as invariants that hold under corpus growth (the
-  durable screen counters pinned, the inventory counters floored, and every summary number required to
-  equal the count of the events it claims to summarise), plus, before retirement, byte parity against the
+  This was handled by stating the quote gates as invariants that hold under corpus growth (the verdict
+  set derived claim by claim from the capture, the inventory counters floored, and every summary number
+  required to equal the count of the events it claims to summarise), plus, before retirement, byte parity against the
   *live* shell on a bounded four-document subset that ran on every invocation, with a full-tree live diff
   kept as a survey.
   The subset existed because a whole-tree shell run measures 4 m 11 s on this box against 0.57 s for the
@@ -836,10 +840,12 @@ were about the *shape* of the retirement rather than the port:
   passed before retirement: the merged `SHOW` log and the canonicalised upstream header were byte-identical
   to the running shell's. With the script retired, both live-oracle gates retired in the same commit, which
   is what the non-skip rule requires: a gate whose oracle is gone must go with it, not persist as a silent
-  skip. Byte parity is now preserved transitively, not live, through the captured shell logs
-  (`full_tree_output_matches_captured_shell_log_sam`, `full_tree_show_output_matches_captured_shell_log_sam`)
-  checked in under `target/`, the `fixture_parity_sam` oracle on the retired script's selftest fixture, and
-  the port's own `fib-quote-sam --selftest` negative controls. The runner builds the port in a `quote-build`
+  skip. Byte parity is now preserved transitively, not live, through the captured shell log
+  (`full_tree_output_matches_captured_shell_log_sam`), tracked at `fibmalloc-sam-tools/tests/data/` since
+  the `target/` copy was neither committed nor revision-stamped, with `full_tree_show_output_...` recast as
+  the oracle-free placement and row-fidelity check it always mostly was, plus the `fixture_parity_sam`
+  oracle on the retired script's selftest fixture and the port's own `fib-quote-sam --selftest` negative
+  controls. The runner builds the port in a `quote-build`
   stage, runs `fib-quote-sam --selftest` at `run-gates-sam.sh:460` and `fib-quote-sam --full` at
   `run-gates-sam.sh:504`, and no citation checker is invoked from a shell anywhere in the harness.
 
