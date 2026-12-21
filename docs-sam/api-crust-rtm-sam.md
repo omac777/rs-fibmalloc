@@ -79,7 +79,7 @@ Scenario-level coverage of the API crust is therefore **26 `#[test]` cells acros
 
 | row group | rows | tested | partial | **UNTESTED** | notes |
 |---|---:|---:|---:|---:|---|
-| P1-P11 (spec §1 promises) | 11 | 3 (P3, P7, P9) | 2 (P1, P2) | **6 (P4, P5, P6, P8, P10, P11)** | every "tested" credit rests on uncommitted code |
+| P1-P11 (spec §1 promises) | 11 | 3 (P3, P7, P9) | 2 (P1, P2) | **6 (P4, P5, P6, P8, P10, P11)** | the 3 credits are committed (`4cdd788` impl, tests `328f220`/`8034e00`/`d03f1c8`/`4a3306c`); the row read "every tested credit rests on uncommitted code" from `82ff3c3` until this revision - §1.2's per-row notes carry the quotes, §0 keeps the original wording as history |
 | API-A (C ABI) | 7 | 0 | 3 (A03, A04, A07) | **4 (A01, A02, A05, A06)** | A01 partial at mechanism altitude only |
 | API-B (namespace) | 9 | 0 | 4 (B01, B03, B04, B07) | **5 (B02, B05, B06, B08, B09)** | no row has an entry point to test |
 | API-C (Rust-focused) | 9 | 4 (C03, C05, C06, +C02) | 2 (C04, C07) | **3 (C01, C08, C09)** | C01 and C08 are absent by design (U11/U12) |
@@ -1238,8 +1238,11 @@ as a citation for a C++ header named after three characters of that expression, 
 that no one claimed. Writing the witness path with its `fib/` directory prefix in the same sentence adds a second
 finding, because a path prefix defeats basename resolution (§7.4.3). Rewritten here as prose for exactly that
 reason: the caveat has to survive being read by the tool it documents. Every UNVENDORED finding on this document is
-that class (60 at 08:16 UTC, all of them C++-witness names the vendoring does not carry or dotted-call artefacts),
-which is
+that class (57 as of `38c66bd`+this revision, reproducible with `../target/release/fib-quote-sam --full | grep
+api-crust-rtm | grep -c UNVENDORED`; the set is C++ witness paths under `fib/`, `rigor/`, `core/`, `doctor/`,
+`support/` that the vendoring does not carry, plus the dotted-call artefact of the kind just described - it is quoted
+rather than fixed at a total because the total moves with every edit to this file, which is itself the §7.1
+staleness problem in miniature), which is
 exactly why **only OutOfRange, Unresolved, and QUOTE_MISMATCH are used as gates** (lesson 3, §7.7), and why a
 bare `findings == 0` goal is not a usable acceptance criterion for a tool that parses prose this way. Two
 mechanical rules follow: never leave a bare `:NNN` as the coordinate on a **wrapped** line after a different
