@@ -10192,7 +10192,7 @@ fn size_of_alloc_refuses_a_pointer_that_is_not_this_arena_s() {
     {
         let ca = a.allocate(FIB_UNIT);
         assert!(!ca.ptr.is_null());
-        // `arena.rs:6258` against the *other* arena: the region resolves, the owner does not match.
+        // `arena.rs:6119` against the *other* arena: the region resolves, the owner does not match.
         assert_eq!(
             b.state.size_of_alloc(ca.ptr),
             0,
