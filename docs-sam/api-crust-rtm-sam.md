@@ -1249,17 +1249,46 @@ so the separate-module-plus-`all()` shape this section asks for is already in pr
 scratch. The equivalent crust hand-off is a third module, mutate-rounds-crust in prose, for the 14 seeds now in
 `scripts/`.
 
-**Why it cannot be cited, established by control rather than assumed (08:43 UTC).** Both files live in the same
-sibling directory, so I tested the two reachable forms against `../fibmalloc-sam-tools/src/mutate_rounds.rs`,
-which is tracked and resolves cleanly with no finding. The untracked neighbour reports ABSENT in **both** its
-`../`-prefixed and bare forms, even though it exists on disk - so the variable is trackedness, not prefix, and
-`fib-quote-sam` screens citations against committed content. That retypes ABSENT usefully: it does not mean "no
-such file", it means "not in the shipped tree", which is the stronger statement for this matrix and the reason a
-cite to another lane's in-flight work goes stale the moment they stage it. The other finding on that draft line had
-a distinct cause - a repo-root lib path that this crate does not have (sources live under the crate directory),
-which is §7.4.3's basename rule rather than trackedness - and the sentence naming it was itself written without the
-token, because describing a path that does not exist, in backticks, re-creates the finding. Two paths can fail a
-screen for unrelated reasons, and one explanation covering both would be wrong.
+**Retracted, same day: I published a wrong mechanism in `4a0afb9` and dromedary's counter-experiment caught it.**
+What I wrote was that `fib-quote-sam` screens cites against committed content, so an untracked-but-present sibling
+file reports ABSENT. Isolated re-test at 08:47 (throwaway file under `docs-sam/`, six cite forms, one form per
+run, default root discovery, `fib-quote-sam --full`):
+
+| how the cite was written | git state | result |
+|---|---|---|
+| bare filename, tracked file outside the roots | yes | ABSENT |
+| bare filename, untracked file outside the roots | no | ABSENT |
+| path from a root, tracked file | yes | resolves |
+| path from a root, untracked file | **no** | **resolves** |
+| path from the repo root without the parent step, tracked file | yes | ABSENT |
+| path from a root to a file that does not exist at all | n/a | ABSENT |
+
+(The failing strings are described rather than quoted, because the screen parses any backticked filename ending in
+the Rust extension as a live citation even with no line number and even inside a fenced block - measured the same
+minute, and the reason this table would otherwise add four findings to the document that reports them.)
+
+Trackedness is not the variable: the untracked file resolves when addressed from a root, and the tracked file goes
+ABSENT when addressed by bare name. My original experiment had compared a *prefixed tracked* path against an
+*unprefixed* one and attributed the difference to git state. The actual rule, confirmed against
+`Repo::candidates` (`../fibmalloc-sam-tools/src/bare.rs:514`), which joins the written string onto the root, the
+upstream directory, and `fibmalloc-core/src`, then hands each candidate to `push_candidate` at `:606` whose first
+act is `if !p.is_file() { return; }` - a filesystem stat, with no index call anywhere in that path, so git state has
+no bearing on the result: **a bare name is searched only within the roots, so anything living outside them is ABSENT
+whatever its trackedness; a path must be written relative to a root to reach outside it.** A nonexistent file with a
+correct path also reports ABSENT, so ABSENT means "unreachable by that string", not "untracked" and not, as I first
+wrote, "not in the shipped tree". Dromedary reached the same reading independently, and I checked it here rather
+than citing it on their authority - which is what caught that the line they gave for this function, colon-471, is
+`sweep_files`, a different function.
+
+Worth keeping in the record as a method failure rather than deleting: I ran a two-observation experiment where the
+hypothesis variable and a confound changed together, and the confound was the very rule §2.1 had already recorded
+correctly an hour earlier. The control I thought I had built was not a control. Also note the asymmetry in who
+caught it - dromedary re-ran my experiment before documenting my conclusion about it, which is the review working
+as designed, and this section's own §0 rule (measure before claiming) is what I broke while writing a paragraph
+about measuring before claiming. The retraction carries a third-order instance of the same fault: my first draft of
+*this* paragraph cited bare dot rs colon-471 for `candidates`, taken from dromedary's message, and that line is
+`sweep_files`. Verified coordinates, not relayed ones, even when the relay turns out to be right about everything
+else.
 
 **Four-tree hazard, confirmed independently by dromedary and by me (the workspace agent file, §3b, 07:57 UTC).** Four trees contain
 `fibmalloc-core/src/arena.rs` and only the submodule ships. `mutate-verify-sam` and `mutate-head-sam` are registered
@@ -1289,8 +1318,8 @@ Line 570 quotes a C++ predicate from the batch-run witness, and the parser reads
 as a citation for a C++ header named after three characters of that expression, reporting UNVENDORED for a file
 that no one claimed. Writing the witness path with its `fib/` directory prefix in the same sentence adds a second
 finding, because a prefix is read as a real relative path from the library root and the witness is not there (§2.1:
-a *correct* relative path resolves; `../fibmalloc-sam-tools/src/mutate_rounds.rs` did, at 08:43 UTC, with no
-finding). Rewritten here as prose for exactly that
+a *correct* relative path resolves; `../fibmalloc-sam-tools/src/mutate_rounds.rs` and its untracked neighbour both
+did, at 08:47 UTC, with no finding). Rewritten here as prose for exactly that
 reason: the caveat has to survive being read by the tool it documents. Every UNVENDORED finding on this document is
 that class (57 as of `38c66bd`+this revision, reproducible with `../target/release/fib-quote-sam --full | grep
 api-crust-rtm | grep -c UNVENDORED`; the set is C++ witness paths under `fib/`, `rigor/`, `core/`, `doctor/`,
