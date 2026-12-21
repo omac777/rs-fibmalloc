@@ -1243,7 +1243,23 @@ generator inputs, and the generator does not glob - so dropping a crust driver i
 crust round has to be a separate module wired into the crate's module list and `all()`, or a deliberate generator
 edit. `RESIZE` must
 not be added by hand to the generated round table in `../fibmalloc-sam-tools/src/mutate_rounds.rs`, which the
-generator overwrites.
+generator overwrites. Observed at 08:42 UTC in dromedary's lane, and deliberately named in prose rather than
+cited: a resize module sits on disk untracked (`??`, 11744 bytes) with the parent's lib file modified to wire it,
+so the separate-module-plus-`all()` shape this section asks for is already in progress rather than requested from
+scratch. The equivalent crust hand-off is a third module, mutate-rounds-crust in prose, for the 14 seeds now in
+`scripts/`.
+
+**Why it cannot be cited, established by control rather than assumed (08:43 UTC).** Both files live in the same
+sibling directory, so I tested the two reachable forms against `../fibmalloc-sam-tools/src/mutate_rounds.rs`,
+which is tracked and resolves cleanly with no finding. The untracked neighbour reports ABSENT in **both** its
+`../`-prefixed and bare forms, even though it exists on disk - so the variable is trackedness, not prefix, and
+`fib-quote-sam` screens citations against committed content. That retypes ABSENT usefully: it does not mean "no
+such file", it means "not in the shipped tree", which is the stronger statement for this matrix and the reason a
+cite to another lane's in-flight work goes stale the moment they stage it. The other finding on that draft line had
+a distinct cause - a repo-root lib path that this crate does not have (sources live under the crate directory),
+which is §7.4.3's basename rule rather than trackedness - and the sentence naming it was itself written without the
+token, because describing a path that does not exist, in backticks, re-creates the finding. Two paths can fail a
+screen for unrelated reasons, and one explanation covering both would be wrong.
 
 **Four-tree hazard, confirmed independently by dromedary and by me (the workspace agent file, §3b, 07:57 UTC).** Four trees contain
 `fibmalloc-core/src/arena.rs` and only the submodule ships. `mutate-verify-sam` and `mutate-head-sam` are registered
