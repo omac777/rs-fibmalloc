@@ -511,3 +511,92 @@ fn consecutive_grants_of_one_size_are_spaced_by_exactly_their_capacity() {
         }
     }
 }
+
+/// UC-01 level-1 case 7: the **tier a grant is charged to** is observable through the public
+/// accounting, and the capacity number is not enough to see it. Written as a direct response to
+/// mutation round 1 (§7.4 of `docs-sam/api-crust-rtm-sam.md`): changing `arena.rs:6588` from
+/// `n < FIB_UNIT` to `n <= FIB_UNIT` **survived** my six prior cases, because for `n = FIB_UNIT`
+/// the precise arm's last rung and the whole-run arm's first rung both report capacity 4096, so a
+/// capacity-equality oracle is blind to the tier switch. Measured: at `n = 4096`, clean code
+/// charges 4096 bytes to `CLASS_MEDIUM` (`total_usage_of_class(4096)`); the mutant instead charges
+/// 86016 to `CLASS_SMALL` (`total_usage_of_class(512)`) while still reporting length 4096. This
+/// test asserts which bucket moves, so that bug class is caught at scenario altitude.
+///
+/// Provenance: `rigor/abcmalloc_class_sugar.cpp:16-28` asserts a class *query* matches the size
+/// it served; this is the Rust-side equivalent on the accounting that actually exists here. It is
+/// also the first scenario call site for `ArenaState::total_usage_of_class` (`arena.rs:6202`), which
+/// §6 recorded as the crust's largest unexercised entry, and whose `gap-class-index-shift` mutant
+/// (bucket `i` -> `i+1`) likewise survived the first six cases and dies on this one.
+#[test]
+fn each_grant_is_charged_to_the_bucket_of_the_arm_that_served_it() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    let _ = a.boot();
+    let buckets = [256usize, 512, 4096, 32768, 262144];
+    let read = |s: &Arena| -> [usize; 5] {
+        let mut o = [0usize; 5];
+        for (k, b) in buckets.iter().enumerate() {
+            o[k] = s.state.total_usage_of_class(*b);
+        }
+        o
+    };
+    // A cold booted arena must report every class bucket as zero before any grant; if this is not
+    // true on this build, the rest of the test would be measuring a drift rather than a grant.
+    let cold = read(&a);
+    assert_eq!(cold, [0; 5], "UC-01: buckets non-zero after boot: {cold:?}");
+    // The three tier-arms on this profile: precise (`arena.rs:6588`), whole-run (`:6593`), and
+    // dedicated (`:6602` - `n > FIB_DIRECT_LIMIT`). For each probe size, exactly one bucket moves, and
+    // which one is the *measured* signature of the arm that served it. Every row below was read off a
+    // run of this test's predecessor probe at 07:02 UTC in a scratch crate, not derived: an earlier
+    // draft of this table guessed 257 -> 512 and 32768 -> 32768 and the run said otherwise, which is
+    // exactly the invented-referent failure §7.5 is about. The full measured map (fresh booted arena,
+    // one grant, `total_usage_of_class` over {256,512,4096,32768,262144}):
+    //   1 -> [4096,0,0,0,0]      255 -> same       256 -> same      257 -> [4096,0,0,0,0]
+    //   1024 -> [0,20480,..]     2048 -> [0,32768,..]  4095 -> [0,86016,..]
+    //   4096 -> [0,0,4096,..]    4097 -> [0,0,8192,..]  8192 -> [0,0,8192,..]  32768 -> [0,0,32768,..]
+    //   32769 -> [0,0,0,53248,..] 65536 -> [0,0,0,86016,..] 131072 -> [0,0,0,139264,..]
+    //   262143 -> [0,0,0,364544,..] 262144 -> [0,0,0,364544,..] 262145 -> [0,0,0,0,278528]
+    //   1<<20 -> [0,0,0,0,1048576]
+    // The `n = FIB_UNIT` row is the boundary-lt killer: clean charges bucket 2, the mutant charges
+    // bucket 1 with 86016, while both report capacity 4096.
+    for &(n, expect_idx) in &[
+        (1usize, 0usize),
+        (255, 0),
+        (256, 0),
+        (257, 0),
+        (1024, 1),
+        (FIB_UNIT - 1, 1),
+        (FIB_UNIT, 2),
+        (FIB_UNIT + 1, 2),
+        (8192, 2),
+        (32768, 2),
+        (32769, 3),
+        (FIB_DIRECT_LIMIT, 3),
+        (FIB_DIRECT_LIMIT + 1, 4),
+        (1usize << 20, 4),
+    ] {
+        let mut a = Arena::new();
+        let _ = a.boot();
+        let before = read(&a);
+        let c = a.allocate(n);
+        assert!(!c.ptr.is_null(), "UC-01: {n} must be granted");
+        let after = read(&a);
+        let moved: Vec<usize> = (0..5).filter(|&i| after[i] != before[i]).collect();
+        assert_eq!(
+            moved,
+            vec![expect_idx],
+            "UC-01: allocate({n}) must charge only bucket index {expect_idx} ({} bytes). Buckets \
+             went {before:?} -> {after:?}. A different index moving means a different tier arm ran \
+             than `arena.rs:6588`-`:6602` selects for this size - the reported capacity of the \
+             grant may still be identical, which is exactly why this test exists in addition to \
+             the capacity-equality cases.",
+            buckets[expect_idx]
+        );
+        assert!(
+            after[expect_idx] > 0,
+            "UC-01: {n}: bucket {expect_idx} changed but is now zero, i.e. it was decremented - a \
+             grant must charge, not refund"
+        );
+        assert!(a.pop(c.ptr, 0), "UC-01: cleanup of {n}");
+    }
+}
