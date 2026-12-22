@@ -1239,8 +1239,65 @@ until the unit of work grew past it. What is worth keeping from it is the *state
 on an unclaimed file, `SET_MAX` refusal, `list` naming the ball holder, per-path release keeping the ball, bulk
 release returning it, wide commit accepted under the new ceiling, refusal still firing when the ceiling is lowered
 by env, `--sweep` override still recording, attribution still refusing a land whose commit lacks the path, and the
-lease path intact. `board_num` is unit-checked against empty, non-numeric, negative, in-range, and over-max input,
+lease path intact. *(Superseded on one point by lesson 32: "attribution still refusing a land whose commit lacks
+the path" stopped being true as stated. That case was a tracked file whose newest commit did not name it, which is
+exactly what lesson 32 made landable. The assertion survives, rewired to the untracked path, the one case
+last-toucher selection cannot rescue.)* `board_num` is unit-checked against empty, non-numeric, negative, in-range,
+and over-max input,
 because those two variables feed `[ -gt ]` and a junk value would make the guard error rather than decide. The
 test repo needed `git commit` before `lease` could pass: the lease refuses an undrained tree, and my own
 overwritten copy of the script was the dirt. That is the drain-first proof working, not a test bug I should
 paper over.
+
+## Lesson 32: `land` named HEAD, so it refused work that had genuinely landed
+
+Lesson 31's cleanliness check fixed a real hole and, in passing, created a smaller one. It kept `rev` pinned to
+`git rev-parse HEAD`. Two guards then had to be satisfied by that one commit: the named commit must contain the path,
+and the path must equal the working tree. Committing a batch in groups breaks the pair. Land the first group after the
+second is committed and the named commit is the wrong one, so `land` refuses a file whose work is fully committed and
+verified.
+
+This was not hypothetical, it was the shape of the session that produced lesson 31. Two files hit it back to back.
+`mutate.rs` was committed at `429f97b`, then `AGENTS.md` was committed at `2bfcbf1`, then the docs group at
+`36b34dd`, and by then neither earlier file could be landed. Both went out through `release` instead, which is the
+part worth dwelling on: `release` writes a RELEASE line and no commit. The ledger then reads "lane dropped its claim"
+for work that had been committed, tested, and pushed. A record that omits landed work is not merely incomplete, it is
+actively misleading in the one direction the board exists to prevent, since the whole point of `land` versus
+`release` is to distinguish certified from abandoned.
+
+**The fix and its proof.** `rev` is now `git log -1 --format=%H -- "$path"`, falling back to HEAD only when the path
+has no history, which is the untracked case. The relaxation is narrow and the soundness argument is worth writing out
+because it is the reason this is safe rather than merely convenient. Take a land that succeeds. `rev` is the most
+recent commit touching the path. The cleanliness guard proves the path equals the working tree. And by the definition
+of "most recent", no commit after `rev` touches the path. Those three together mean the path also equals `rev`. The
+ledger line therefore certifies the version actually being released, which is exactly what lesson 31 demanded,
+without demanding that the release also be the newest commit in the repository.
+
+**What the fix does not claim.** Stamping one wide commit for ten files and landing them one at a time still passes
+attribution, because that commit really does contain each path and the last toucher is the same for all ten. If
+anything the change makes that slightly easier to do quietly, since all ten now name the identical commit instead of
+refusing nine of them. The thing holding the line there is the width ceiling and its recorded `--sweep` reason, not
+attribution, and the code comment says so where the temptation is. Writing "attribution prevents batching" would be
+the kind of claim the last two lessons in this file are about, so it is stated the other way: attribution proves the
+commit contains the file, nothing more.
+
+**One merge worry, checked rather than assumed.** A merge commit as last toucher would be a problem, because
+`git show --name-only` prints nothing for a merge, so the attribution check would refuse a legitimately landed path.
+`git log -1 -- path` simplifies history by default: it skips merges whose result equals a parent's, so it returns a
+commit that genuinely changed the file. Verified on a throwaway repo where a `--no-ff -X ours` merge resolved a.rs
+against a side branch: the last toucher came back as the ordinary `main-change` commit with one parent, and its
+`--name-only` output named the file. No special case was added.
+
+**Verification.** Suite grew 38 assertions to 42 (`pass=42 fail=0`). Section 14 is new: commit `g.rs`, commit
+`h.rs` so HEAD moves past it, land `g.rs`, assert the land exits zero, then grep the LAND line out of `history.log`
+and assert it names `g.rs`'s own full hash rather than HEAD. Full hash, deliberately, because `git rev-parse --short`
+lengths vary and a message-based assertion would break on a reword. It then re-claims `g.rs`, dirties it while HEAD
+points elsewhere, and asserts the land still refuses and still keeps the claim, which is the part that has to survive
+the relaxation for the fix to be honest.
+
+Section 11 had to be rewritten rather than extended, and that is the more instructive half. It asserted that landing
+a tracked file whose newest commit did not name it prints `does not touch`. That is precisely the behaviour lesson 32
+removes, so the suite caught the change from the other direction: the old test became a test of the bug. It now
+covers the case last-toucher genuinely cannot reach, a path that was never committed at all, where there is no commit
+to name and the refusal still has to fire. A test that starts failing the moment you fix the thing it was pinning was
+recording behaviour, not intent, and the difference only shows up on days like this.
