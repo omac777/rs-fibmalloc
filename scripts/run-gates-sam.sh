@@ -690,7 +690,7 @@ fi
 LOCKS=$PROJECT_DIR/scripts/locks-sam.sh
 LOCKS_RC=0; COLLISIONS=0; STALE_LANES=0; LOCKS_RAN=0
 if [ -x "$LOCKS" ] || [ -f "$LOCKS" ]; then
-  say "--- coordination: scripts/locks-sam.sh board (one file per lane, land before next)"
+  say "--- coordination: scripts/locks-sam.sh board (one ball: only one lane claims at a time, set up to SET_MAX)"
   BOARD_LOG=$SCRATCH/fib-board-sam.log
   bash "$LOCKS" board > "$BOARD_LOG" 2>&1; BOARD_RC=$?
   sed -e 's/^/      /' "$BOARD_LOG" | tail -8

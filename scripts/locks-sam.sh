@@ -11,30 +11,40 @@
 # The state is made durable here, in the git COMMON directory, which every worktree of this repo can see.
 #
 # Rules, which are the point of the tool rather than commentary on it:
-#   1. One file per worker at a time. `acquire` enforces this and refuses a second claim.
-#   2. Acquire before editing a tracked file. Refused if another lane claims it, and also refused if another
-#      worktree merely has it dirty unclaimed, because the unannounced collision is the one that actually happened.
-#      If denied: wait, pull again, retry. Do not hand-merge and do not work around a denial by editing a copy.
-#   3. Edits are sequenced, not batched: change one file, commit it, `land` it, and only then take the next file.
-#      A sweep that rewrites many files in one pass makes every other lane's line numbers stale by construction.
+#   1. ONE BALL. Only one lane may hold claims at a time, and that lane holds the right to edit a SET of files
+#      rather than a single file. `acquire` enforces both halves: denied while another lane holds the ball, and
+#      capped at SET_MAX rows for the holder. The old rule was one file per worker, which made a change whose
+#      code, gate test, and prose all move together impossible to hold honestly: the lane either sat idle waiting
+#      to land a file it had already written, or edited the next file unclaimed, which is the failure the board
+#      exists to catch. The set stays small by two bounds, SET_MAX on the claim count and LAND_MAX_FILES on the
+#      commit (rule 3 and `land`), because what is being prevented is a silent wide sweep, not a coherent unit.
+#   2. Acquire before editing a tracked file. Refused while another lane holds the ball, and also refused if another
+#      worktree merely has the file dirty unclaimed, because the unannounced collision is the one that actually
+#      happened. If denied: wait, pull again, retry. Do not hand-merge and do not work around a denial by editing
+#      a copy.
+#   3. Edits are sequenced, not batched: take the ball, change the files that belong to one unit, commit them
+#      within the ceiling, `land` each, and hand the ball back. A sweep that rewrites many files in one pass makes
+#      every other lane's line numbers stale by construction, so it needs a lease (rule 6) or `land --sweep`.
 #   4. Every status report pastes the literal `LOCKED: <path>` line that acquire itself prints, plus its board row.
 #   5. `land` releases the claim and records the commit; `sync` records what a lane pulled. Staleness becomes a
 #      measured number instead of an assertion that a lane rebased onto current master.
 #   6. A wide change is possible but only COORDINATED: `lease <minutes> "<why>"` asks every other lane to drain
-#      first and is refused until they have, then expires on its own. `land` refuses a commit over the 3-file
-#      ceiling unless a live lease is held or a --sweep reason is given, so a sweep cannot be silent.
+#      first and is refused until they have, then expires on its own. `land` refuses a commit over
+#      LAND_MAX_FILES (default 10, overridable up to 100) unless a live lease is held or a --sweep reason is given,
+#      so a sweep cannot be silent. What the rule enforces now is the stated reason, not the size.
 #
-# THE CYCLE, which is the whole protocol and nothing more complicated is required (the user's formulation):
+# THE BALL, which is the whole protocol and nothing more complicated is required (the user's formulation):
 #   1. pull            git pull, then `scripts/locks-sam.sh sync`      never start work from a stale base
-#   2. work ONE file   `scripts/locks-sam.sh acquire <path>` first     if denied, wait; do not work around it
-#   3. commit it       `scripts/locks-sam.sh land <path>`              releases the claim, records the commit
+#   2. hold the ball   `scripts/locks-sam.sh acquire <path>` first     you are the ONLY holder; a second path is
+#      added with another acquire, so a set is legal. If denied, wait; do not work around it
+#   3. commit them     `scripts/locks-sam.sh land <path>`              releases that file, records the commit
 #   4. notify          message the coordinator with the literal LOCKED: line and your board row
-#   then pull again and repeat. That is the cycle of life.
+#   then pull again and repeat. When your last file lands the ball is back in play.
 #
 # Usage:
 #   scripts/locks-sam.sh list
 #   scripts/locks-sam.sh acquire <path> [note]
-#   scripts/locks-sam.sh release [<path>]
+#   scripts/locks-sam.sh release [<path>]         # no path returns the whole set and the ball
 #   scripts/locks-sam.sh land <path> [--sweep "<why it cannot be split>"]
 #   scripts/locks-sam.sh lease <minutes> "<why it must be wide>"   # halt everyone else, then sweep
 #   scripts/locks-sam.sh unlease
@@ -53,7 +63,9 @@
 # surfaces in the same literal line a lane must paste to be believed.
 set -u
 
-[ $# -ge 1 ] || { sed -n '22,34p' "$0"; exit 2; }
+# No arguments: print the usage block. Found by marker rather than by line range, because the range was hardcoded
+# as `sed -n '22,34p'` and any edit to the rules above it silently made the help text print prose instead.
+[ $# -ge 1 ] || { awk '/^# Usage:$/{f=1} f&&/^#$/{exit} f' "$0"; exit 2; }
 cmd=$1; shift
 
 common=$(git rev-parse --git-common-dir 2>/dev/null) || { echo "locks: not a git repository" >&2; exit 2; }
@@ -88,6 +100,40 @@ short() { git rev-parse --short "$1" 2>/dev/null || echo "??"; }
 # unlease must not wedge the whole swarm - a lock with no timeout turns one dead worker into a stalled team.
 LEASE=$DIR/lease.tsv
 LEASE_MAX_MIN=10
+
+# Bounds, both overridable by env, both clamped, both validated because they feed `[ -gt ]` and a non-numeric
+# value would make the comparison throw rather than decide. The ceiling was 3 for the whole history of this tool,
+# measured off this repo's own commit-size distribution (1 is the mode, 2-3 a normal feature+test+doc unit). The
+# user raised it: 10 is the working default so a code+gate-test+prose unit lands in one commit, and 100 is the
+# maximum an override can ask for, so no lane gets an unbounded ceiling by accident.
+board_num() { # board_num <value> <default> <max> -> an integer in [0, max], never a failing comparison
+  local v=${1:-} def=${2:-0} max=${3:-0}
+  # Reject empty and non-digit outright. A junk value here would not merely be wrong, it would be inert: `[ -gt ]`
+  # exits non-zero on a parse error, so an unparsable bound reads as "not over the limit" and silently disables
+  # the guard it belongs to. Guards must fail closed.
+  case $v in '' | *[!0-9]*) printf '%s' "$def"; return 0 ;; esac
+  # Strip leading zeros by hand rather than by arithmetic or extglob, because the digit-count test below is what
+  # keeps a huge literal out of `[ -gt ]`, and `000...010` is 20 digits that mean ten. Without this a padded value
+  # would clamp upward, which fails open on the commit ceiling.
+  while [ ${#v} -gt 1 ] && [ "${v#0}" != "$v" ]; do v=${v#0}; done
+  # Compared by digit count first, so no numeric parse happens on an unbounded literal: a 20-digit value makes
+  # `[ -gt ]` fail outright, which is the same silent-disable as junk. Once the lengths are equal the value is
+  # within max's own magnitude, so arithmetic there is safe and exact (locale ordering would not be).
+  if [ ${#v} -gt ${#max} ]; then
+    printf '%s' "$max"
+  elif [ "$v" -gt "$max" ]; then
+    printf '%s' "$max"
+  else
+    printf '%s' "$v"
+  fi
+}
+# How many files the ball-holder may claim at once. This keeps the ball moving rather than capping the work: one
+# holder means no collision whatever the set size, so the count only stops a lane squatting on files while others
+# wait. Same default as the commit ceiling, so a whole claimed set fits in one commit.
+SET_MAX=$(board_num "${FIBMALLOC_LOCKS_SET_MAX:-}" 10 100)
+# How wide a commit may be before `land` demands a stated reason. Above it the change is a sweep and has to say so
+# in history, which is what this rule still enforces now that the size limit itself is generous.
+LAND_MAX_FILES=$(board_num "${FIBMALLOC_LOCKS_LAND_MAX:-}" 10 100)
 
 lease_live() {
   # live lease as "owner<TAB>expires_epoch<TAB>reason", or non-zero if none; purges an expired one as a side effect
@@ -146,13 +192,15 @@ do_list() {
   # claim" while the row above it said the claim belonged to arena-impl-sam. A coordinator reading the board to
   # decide what is safe to touch must not get an answer that silently credits every claim to itself.
   local owners; owners=$(awk -F'\t' '{print $1}' "$TABLE" | sort -u | paste -sd, -)
-  printf 'claims=%s holders=%s you=%s\n' "$(awk 'END{print NR}' "$TABLE")" "$owners" "$OWNER"
+  # The ball is one lane, so say who has it. Naming only the count made a second lane read `claims=2` and have to
+  # work out by hand whether it was allowed to touch anything.
+  printf 'claims=%s ball=%s you=%s set_max=%s\n' "$(awk 'END{print NR}' "$TABLE")" "$owners" "$OWNER" "$SET_MAX"
 }
 
 do_acquire() {
   local path=${1:-} note=${2:-}
   [ -n "$path" ] || { echo "locks acquire: need <path>" >&2; return 2; }
-  local held other dirtyby lease_o lease_e lease_r sweeping=0
+  local held other dirtyby lease_o lease_e lease_r sweeping=0 n
   if lease_live > "$DIR/.lease.$$" 2>/dev/null && [ -s "$DIR/.lease.$$" ]; then
     IFS="$(printf '\t')" read -r lease_o lease_e lease_r < "$DIR/.lease.$$"
     if [ "$lease_o" != "$OWNER" ]; then
@@ -163,19 +211,43 @@ do_acquire() {
     sweeping=1
   fi
   rm -f "$DIR/.lease.$$"
-  # a lease holder is by definition about to touch many files, so the one-file rule is lifted for it only
+  # THE BALL. Only one lane may hold claims at a time, so any foreign row denies. This is the same check the old
+  # code needed, widened from "is my path taken" to "is the ball taken", because a second lane claiming a second
+  # file is the collision even when no path matches yet: two lanes editing one tree with no announcement is
+  # exactly the failure this register exists to prevent.
+  #
+  # A lease holder is exempt from the ball check, but not from the per-path check. Granting a lease already proved
+  # every other lane drained, so a foreign row that appears mid-sweep is new information, and refusing the holder's
+  # own next file would let a late claimer wedge the very sweep that exists to halt them. Hence: ball for ordinary
+  # lanes, exact path for the lease holder.
+  if [ "$sweeping" -eq 0 ]; then
+    other=$(awk -F'\t' -v o="$OWNER" '$1!=o {print $1; exit}' "$TABLE")
+    if [ -n "$other" ]; then
+      echo "locks: DENIED - $other holds the ball. Wait for it to land, then pull." >&2; return 3
+    fi
+  else
+    other=$(awk -F'\t' -v p="$path" -v o="$OWNER" '$2==p && $1!=o {print $1; exit}' "$TABLE")
+    if [ -n "$other" ]; then
+      echo "locks: DENIED - $path claimed by $other even under $OWNER's lease" >&2; return 3
+    fi
+  fi
+  # The holder may extend to a SET, up to SET_MAX, but not beyond: past that the set is a sweep and a sweep has to
+  # halt everyone with a lease rather than just look like a lot of claims.
   held=$(awk -F'\t' -v o="$OWNER" '$1==o{print $2}' "$TABLE")
   if [ -n "$held" ] && [ "$sweeping" -eq 0 ]; then
-    if [ "$held" != "$path" ]; then
-      echo "locks: DENIED - $OWNER already claims $held" >&2
-      echo "  one file per worker. Finish it, run 'land $held', then acquire $path." >&2
+    n=$(printf '%s\n' "$held" | grep -c .)
+    if printf '%s\n' "$held" | grep -qxF "$path"; then
+      echo "locks: $OWNER already holds $path"
+      return 0
+    fi
+    if [ "$n" -ge "$SET_MAX" ]; then
+      echo "locks: DENIED - $OWNER holds $n of $SET_MAX claims, the set is full" >&2
+      echo "  land what you have (each land frees one) or take a lease if this is really one wide change:" >&2
+      echo "    scripts/locks-sam.sh lease <minutes> \"<why it must be wide>\""
+      for f in $held; do echo "    held: $f" >&2; done
       return 4
     fi
-    echo "locks: $OWNER already holds $path"
-    return 0
   fi
-  other=$(awk -F'\t' -v p="$path" '$2==p{print $1}' "$TABLE")
-  if [ -n "$other" ]; then echo "locks: DENIED - $path claimed by $other. Wait for it to land, then pull." >&2; return 3; fi
   # a claim is voluntary; a dirty file in another worktree is a fact. Check the fact too.
   # SHARED-TREE CASE. other_dirty skips this checkout, which was harmless while one checkout meant one
   # lane. With every agent in one tree that skip hides the exact collision it exists to catch: an
@@ -242,12 +314,13 @@ do_land() {
   done
   [ -n "$path" ] || { echo "locks land: need <path>" >&2; return 2; }
 
-  # THE ACTUAL ENFORCEMENT. A claim only serialises lanes that claim; it does nothing about the size of a
-  # commit, and commit size is what the user kept having to shout about. So land refuses to release a claim
-  # over a wide commit. Measured distribution on this repo's history: 1 file is the mode, 2-3 is a normal
-  # feature+test+doc unit, and the only commits at 4+ files are the two the user called sweeping. So 3 is
-  # the ceiling and 4 is a sweep. An override exists because a rename refactor is legitimately wide, but it
-  # requires a reason and the reason goes into history, so an override is auditable rather than silent.
+  # THE ACTUAL ENFORCEMENT. A claim only serialises lanes that claim; it does nothing about the size of a commit,
+  # so `land` refuses to release a claim over a commit wider than LAND_MAX_FILES without a reason. The ceiling was
+  # 3, derived from this repo's own commit-size distribution, and it constrained legitimate work: a harness fix
+  # that moves the engine, its gate test, and three prose files together had to be split into landings that each
+  # handed the ball back for no safety gain. It is 10 now (override up to 100) by the user's instruction. What
+  # survives is the auditability rather than the size limit: past the ceiling a commit still needs `--sweep
+  # "<reason>"` or a live lease, and the reason is written to history, so an override is recorded, not silent.
   local rev; rev=$(git rev-parse HEAD 2>/dev/null || echo unknown)
   # ATTRIBUTION. land used to record whatever HEAD happened to be, so a lane could batch-commit ten files and then
   # land them one at a time, each land stamping the same wide commit, producing a ledger that looks sequenced and
@@ -263,9 +336,9 @@ do_land() {
     IFS="$(printf '\t')" read -r lease_o lease_e lease_r < "$DIR/.l2.$$"; [ "$lease_o" = "$OWNER" ] && lease_ok=1
   fi
   rm -f "$DIR/.l2.$$"
-  if [ "$files" -gt 3 ] && [ -z "$reason" ] && [ "$lease_ok" -eq 0 ]; then
-    echo "locks: REFUSED - HEAD $(short "$rev") touches $files files, over the 3-file sweep ceiling." >&2
-    echo "  DENY MASSIVE SWEEPING CHANGES. Split it, or land one file per cycle:" >&2
+  if [ "$files" -gt "$LAND_MAX_FILES" ] && [ -z "$reason" ] && [ "$lease_ok" -eq 0 ]; then
+    echo "locks: REFUSED - HEAD $(short "$rev") touches $files files, over the $LAND_MAX_FILES-file sweep ceiling." >&2
+    echo "  DENY MASSIVE SWEEPING CHANGES. Split it, or land the files one at a time:" >&2
     for f in $(git show --pretty=format: --name-only "$rev" 2>/dev/null | grep -v '^$'); do echo "    $f" >&2; done
     echo "  If the width is genuinely required, either take a coordinated lease (scripts/locks-sam.sh lease <min> \"<why>\")" >&2
     echo "  which halts every other lane first, or: land $path --sweep \"<why it cannot split>\"" >&2
