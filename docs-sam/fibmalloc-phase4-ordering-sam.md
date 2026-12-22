@@ -1257,13 +1257,31 @@ and the path must equal the working tree. Committing a batch in groups breaks th
 second is committed and the named commit is the wrong one, so `land` refuses a file whose work is fully committed and
 verified.
 
-This was not hypothetical, it was the shape of the session that produced lesson 31. Two files hit it back to back.
-`mutate.rs` was committed at `429f97b`, then `AGENTS.md` was committed at `2bfcbf1`, then the docs group at
-`36b34dd`, and by then neither earlier file could be landed. Both went out through `release` instead, which is the
-part worth dwelling on: `release` writes a RELEASE line and no commit. The ledger then reads "lane dropped its claim"
-for work that had been committed, tested, and pushed. A record that omits landed work is not merely incomplete, it is
-actively misleading in the one direction the board exists to prevent, since the whole point of `land` versus
-`release` is to distinguish certified from abandoned.
+This was not hypothetical, it was the shape of the session that produced lesson 31. `mutate.rs` was committed at
+`429f97b`, `AGENTS.md` at `2bfcbf1`, then the docs group at `36b34dd`, and by then neither earlier file could be
+landed. `AGENTS.md` went out through `release` at 06:03:45Z with `removed=1` and no matching LAND, which is a genuine
+hole in the record: seven minutes during which the ledger showed a dropped claim for work that was committed, tested,
+and pushed. It was repaired at 06:10:39Z by the first land the fix allowed, so no line is missing from the history
+now, only out of order.
+
+**Then I checked my own account of it and found I had written two false things about it.** I had said both files went
+out that way, and that the ledger "reads *lane dropped its claim*". Neither holds. The string is not in the script and
+not in the ledger; the actual line is `RELEASE <lane> <path> removed=1`, and quoting a phrasing I had never read is
+exactly the error lesson 30 and 31 are about, committed by me inside a lesson about it. And `mutate.rs` never
+produced such a line: at 05:55:37Z its release returned `removed=0`, because I was not holding a claim on it at all,
+so there was nothing to drop.
+
+The more useful correction is structural. `do_land` calls `do_release` before writing its LAND line, so a RELEASE
+line is *not* a signal of abandonment. Every landing in this repository's history is preceded by one, 85 LANDs out of
+100 RELEASEs here. Counting the 15 RELEASE lines with no same-timestamp LAND gives 11 real drops and 4 `removed=0`
+no-ops, because releasing a path you are not holding still logs. The numbers are from `history.log` for the workspace
+board only; the library has its own. Reading the ledger therefore requires the pairing and the count, not the verb
+alone: `RELEASE` followed by `LAND` at the same timestamp is a landing, a lone `RELEASE removed=1` against a named
+path is a drop, and `removed=0` is nothing happening at all. That is a weaker
+claim against my original motive, and I should have said it before writing "actively misleading": a reader who
+scanned for RELEASE lines alone would be wrong, but the information to disambiguate is present and consistent. What
+survives is the narrower, still-real point: a file that landed with no LAND line at all is indistinguishable from one
+that was abandoned, and the fix removes the incentive that produced that state.
 
 **The fix and its proof.** `rev` is now `git log -1 --format=%H -- "$path"`, falling back to HEAD only when the path
 has no history, which is the untracked case. The relaxation is narrow and the soundness argument is worth writing out
