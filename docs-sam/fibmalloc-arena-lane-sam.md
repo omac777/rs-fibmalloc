@@ -731,7 +731,7 @@ re-measured for section 15:
 
 - `bin` (`:598`) was said to need `micron::log2_floor`, "which has no Rust counterpart yet". It has one: the
   micron table already maps it to `usize::ilog2` (`fibmalloc-micron-dependency-sam.md:147`), stable since
-  1.67 against this tree's `rust-version = 1.95` (`Cargo.toml:8`). What `bin` actually needs is an
+  1.67 against this tree's `rust-version` (`Cargo.toml:8`), raised to 1.102 since. What `bin` actually needs is an
   **edge-case decision**, not a helper: `log2_floor` is `bit_width(x) - 1` and `bit_width(0)` is 0
   (`micron-sam/src/bits.hpp:503`-`:518`, the same clone the micron dependency table read), so `bin(0)` is
   `-1` converted to `unsigned`, i.e. `u32::MAX`, whereas `ilog2(0)` **panics**. `bin` is unblocked; the
@@ -902,7 +902,7 @@ exists or micron can be re-fetched and the blob looked up there. If later units 
 durable fix is to vendor `bits.hpp` or add the hash to `scripts/pins-sam.txt` with a fetch step, rather than
 leaving a bare `bits.hpp:NNN` pointing at scratch.
 
-### 16.1 The MSRV finding, which is the reason the body looks the way it does
+### 16.1 The MSRV finding, which was the reason the body looked the way it did
 
 The body is `((usize::BITS - size.leading_zeros()) as i32 - 1) as u32`, not the shorter
 `(size.bit_width() as i32 - 1) as u32`. Both compute the same value; the second is what was written first,
@@ -911,9 +911,9 @@ and clippy rejected it. The measured diagnostic is:
 > current MSRV (Minimum Supported Rust Version) is `1.95.0` but this item is stable in a `const` context since
 > `1.97.0`
 
-So the workspace's `rust-version = 1.95` (`Cargo.toml:8`, inherited at `fibmalloc-core/Cargo.toml:6`) is what
-makes the intrinsic unusable in a `const fn`, and `clippy::incompatible_msrv` fires under `-D warnings`. The
-substituted form is exactly what the micron table already prescribes for `bit_width`:
+The workspace now pins `rust-version = 1.102` (`Cargo.toml:8`, inherited at `fibmalloc-core/Cargo.toml:6`), so
+that diagnostic is history rather than a live constraint: re-measured with the intrinsic back in the body,
+workspace clippy under `-D warnings` exits clean. Keeping the identity is now a fidelity choice, not a compulsion:
 `fibmalloc-micron-dependency-sam.md:147` lists `BITS - leading_zeros()` for `bit_width` and reserves `ilog2()`
 for `log2_floor`, so the body mirrors both the C++ (`sizeof(T) * 8 - countl_zero(x)`, `bits.hpp:509`) and this
 repo's own mapping table. Not a workaround layered on the port - the table was right and I ignored it.
@@ -977,8 +977,8 @@ evidence for that claim rather than an assumption.
 The three survivors are all `[equiv]` with a measurement behind each:
 
 - `intrinsic bit_width instead of the identity`: same value on every input. This is the mutant that proves
-  deviation 3 (the spelling) costs behaviour nothing, and it is also exactly the spelling clippy rejects for
-  const-MSRV reasons, so the survivor and the MSRV finding are the same fact seen twice.
+  deviation 3 (the spelling) costs behaviour nothing. It also settled the MSRV question behind section 16.1:
+  the intrinsic was rejected at pin 1.95 and is clean at 1.102, so the survivor is a fidelity finding now.
 - `u32 wrapping_sub, no signed intermediate`: `bit_width()` already returns `u32` and its range is 0..=64, so
   the C++ `static_cast<int>` is a no-op over the whole domain and both routes land on `u32::MAX` at zero.
 - `saturating_sub on the signed intermediate`: differs from `- 1` only if the value could pass `i32::MIN`.

@@ -9,9 +9,9 @@ either side produces a pointer into `runs[]` that is valid, non-null, and names 
 short of an identity comparison catches that, which is why every test here compares `as_ptr()` against the
 address of a specific array element rather than checking non-nullness.
 
-Classification is two-way, the same as mutate-temporal-key-sam.py. `run_at` is not `const fn` (it reads and
-indexes state behind an atomic load, and the `bin` MSRV finding at arena.rs:3786 already established that
-this crate cannot const-evaluate the table/array reads it needs), so there are no KILLED-CONST or
+Classification is two-way, the same as mutate-temporal-key-sam.py. `run_at` is not `const fn` and cannot be:
+it casts a pointer to an integer, loads through an `AtomicU16`, and converts the index with `usize::from`, all
+three of which are still rejected in a const context at the 1.102 pin, so there are no KILLED-CONST or
 KILLED-NOTCONST buckets and no neutered second pass:
 
     KILLED-RUNTIME   the tests ran and at least one failed.

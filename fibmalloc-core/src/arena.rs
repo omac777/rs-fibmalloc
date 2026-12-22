@@ -4115,7 +4115,7 @@ impl ArenaState {
     /// method, but it lives inside the `impl` because that is where the C++ puts it and where
     /// `dedicated` (`:622`) will call it from once `Direct` gains its `ValueInitialised` impl.
     ///
-    /// # The body is the C++ identity, spelled at the crate MSRV
+    /// # The body is the C++ identity, kept for fidelity, not the MSRV
     ///
     /// `micron::log2_floor` (`bits.hpp:512`-`:518`) is literally `bit_width(x) - 1`, and `bit_width`
     /// (`:503`-`:510`) is `sizeof(T) * 8 - countl_zero(x)` with an explicit `x == 0 => 0` guard. So the
@@ -4126,13 +4126,13 @@ impl ArenaState {
     ///
     /// The first version of this line used [`usize::bit_width`] instead, which is the same value spelled
     /// shorter. It was replaced because clippy's `incompatible_msrv` rejected it, with the measured
-    /// diagnostic "current MSRV (Minimum Supported Rust Version) is `1.95.0` but this item is stable in a
-    /// `const` context since `1.97.0`". The workspace pins `rust-version = 1.95` (`Cargo.toml:8`), which
-    /// `fibmalloc-core` inherits (`fibmalloc-core/Cargo.toml:6`). The probe that seemed to clear it ran on
-    /// the host's `rustc 1.100.1`, which is why it passed there and failed the gate here - a bare `rustc`
-    /// invocation does not read `rust-version`, so it cannot see this class of error at all. Measured after
-    /// the change: `cargo clippy -p fibmalloc-core` reports zero `incompatible_msrv`, and the battery is
-    /// unchanged at 11 passed.
+    /// diagnostic "current MSRV (Minimum Supported Rust Version) is 1.95.0 but this item is stable in a
+    /// const context since 1.97.0", measured against the 1.95 pin the workspace carried then. That pin is
+    /// now 1.102 (`Cargo.toml:8`, inherited at `fibmalloc-core/Cargo.toml:6`), so the constraint is gone -
+    /// re-measured with the intrinsic back in the body, workspace clippy under `-D warnings` exits clean.
+    /// The identity form stays because it mirrors the C++ line and the micron table below, not because the
+    /// toolchain refuses the shorter one. A bare `rustc` still cannot see this error class at all, since it
+    /// never reads `rust-version`. After the original change: zero `incompatible_msrv`, battery at 11.
     ///
     /// `BITS - leading_zeros` is also what this repo's own micron table already prescribes for `bit_width`
     /// (`fibmalloc-micron-dependency-sam.md:147`), which reserves `ilog2()` for `log2_floor`. The table said
@@ -4178,8 +4178,8 @@ impl ArenaState {
     /// 2. `usize` here is the C++ `micron::usize` (a pointer-width unsigned), not a Rust type; the
     ///    parameter keeps the header's width by taking the Rust `usize` the rest of this file uses for
     ///    byte counts.
-    /// 3. `bit_width` is spelled out as `BITS - leading_zeros` instead of calling the intrinsic, for the
-    ///    const-MSRV reason above. Same value on every input; the doc comment is the only cost.
+    /// 3. `bit_width` is spelled out as the arithmetic identity instead of calling the intrinsic, for the
+    ///    fidelity reason above; the MSRV that first forced it no longer applies. Same value on every input.
     pub const fn bin(size: usize) -> u32 {
         // Deviation 1 and 3. Subtracting leading_zeros from BITS is micron's `bit_width` (`bits.hpp:509`),
         // and `0 - 1` then wraps to `u32::MAX` through the signed intermediate, which is the C++ `int`

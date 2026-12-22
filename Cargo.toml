@@ -5,7 +5,7 @@ members = ["fibmalloc-core"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.102"
 license = "MIT"
 repository = "https://github.com/omac777/rs-fibmalloc"
 # Upstream fibmalloc is MIT, (c) David Lucius Severus. This is a Rust port of its algorithm, not a

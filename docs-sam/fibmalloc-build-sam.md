@@ -8,7 +8,8 @@ points here so its front page can stay about capability; nothing here is optiona
 Deliberate constraints, enforced by the gate runner rather than by convention:
 
 * **Native riscv64** only: `riscv64gc-unknown-linux-gnu`, latest nightly. Measured toolchain: rustc nightly
-  1.102.0 (fb83c26bd, 2026-12-12); `edition = "2024"`, `rust-version = 1.95`.
+  1.102.0 (fb83c26bd, 2026-12-12); `edition = "2024"`, `rust-version = 1.102`. That pin was 1.95 until the
+  current nightly landed; raising it means `cargo +stable` (1.100.1) can no longer build this workspace.
 * **No GCC anywhere.** `clang` (22.1.8) is the compiler and linker driver. The gate script fails if a
   `cc`/`gcc`/`g++` driver reaches `rustc`.
 * **`wild`** (0.11.0) is the linker backend, selected through clang's `-fuse-ld=wild`.

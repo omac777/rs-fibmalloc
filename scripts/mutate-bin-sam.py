@@ -69,9 +69,9 @@ NEUTER = [
 MUTANTS = [
     # ================================ bit_width, spelled or intrinsic ================================
     # `usize::bit_width` is the same value as the spelled-out form on every input. This is the mutant that
-    # proves deviation 3 is a doc-only cost rather than a behaviour change: it must SURVIVE. It also proves the
-    # spelled-out form is the one the crate needs, because this is the spelling clippy's incompatible_msrv
-    # rejects against the workspace's rust-version = 1.95 (const-stable only since 1.97).
+    # proves deviation 3 is a doc-only cost rather than a behaviour change: it must SURVIVE. Clippy's
+    # incompatible_msrv did reject the intrinsic at the old 1.95 pin (const-stable only since 1.97), but the
+    # pin is 1.102 now, so the form stands on fidelity to the C++ line and the micron table alone.
     ("[equiv] bin: intrinsic bit_width instead of the identity", BITWIDTH, "size.bit_width()"),
     # The identity written backwards. Not equivalent: 64 - lz is bit_width, lz - 64 is its negation.
     ("bin: leading_zeros minus BITS", BITWIDTH, "(size.leading_zeros() - usize::BITS)"),
