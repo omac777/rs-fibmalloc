@@ -245,8 +245,9 @@ speculatively:
 | `__default_cache_size_factor` | `config_amd64.hpp:67` from `:61-63` | `1 << 13` |
 | `__default_arena_page_buf` | `config_amd64.hpp:68` from `:64-66` | `512` |
 
-(`__class_arena_internal` `config_amd64.hpp:42`, `__class_1mb` `:48`/`:55`, `__class_gb`
-`:49`/`:56` and `__alloc_limit` `:57` sit in the same class-boundary block as the `CLASS_SMALL` /
+(`__class_arena_internal` `config_amd64.hpp:42`, `__class_1mb` at `config_amd64.hpp:48` and
+`:55`, `__class_gb` at `config_amd64.hpp:49` and `:56`, and `__alloc_limit` at
+`config_amd64.hpp:57` sit in the same class-boundary block as the `CLASS_SMALL` /
 `CLASS_MEDIUM` / `CLASS_LARGE` / `CLASS_HUGE` consts already in `config.rs`, and belong there if they
 are ever read.)
 
@@ -292,13 +293,15 @@ alignment 2, `usize sizes[128]` is 1,024 with alignment 8, and both land in memb
 padding absorbs the difference. `__fib_direct` embeds `__fib_deferred` by value (`fib_runs.hpp:313`) so
 only the trio moves it; `__fib_window` holds `__fib_run runs[__fib_units]` (`:288`) so it multiplies the
 per-run delta by 511. `probes-sam/hot-slot-sam.rs` measures the Rust side of the same four combinations
-against the real crate types where it can (section B links `fibmalloc-core`, so `Lengths`, `Claims`,
-`Deferred`, `Run`, `Direct` are not transcriptions) and against a mirror of `runs.rs:292` where it must,
+against the real crate types where it can (section B links `fibmalloc-core`, so `Lengths`,
+`Claims`, `Deferred` at `runs.rs:236`, `Run` at `runs.rs:292`, and `Direct` at `runs.rs:555`
+are not transcriptions) and against a mirror of `runs.rs:292` where it must,
 with the mirror required to reproduce 280 before its deltas count. It returns +256/+1,024/+1,280 and
 +130,816/+523,264/+654,080 for the window, identical to C++. Two shapes disagree with C++ by 8 bytes and
 they go opposite ways, so they are reported as two observations rather than given one explanation:
 `Direct` is 136 where C++ is 128, and that one is fully attributed, because widening `cache_bin` alone
-from `unsigned` to `usize` (`runs.rs:565`) reproduces 136 exactly in the C++ transcription; `Window` is
+from `unsigned` (`fib_runs.hpp:311`) to `usize` (`runs.rs:565`) reproduces 136 exactly in the C++
+transcription; `Window` at `runs.rs:482` is
 149,552 where C++ is 149,560, and widening `layout`/`live_objects` (`runs.rs:513`, `:516`) moves the C++
 figure the wrong way, to 149,568. So the window gap is not attributable to any single field, and the
 likely cause is that none of those structs carries `#[repr(C)]`, which leaves ordering and therefore
