@@ -1792,7 +1792,7 @@ the blocker: `[ValueInitialised]` for `Direct`, with `arena.rs:528`-`:540` quote
 declines to implement it" and the `runs.rs` `cache_bin` width divergence given as the reason. That is no longer
 what the code says, and part of it was never the reason.
 
-The note at `arena.rs:528`-`:544` on `Direct` was rewritten when the impl landed (`a03e39e`). It no longer
+The note at `arena.rs:528`-`:544` on `Direct` was rewritten when the impl landed (commit a03e39e). It no longer
 declines; it explains why the earlier refusal was unfounded: the field set is complete (`region`, `next`, `prev`,
 `capacity`, `cache_bin`, `live`, `temporal`, `deferred`, matching `fib_runs.hpp:308`-`:314` member for member),
 and the only thing the header could be read for that `runs.rs` did not already fix was the `{}` state of each
@@ -1801,7 +1801,7 @@ is still real and still open: it
 is now recorded as a fidelity gap, not a blocker, because every Rust site uses the Rust size and stays
 self-consistent. It does not gate `dedicated`, and the note says so.
 
-`cache_whole` landed in `e6976f6` (`arena.rs:4310`), and `drop_direct` and `dedicated` in `be96679`
+Commit e6976f6 landed `cache_whole` (`arena.rs:4310`), and commit be96679 landed `drop_direct` and `dedicated`
 (`arena.rs:4407` and `:4559`), so all three of the functions the older sections listed as blocked now exist.
 Section 21 already warned that its own framing overstated the blockers, and it was right about `purge`:
 `cache_whole` was not waiting on a function that did not exist, it was waiting on the caller set. Six upstream

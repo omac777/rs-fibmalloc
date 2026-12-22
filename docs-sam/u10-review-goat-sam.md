@@ -503,7 +503,7 @@ flagged, and `dromedary`'s landing changed none of them:
 - `:7120 -> arena.rs:6902 [release]` - genuine drift, not fixable by repoint alone (see A2).
 - `:7096 -> arena.rs:6570 [LAUNDER]` - `:6570` is the `OOM_ENABLE` guard the sentence names; the anchor term
   is wrong for the line, the line is right for the sentence. Pre-existing noise class, not a U10 defect.
-- `:7179 -> config.rs:401 [ABC_DOCTOR]` (`absent_from_file`) - `ABC_DOCTOR` exists only in `arena.rs`
+- `:7179 -> config.rs:401 [ABC_DOCTOR]` (absent_from_file) - `ABC_DOCTOR` exists only in `arena.rs`
   (4 occurrences, 0 in `config.rs`); `config.rs:401` is `const _: () = assert!(!DOCTOR, …)`. Same class:
   right line, wrong identifier. `:6693` for "push deviation 2" is off by one (deviation 2 starts at `:6694`)
   and the tool does not flag it, which is the gate's blind spot, not a new defect.
