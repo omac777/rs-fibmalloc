@@ -321,12 +321,23 @@ do_land() {
   # handed the ball back for no safety gain. It is 10 now (override up to 100) by the user's instruction. What
   # survives is the auditability rather than the size limit: past the ceiling a commit still needs `--sweep
   # "<reason>"` or a live lease, and the reason is written to history, so an override is recorded, not silent.
-  local rev; rev=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+  # WHICH COMMIT GETS NAMED. This was HEAD, which made landing impossible in the ordinary case of committing
+  # several groups and landing them in order: only the newest commit could be landed, so a lane that committed A
+  # then B could land B but was REFUSED for A, and had to `release` A instead. That drops the ledger entry for work
+  # that genuinely landed, which is worse than untidy - the board then shows a claim abandoned with no commit
+  # behind it, the exact state `land` exists to distinguish. Named instead is the last commit that touched the
+  # path. Attribution still means what it says, and the version claim stays sound: `rev` is the last toucher, the
+  # cleanliness check below proves the path equals HEAD, and nothing between `rev` and HEAD touched the path, so
+  # the path equals `rev` too. Hit twice in one session, on mutate.rs and on AGENTS.md.
+  local rev; rev=$(git log -1 --format=%H -- "$path" 2>/dev/null)
+  [ -n "$rev" ] || rev=$(git rev-parse HEAD 2>/dev/null || echo unknown)
   # ATTRIBUTION. land used to record whatever HEAD happened to be, so a lane could batch-commit ten files and then
   # land them one at a time, each land stamping the same wide commit, producing a ledger that looks sequenced and
   # proves nothing. A land is only meaningful if the commit it names actually contains the path being released.
+  # Note what the fix does NOT restore: stamping one wide commit for ten files still passes this check, because the
+  # commit really does contain each path. What stops that batch is the width ceiling below, not attribution.
   if ! git show --pretty=format: --name-only "$rev" 2>/dev/null | grep -qxF "$path"; then
-    echo "locks: REFUSED - HEAD $(short "$rev") does not touch $path, so landing it would record a false sequence." >&2
+    echo "locks: REFUSED - $(short "$rev") does not touch $path, so landing it would record a false sequence." >&2
     echo "  Either commit $path first, or if it genuinely needed no change, use 'release $path'." >&2
     return 6
   fi
@@ -337,7 +348,7 @@ do_land() {
   # landed a second time. `release` stays permissive on purpose - abandoning a claim with dirt in the tree is a
   # legitimate move, and the dirt is the next lane's problem to see, not this one's to hide.
   if ! git diff --quiet -- "$path" 2>/dev/null || ! git diff --cached --quiet -- "$path" 2>/dev/null; then
-    echo "locks: REFUSED - $path differs from HEAD $(short "$rev"), so that commit is not the version you are landing." >&2
+    echo "locks: REFUSED - $path differs from $(short "$rev"), so that commit is not the version you are landing." >&2
     echo "  Commit $path, then land it. Landing now would record a sequence that the tree does not support." >&2
     return 7
   fi
@@ -348,7 +359,7 @@ do_land() {
   fi
   rm -f "$DIR/.l2.$$"
   if [ "$files" -gt "$LAND_MAX_FILES" ] && [ -z "$reason" ] && [ "$lease_ok" -eq 0 ]; then
-    echo "locks: REFUSED - HEAD $(short "$rev") touches $files files, over the $LAND_MAX_FILES-file sweep ceiling." >&2
+    echo "locks: REFUSED - $(short "$rev") touches $files files, over the $LAND_MAX_FILES-file sweep ceiling." >&2
     echo "  DENY MASSIVE SWEEPING CHANGES. Split it, or land the files one at a time:" >&2
     for f in $(git show --pretty=format: --name-only "$rev" 2>/dev/null | grep -v '^$'); do echo "    $f" >&2; done
     echo "  If the width is genuinely required, either take a coordinated lease (scripts/locks-sam.sh lease <min> \"<why>\")" >&2

@@ -146,10 +146,18 @@ ckout low-ceiling-refused 'over the 0-file sweep ceiling' env OWNER=laneA FIBMAL
 ckout refused-keeps-claim 'claims=1' env OWNER=laneA bash "$L" list
 ckout sweep-override 'SWEEP OVERRIDE' env OWNER=laneA FIBMALLOC_LOCKS_LAND_MAX=0 bash "$L" land b.rs --sweep "fixture: the reason path must still work"
 
-echo "== 11. attribution still refuses a land whose commit lacks the path =="
+echo "== 11. attribution still refuses a path that was never committed =="
+# Under last-toucher selection this check can no longer fire for a tracked path, because the commit it names is by
+# definition one that touched the file. What it still catches is the untracked case: a lane claims a brand-new file
+# and tries to land it without committing. That is worth refusing, since the ledger would otherwise certify a commit
+# that does not contain the work. An earlier version of this test landed a *tracked* file whose newest commit did not
+# name it and expected a refusal - the exact behaviour section 14 deliberately changed, so it now lands instead.
 reset
-env OWNER=laneA bash "$L" acquire c.rs >/dev/null
-ckout attribution-refused 'does not touch' env OWNER=laneA bash "$L" land c.rs
+env OWNER=laneA bash "$L" acquire newuntracked.rs >/dev/null
+echo "pub fn new_thing() {}" > newuntracked.rs
+ckout attribution-refused 'does not touch' env OWNER=laneA bash "$L" land newuntracked.rs
+git checkout -q -- . 2>/dev/null; rm -f newuntracked.rs
+env OWNER=laneA bash "$L" release >/dev/null
 
 echo "== 11b. land refuses a path that still differs from the commit it names =="
 # Found by doing it: AGENTS.md was landed against a commit made minutes earlier, then edited twice more and landed
@@ -165,11 +173,11 @@ echo "pub fn e() { first_version }" > e.rs
 git add e.rs
 git commit -qm "fixture: e.rs first version"
 echo "pub fn e() { changed_after_the_commit }" > e.rs
-ckout dirty-refused 'differs from HEAD' env OWNER=laneA bash "$L" land e.rs
+ckout dirty-refused 'differs from' env OWNER=laneA bash "$L" land e.rs
 ckout dirty-keeps-claim 'claims=1' env OWNER=laneA bash "$L" list
 # Staged but uncommitted is the same hazard, caught by the second half of the condition.
 git add e.rs
-ckout staged-refused 'differs from HEAD' env OWNER=laneA bash "$L" land e.rs
+ckout staged-refused 'differs from' env OWNER=laneA bash "$L" land e.rs
 # Committing it is the whole fix; the land then goes through.
 git commit -qm "fixture: e.rs landed version"
 ck land-after-commit ok env OWNER=laneA bash "$L" land e.rs
@@ -205,6 +213,39 @@ ckout late-claim-still-blocked 'even under' env OWNER=laneB bash "$L" acquire c.
 env OWNER=laneB bash "$L" unlease >/dev/null
 env OWNER=laneC bash "$L" release c.rs >/dev/null
 
+echo "== 14. land names the last commit that touched the path, not HEAD =="
+# Hit twice in one session, on mutate.rs and AGENTS.md. Committing a batch in groups means HEAD has usually moved
+# on by the time the first group is landed, and a HEAD-only rule refuses that land. The refusal is not harmless: it
+# pushes the lane to `release`, which drops the ledger entry for work that really did land. So a lane can commit
+# g.rs, then commit h.rs, and still land g.rs against g.rs's own commit.
+reset
+env OWNER=laneA bash "$L" acquire g.rs >/dev/null
+echo "pub fn g() { first }" > g.rs
+git add g.rs
+git commit -qm "fixture: g.rs in its own commit"
+g_full=$(git rev-parse HEAD)
+g_first=$(git rev-parse --short HEAD)
+echo "pub fn h() { second }" > h.rs
+git add h.rs
+git commit -qm "fixture: h.rs, HEAD moves past g.rs"
+ck land-older-commit ok env OWNER=laneA bash "$L" land g.rs
+# The ledger line is what matters, so assert on the history file rather than on a message that can be reworded.
+# Note this must be the ONLY land of g.rs in the run, because a successful land releases the claim.
+g_landed=$(grep -F "	LAND	" "$(git rev-parse --git-common-dir)/fiblocks-sam/history.log" | grep -F '	g.rs	' | tail -1)
+printf '%s\n' "$g_landed" | grep -qF "$g_full" \
+  && { pass=$((pass + 1)); echo "  ok   [ledger-names-g-commit] $g_first not HEAD"; } \
+  || { fail=$((fail + 1)); echo "  FAIL [ledger-names-g-commit] expected $g_full in: $g_landed"; }
+# Version soundness must survive the relaxation: an older commit may be named ONLY while the path still equals it.
+# Re-claim g.rs, dirty it after its commit while HEAD points elsewhere, and the land still has to refuse.
+env OWNER=laneA bash "$L" acquire g.rs >/dev/null
+echo "pub fn g() { uncommitted_after_landing }" > g.rs
+ckout dirty-older-refused 'differs from' env OWNER=laneA bash "$L" land g.rs
+# And the refusal must keep the claim, so the sequence cannot silently degrade into an unlogged release.
+ckout dirty-older-keeps-claim 'g.rs' env OWNER=laneA bash "$L" list
+git checkout -q -- g.rs
+env OWNER=laneA bash "$L" release >/dev/null
+
 echo
 echo "board: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
+
