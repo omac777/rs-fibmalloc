@@ -10910,16 +10910,25 @@ fn release_drops_an_over_cap_direct_instead_of_caching_it() {
         let c = st.dedicated(over);
         assert!(!c.ptr.is_null(), "a direct of this size must be granted");
         let d = &mut *direct_of(crate::region::lookup(c.ptr).cast_mut()).cast_mut();
-        assert!(!d.region.frozen.load(Ordering::Relaxed), "setup: an ordinary direct is not frozen");
-        assert!(d.capacity as usize > (128 << 20), "setup: capacity is above the cap");
-        assert!(d.cache_bin < DIRECT_CACHE_BINS, "setup: its bin is cacheable, so the cap is the only bar");
+        assert!(
+            !d.region.frozen.load(Ordering::Relaxed),
+            "setup: an ordinary direct is not frozen"
+        );
+        assert!(d.capacity > (128 << 20), "setup: capacity is above the cap");
+        assert!(
+            d.cache_bin < DIRECT_CACHE_BINS,
+            "setup: its bin is cacheable, so the cap is the only bar"
+        );
         let before = st.mapped_bytes.load(Ordering::Relaxed);
         assert!(st.release(c.ptr, c.len, false, None), "the free is accepted");
         assert!(
             st.direct_cache.iter().all(|x| x.is_none()),
             "`:766`'s size cap dropped it rather than caching a 129 MiB direct"
         );
-        assert!(st.mapped_bytes.load(Ordering::Relaxed) < before, "and the mapping went back to the tree");
+        assert!(
+            st.mapped_bytes.load(Ordering::Relaxed) < before,
+            "and the mapping went back to the tree"
+        );
     }
 }
 
@@ -10982,7 +10991,10 @@ fn release_does_not_quarantine_a_frozen_retiring_whole_grant() {
         st.untrack_window(&mut *vw);
         (*vw).region.frozen.store(true, Ordering::Relaxed);
 
-        assert!(st.release(ch.ptr, ch.len, true, None), "a frozen retiring whole grant is accepted");
+        assert!(
+            st.release(ch.ptr, ch.len, true, None),
+            "a frozen retiring whole grant is accepted"
+        );
         assert!(
             st.quarantined[rank].is_none(),
             "`:816`'s `!frozen` conjunct must keep a frozen run out of quarantine"
