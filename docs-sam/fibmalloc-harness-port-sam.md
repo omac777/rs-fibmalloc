@@ -537,11 +537,11 @@ that vanish are path-qualified, so they hit the unprefixed branch:
 
 ```
 ABSENT  docs-sam/fibmalloc-gate-strength-sam.md:381 -> fibmalloc-sam-tools/tests/disasm_gate_sam.rs
-ABSENT  docs-sam/fibmalloc-arena-lane-sam.md:1909   -> fibmalloc-sam-tools/src/citation.rs
+ABSENT  docs-sam/fibmalloc-arena-lane-sam.md:1927   -> fibmalloc-sam-tools/src/citation.rs
 ```
 
 Both are reported from `rs-fibmalloc` and absent from the parent workspace run, while the citing
-lines are byte-identical in both (checked with `sed -n '381p'` and `sed -n '1909p'`). Confirmed by
+lines are byte-identical in both (checked with `sed -n '381p'` and `sed -n '1927p'`). Confirmed by
 file existence: `fibmalloc-sam-tools/tests/disasm_gate_sam.rs` exists at that relative path from the
 parent workspace and not from `rs-fibmalloc`.
 

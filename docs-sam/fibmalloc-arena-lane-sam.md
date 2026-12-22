@@ -592,8 +592,8 @@ One implementation detail worth carrying into U4: `vacate_slot_skips_an_out_of_r
 `listed = false` deliberately. The class guard sits *inside* the empties-then-file arm, so after the
 guard skips the filing the run falls through to `:480`, where `list_run` has its own bound and returns
 without writing `active[129]`. A `listed = true` run instead reaches `release_run_for` -> `release_run`
--> `unlink_run`, and `unlink_run` does not re-check `cls` on the head branch (`arena.rs:1840`), so the
-teardown would index `active` out of bounds and the test would fail for the wrong reason. The two
+-> `unlink_run` (`arena.rs:1825`), which does not re-check
+`cls` on the head branch at `arena.rs:1840`, so the teardown would index `active` out of bounds and the test would fail for the wrong reason. The two
 guards in `vacate_slot` and `list_run` are load-bearing together.
 
 `reclaim_subtree` remains unported, and not as a deferral: `SUBTREE_RECLAIM` is `false` on the shipped
@@ -604,7 +604,8 @@ of the constant shows up as a missing symbol. U3b is complete with it absent.
 
 ## 13. U4 opened with the dependency-clean pair, and two claims that needed measuring
 
-`publish_run` and `new_small` land at `arena.rs:3470` and `:3561`, implemented in `1feff79`, pinned by
+`publish_run` lands at `arena.rs:3470`. The
+`new_small` path lands at `arena.rs:3561`, both implemented in `1feff79`, pinned by
 27 tests in `ebde679`, and swept by `scripts/mutate-new-small-sam.py` (`14990cc`, final:
 `killed=41 survived=5 invalid=0 restored=yes`). That leaves 254 tests in the default profile, 253 under
 `--all-features`. The rest of U4 is deliberately not here: `cache_slot` calls `purge`, which is planned
@@ -625,8 +626,9 @@ the deviation note state the 128-entry table rather than the 129 constant.
 **The `goal` threshold and the clamp are both tighter than they look, and both were measured over the
 whole class range before being called equivalents.** Three bounds in `new_small` look like they need
 handling and turn out not to bind on this profile: `RANKS[pages]` (measured max 16 pages against a
-511-entry table whose documented tail past 377 returns 13, `topology.rs:266`-`:271`), the `max_units`
-clamp at `:438`, and the `RUN_SLOTS` cap at `:446`. The last is the one worth remembering: the largest
+511-entry table whose documented tail past 377 returns 13, `topology.rs:266-271`), the clamp of the
+units goal to the grant ceiling (`arena.rs:3601`), and the slot cap against the live-byte array's width
+(`arena.rs:3647`). The last is the one worth remembering: the largest
 unbounded `bytes / stride` is *exactly* 128, at class 1 (4096 bytes over a 32-byte pitch), so the min is
 an identity for every class by a margin of zero. It is filed as `[equiv]` with that number rather than
 as a gap, and it flips to killable the moment a grant outgrows 128 pitches. Section 12's lesson applies
@@ -691,10 +693,12 @@ warning under `cargo build`, `cargo build --release`, or clippy on `--lib --all-
 `-D warnings`: the allow suppresses a lint that cannot fire on this function. The reason
 is visibility, and it is exactly why section 10's `advance_window` case went the other way. This crate
 exposes the module (`lib.rs:28` `pub mod arena`) and the type (`arena.rs:729` `pub struct ArenaState`),
-so a `pub fn` on it (`arena.rs:3561`) is externally reachable and therefore never dead. `advance_window`
-is a plain private `fn` (`arena.rs:1588`), which is why its allow was load-bearing and had to go
-unconditional once the test target lost interest. `store_slot` (`:3109`), `vacate_slot` (`:3160`) and
-`spill_hot` (`:3216`) are private too, so if any of them ever loses its callers the lint will genuinely
+so a `pub fn` on it (`arena.rs:3561`) is externally reachable and therefore never dead. The opposite
+case is `advance_window` (`arena.rs:1588`), a plain private
+`fn`, which is why its allow was load-bearing and had to go
+unconditional once the test target lost interest. `store_slot` (`arena.rs:3236`),
+`vacate_slot` (`arena.rs:3287`) and
+`spill_hot` (`arena.rs:3343`) are private too, so if any of them ever loses its callers the lint will genuinely
 fire there. The general rule this unit should have taught me: a `cfg_attr(not(test), allow(dead_code))`
 on a `pub` item is only meaningful if the item is not externally reachable, and before trusting one, drop
 it and build.
@@ -734,9 +738,9 @@ re-measured for section 15:
   panic-vs-wraparound difference is the deviation to record.
 - `dedicated` (`:620`-`:663`) was said to need `__fib_back`/`__fib_publish`, "neither ported, plus
   `direct_cache`, which is documented as a field at `arena.rs:797`-`:803` but not held as one". All three
-  halves are wrong. `__fib_publish` is `region::publish` (`region.rs:301`, `:309`), `__fib_back` is
-  `region::back` (`region.rs:409`, `:420`), and `direct_cache` *is* a held field:
-  `pub direct_cache: [Option<NonNull<Direct>>; DIRECT_CACHE_BINS]` (`arena.rs:809`), zero-initialised at
+  halves are wrong. `__fib_publish` is `region::publish` (`region.rs:301`, `:309`) and `__fib_back` is
+  `region::back` (`region.rs:420`). The field
+  `direct_cache` *is* held: `pub direct_cache: [Option<NonNull<Direct>>; DIRECT_CACHE_BINS]` (`arena.rs:809`), zero-initialised at
   `:976`, with `DIRECT_CACHE_BINS` derived at `:148` from the C++ `sizeof(usize) * 8` (64 bins on riscv64,
   not 8). `arena.rs:797`-`:803` is the doc comment on `large`, a different field; the range was read as if it
   covered the whole four-list line.
@@ -769,13 +773,15 @@ The one borrow question is `r->set(0, true)`. [`crate::runs::Run::set`] takes th
 (`runs.rs:415`), and `take_parked` already solved the identical problem at `arena.rs:3409`-`:3419`: read
 `r.window` into a local `NonNull` copy, `unsafe { wp.as_ref() }`, call `set`, and skip the call under a
 debug assertion when the field is absent, because only the `live_objects` count is lost, not the liveness
-byte. `reserve_run` sets `r.window` on the grant path (`arena.rs:3124`), so a run `whole` obtained always
+byte. `reserve_run` (`arena.rs:2935`) sets `r.window` on the grant path at
+`arena.rs:3124`, so a run obtained whole by that path always
 has one.
 
 `Chunk::EMPTY` (`arena.rs:433`), `HotSlot`'s four fields (`arena.rs:478`-`:488`), and the nearest style
 models are `take_parked` (`arena.rs:3390`), which carries the same `if HOT_ENABLED` hot block at
 `:3298`-`:3308`, and `spill_hot` (`arena.rs:3343`), which is what that block calls rather than a holder of
-one itself. `FIB_DIAGNOSTIC` lives in `config.rs:125`; `whole` reached for it as `crate::config::FIB_DIAGNOSTIC`
+one itself. `FIB_DIAGNOSTIC` lives in `config.rs:125`; the whole-extent port reached for it as
+`crate::config::FIB_DIAGNOSTIC`
 rather than adding an import. The follow-up this section anticipated is now done in `d43d7b0`: `whole`
 landed, and it gave `take_parked` its first production caller, so `take_parked`'s and `new_small`'s inert
 `cfg_attr(not(test), allow(dead_code, ...))` were both deleted, per section 13's measurement. Those 8
@@ -796,12 +802,16 @@ against a mutant sweep rather than declaring coverage after the tests go green:
 
 1. **`sizes[12]` is 377, not 1597.** The first version of the boundary test asserted the rank-12 grant was
    1597 units and failed with `left: 1544192, right: 6541312`. `sizes` is a 16-entry Fibonacci table ending
-   `..., 377, 610, 987, 1597` (`topology.rs:65`, `:72`-`:82`), but only its first `RANK_COUNT` = 13 entries
-   name a rank `whole` accepts (`topology.rs:218`: `RANK_COUNT = MAX_RANK + 1`). So the largest *reachable*
+   `..., 377, 610, 987, 1597` (`topology.rs:65`, `topology.rs:72`-`:82`), but only the
+   first `RANK_COUNT` entries name a rank the whole-extent path accepts. The bound is
+   `MAX_RANK` plus one (`topology.rs:218`). So the largest *reachable*
    extent is 377 * 4096 = 1,544,192 bytes. The implementation comment had repeated the 1597 figure; fixed in
    `71abc1b`, comment-only and the same line count, so no coordinate shifted.
 2. **The two tables disagree about the rank ceiling, which changes what the boundary test must pass.**
-   `sizes` is 16 wide but `parked` and `parked_count` are `RANK_COUNT` = 13 wide (`arena.rs:775`, `:793`).
+   The size table is 16 wide (`topology.rs:65`) but the two parked arrays are 13 wide:
+   `parked_count` (`arena.rs:775`) and
+   `parked` (`arena.rs:793`), the ceiling being
+   `RANK_COUNT` (`topology.rs:218`).
    Passing `0xFF` proves nothing there: it is refused by a guard bounded either way. The argument has to be
    exactly `RANK_COUNT`, because a guard widened by one indexes `parked[13]` and aborts with a different
    message. My first draft of that test said only "refuses a rank past the tables" and passed `0xFF`, which
@@ -834,8 +844,8 @@ killable:
 
 - `capacity ignores diagnostic`: `FIB_DIAGNOSTIC` measures 0 (`config.rs:125`), so `saturating_sub(0)` is
   the identity. Live on a profile that sets a nonzero diagnostic reserve.
-- `tier index clamp dropped`: `tier()` returns 0..=4 (`runs.rs:194`-`:206`) and `tier_bytes` is
-  `[AtomicUsize; 5]` (`arena.rs:861`), so the `.min(len - 1)` cannot bind for any `u8` tier. It is
+- `tier index clamp dropped`: `tier()` returns 0..=4 (`runs.rs:194`-`:206`) and the per-tier
+  byte counters, `tier_bytes`, are `[AtomicUsize; 5]` (`arena.rs:861`), so the `.min(len - 1)` cannot bind for any `u8` tier. It is
   defensive against the *caller's* `size` argument, which is the one input here not bounded by a table.
 - `publish twice`: `publish_run` writes `start[at..at+units] = at + 1`, an idempotent marker store, and
   nothing downstream counts calls. Live the day `publish_run` accumulates anything.
@@ -1149,7 +1159,9 @@ placed `region` immediately after the giant array, which is why the first *decla
 memory. The `region`-then-`start` adjacency also explains `window_start = 143368 = 143328 + 40`.
 
 What a bare cast would actually do, worked through from measured field offsets rather than asserted. `lookup`
-hands back a pointer to the embedded `Region` (`region.rs:386`, and `publish` at `:309` stores `&Region`), so a
+hands back a pointer to the embedded `Region` (`region.rs:386`), and the
+`publish` at `region.rs:309` stores
+`&Region`, so a
 cast to `*mut Window` makes the compiler resolve every field against a baseline 143328 bytes too high. Inside
 `Window`, `region` is at 143328, `start` at 143368 and `base` (at offset 8 within `Region`) therefore at 143336,
 so `w.start[page]` lands at `R + 143328 + 143368` and `w.base` at `R + 143328 + 143336` - against a `Window`
@@ -1675,7 +1687,8 @@ documented command. Not done here: this section owns only this document.
 
 - `__size_of_alloc` (`arena.hpp:1131`-`:1135`) is `lookup` + an owner identity test + `extent`. Both halves exist:
   `region::lookup` (`region.rs:386`) and `Region::owner` as `Option<Owner>` (`region.rs:71`), where `Owner` is
-  `NonNull<c_void>` (`region.rs:60`) precisely so identity comparisons need no type, and `extent` takes the
+  `NonNull<c_void>` (`region.rs:60`) precisely so identity comparisons need no type, and the
+  `extent` helper (`arena.rs:4813`) takes the
   `*const Region` that `lookup` returns with no conversion. What is missing is the arena's own address as an
   `Owner` value to compare against - the same forward-declaration shape as upstream's `class __arena;`
   (`fib_region.hpp:14`).
@@ -1773,10 +1786,12 @@ U11 still needs `freeze` (`arena.hpp:1259`-`:1294`, three overloads) and `reset_
 and both are absent. `reset_page` is why the plan lists `gate::Exclusive` as a U11 dependency: it opens by taking one
 at `:1299` and bails through `fail_state()` if the acquisition fails, then ends in the `purge(w, false)` at `:1321`.
 
-The five `purge` tests are `purge_forgets_refs_debits_tier_bytes_and_discards_the_window` at
-`arena_test.rs:7549`, `purge_sizes_the_debit_from_the_topology_node_and_not_from_the_run`,
-`purge_debits_only_runs_that_still_have_a_node`, `purge_forwards_recycle_to_the_discard`, plus
-`evict_whole_purges_the_entire_hint_table`, which predates the unit (`8f0a0b6`) and covers `evict`. All four unit
+The five `purge` tests are
+`purge_forgets_refs_debits_tier_bytes_and_discards_the_window` at `arena_test.rs:7549`,
+`purge_sizes_the_debit_from_the_topology_node_and_not_from_the_run` at `arena_test.rs:7608`,
+`purge_debits_only_runs_that_still_have_a_node` at `arena_test.rs:7654`, and
+`purge_forwards_recycle_to_the_discard` at `arena_test.rs:7712`, plus
+`evict_whole_purges_the_entire_hint_table` at `arena_test.rs:2657`, which predates the unit (`8f0a0b6`) and covers eviction. All four unit
 tests run in release; the two-test gap between the debug and release library suites is the pair of region-type
 `should_panic` tests under `debug_assertions` at `arena_test.rs:7063` and `arena_test.rs:7081`, not a purge test
 that was skipped.
@@ -1801,8 +1816,9 @@ is still real and still open: it
 is now recorded as a fidelity gap, not a blocker, because every Rust site uses the Rust size and stays
 self-consistent. It does not gate `dedicated`, and the note says so.
 
-Commit e6976f6 landed `cache_whole` (`arena.rs:4310`), and commit be96679 landed `drop_direct` and `dedicated`
-(`arena.rs:4407` and `:4559`), so all three of the functions the older sections listed as blocked now exist.
+Commit e6976f6 landed `cache_whole` (`arena.rs:4310`), and commit be96679 landed
+`drop_direct` (`arena.rs:4407`). That same commit landed
+`dedicated` (`arena.rs:4559`), so all three of the functions the older sections listed as blocked now exist.
 Section 21 already warned that its own framing overstated the blockers, and it was right about `purge`:
 `cache_whole` was not waiting on a function that did not exist, it was waiting on the caller set. Six upstream
 call sites of `purge` were named there, `:487`, `:567`, `:784`, `:921`, `:1000`, `:1321`, and only
@@ -1811,13 +1827,15 @@ call sites of `purge` were named there, `:487`, `:567`, `:784`, `:921`, `:1000`,
 Four things came out of writing the code that reading the header had not settled.
 
 1. `drop_direct` accounts from `region.bytes`, not from `capacity` and not from `reservation`. Upstream reads
-   `d.bytes` at `arena.hpp:612`-`:613`, and `bytes` is the backed length, the value handed to `__fib_back`.
+   `d.bytes` at `arena.hpp:612`-`:613`, and `bytes` is the backed length. That is the value handed to
+   `__fib_back` at `arena.hpp:648`.
    `len`, ported as `Region::reservation`, is the rounded mapping that `__fib_unback` releases; it differs from
    `bytes` by guard and alignment padding, and `Direct::capacity` differs from both by `FIB_DIAGNOSTIC`. The
    tests assert `mapped_bytes` and `tier_bytes[4]` move by `region.bytes`, because picking the wrong field
    skews the totals silently.
 2. `drop_direct` does not clear `live`. `__fib_publish` (`fib_region.hpp:76`-`:89`) writes only the
-   `__fib_regions` directory; the release-store of `live = false` is at `arena.hpp:756`, inside `release`. A
+   `__fib_regions` directory at `fib_region.hpp:23`; the release-store marking a descriptor dead is
+   at `arena.hpp:756`, inside the C++ `release` method. A
    descriptor sitting on `idle_direct` is therefore still `live`, and an early test that asserted otherwise was
    asserting a bug. Reachability comes from the directory and the lists, not from that byte.
 3. `bin(0)` is `u32::MAX`, not a small index. `arena.rs:4183`-`:4189` preserves the C++ signedness deliberately,
@@ -2615,8 +2633,8 @@ line, and they are not the same kind of site:
 |---|---|---|
 | `README.md:66` | `arena.rs:6116` | live pointer to the queue-size assertion, now `6224` | <!-- citation-check:ignore -->
 | `README.md:132` | `arena.rs:5991` | live pointer to the prose `#[test]` hit, now `6099` | <!-- citation-check:ignore -->
-| `fibmalloc-arena-lane-sam.md:2072` | `arena.rs:5991` | left alone |
-| `fibmalloc-arena-lane-sam.md:2313` | `arena.rs:6279` | left alone |
+| `fibmalloc-arena-lane-sam.md:2072` | `arena.rs:5991` | left alone | <!-- citation-check:ignore -->
+| `fibmalloc-arena-lane-sam.md:2313` | `arena.rs:6279` | left alone | <!-- citation-check:ignore -->
 
 The two lane-doc hits are inside sections 25 and 26, which record what the coordinates were *at that point in
 history* ("that line is `arena.rs:5991` in the tree section 25 describes, after U7a's insertion"). Renumbering a

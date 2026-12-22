@@ -16,7 +16,7 @@ file asserted something the measurements contradict, the contradiction is named 
    `:733-744`. The note at `:746` supersedes parts of those rows for U1-U9.
 3. **There is no U0 unit.** Every other `U0` in the repo is the git flag `git diff -U0` (zero context
    lines). There are 3 such hits outside this file, not the "2" a previous draft claimed: `../cycles-sam/2026-12-17_1759EST-workspace-tooling.md:420`,
-   `../cycles-sam/2026-12-20_2334EST-u10-resize.md:197`, and `docs-sam/fibmalloc-arena-lane-sam.md:1977`.
+   `../cycles-sam/2026-12-20_2334EST-u10-resize.md:197`, and `docs-sam/fibmalloc-arena-lane-sam.md:1995`.
 4. **U1 through U9 have landed**, with gaps (U9's concurrent-read test was not built as written; U8's
    `launder`/`maybe_drain` and U7's three lifecycle bodies are deliberately unbuilt). **U10 is in
    flight right now**, uncommitted. U11 has `purge` landed and two names left, U12 has not started.
@@ -25,7 +25,7 @@ file asserted something the measurements contradict, the contradiction is named 
    never flip to landed, because both of its upstream sources (constructors and destructor) map to
    Rust items other than `fn arena`. The honest name-level backlog is **15**.
 6. **One warning that costs readers the most time:** the lane doc numbers some units differently than
-   the plan does (lane §20's note at `docs-sam/fibmalloc-arena-lane-sam.md:1453-1459`): "Where the two
+   the plan does (lane §20's note at `docs-sam/fibmalloc-arena-lane-sam.md:1465-1471`): "Where the two
    disagree the function names are the claim, not the numbers." Read names, not numbers.
 
 ## Where the table lives
@@ -66,11 +66,11 @@ commits are from the pickaxe map in "Landing commit per unit" below, cross-check
 
 **Trap 1: the lane doc and the plan doc use the same numbers for different work.** The arena lane built
 U6-U9 in smaller steps and labelled those steps in the order it built them, so in
-`docs-sam/fibmalloc-arena-lane-sam.md` "U6" means `temporal_key` (§17, line 1009), "U7" means `run_at`
-(§18, line 1116), "U8" means region narrowing (§19, line 1283, a label the plan's table has no equivalent
-of), and "U9" means `extent` (§20, line 1447). The plan's U6 is the whole free path, its U8 is the public
+`docs-sam/fibmalloc-arena-lane-sam.md` "U6" means `temporal_key` (§17, line 1019), "U7" means `run_at`
+(§18, line 1126), "U8" means region narrowing (§19, line 1295, a label the plan's table has no equivalent
+of), and "U9" means `extent` (§20, line 1459). The plan's U6 is the whole free path, its U8 is the public
 alloc/free surface, its U9 is the eight const queries. The lane doc says so itself at
-`docs-sam/fibmalloc-arena-lane-sam.md:1453-1459`. Consequence: a commit titled "port run_at (U7)"
+`docs-sam/fibmalloc-arena-lane-sam.md:1465-1471`. Consequence: a commit titled "port run_at (U7)"
 (`dfc70fd`) is plan-U6 work, and "extent (U9)" (`dd0a758`) is plan-U6 work too, not the plan's U9
 (which is the const-query block). Match on function names, never on the number in a commit title.
 
@@ -130,7 +130,7 @@ correct behaviour, not a missing file.
 
 There is no U0 unit. Every occurrence of `U0` in this repo is a git flag (zero context lines), not a
 sub-unit. The three hits outside this file are `../cycles-sam/2026-12-17_1759EST-workspace-tooling.md:420`, `../cycles-sam/2026-12-20_2334EST-u10-resize.md:197`, and
-`docs-sam/fibmalloc-arena-lane-sam.md:1977`, all inside sentences about `git diff`. An earlier draft of
+`docs-sam/fibmalloc-arena-lane-sam.md:1995`, all inside sentences about `git diff`. An earlier draft of
 this file said "exactly 2 hits"; that was wrong - it missed `../cycles-sam/2026-12-20_2334EST-u10-resize.md:197`, and it also
 counted with its own mentions excluded in an ad-hoc way. The reproducible command below counts 3.
 

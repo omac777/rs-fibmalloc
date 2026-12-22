@@ -6733,7 +6733,7 @@ impl Arena {
     ///    because the tier bound caps `n` at `FIB_DIRECT_LIMIT`. Note the operand: it is `div_ceil(n, u)`,
     ///    not `div_ceil(n + u - 1, u)`, which would add one to every exact multiple of the unit. `allocate`
     ///    went the same route for the same lint (`arena.rs:6579`, where the operand carries the diagnostic
-    ///    term); the lane records the precedent at `docs-sam/fibmalloc-arena-lane-sam.md:1039`. What is
+    ///    term); the lane records the precedent at `docs-sam/fibmalloc-arena-lane-sam.md:1049`. What is
     ///    *not* unified is the diagnostic term itself: `allocate` adds `FIB_DIAGNOSTIC` (`:837`) and `push`
     ///    does not (`:981`), and that difference stays visible in the code.
     /// 8. **The two tier bounds are written as one `contains` test.** Upstream has
@@ -6948,7 +6948,7 @@ impl Arena {
     ///    `c.len` (`:1102`), and `pop(byte*, usize)` builds the chunk and forwards (`:1107`-`:1108`). A single
     ///    `claimed` parameter expresses all three, so callers that have a chunk pass `c.ptr, c.len` and callers
     ///    that have a bare pointer pass `p, 0`. This is the name-collapse the lane ledger already describes
-    ///    (`docs-sam/fibmalloc-arena-lane-sam.md:2570`).
+    ///    (`docs-sam/fibmalloc-arena-lane-sam.md:2588`).
     /// 2. `!p ||` becomes the early return `if p.is_null() { return true; }`, keeping upstream's short-circuit:
     ///    a null pointer is reported as a successful no-op, `release` is not called, and the gate stays held
     ///    only for the duration of the null test.
