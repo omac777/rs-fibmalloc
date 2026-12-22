@@ -799,8 +799,10 @@ edits so the ambiguous state never exists:
     4. notify          report the literal LOCKED: line and the board row
     then pull again and repeat.
 
-This is `scripts/locks-sam.sh`, one file per turn, land before the next. The two design choices that make it
-work against the specific failure above:
+This is `scripts/locks-sam.sh`, one file per turn, land before the next. **(Superseded on 2026-12-22 by
+lesson 31: the cycle is quoted here as it stood, and step 2 is now "hold the ball, extend it to a set." The
+refusals described below still fire, they just fire per lane rather than per file.)** The two design choices
+that make it work against the specific failure above:
 
 - **`acquire` refuses a path that is dirty-but-unclaimed in another worktree**, not only a claimed one. The
   collision that actually happened was between two lanes that had *never heard of each other's edits*, so a
@@ -835,7 +837,9 @@ modal at 1, the only 4+ commits being the ones called sweeping), with a quoted-r
 history. Refusal happens at release, not as an acquire-time warning, and the claim is *retained*, so a lane
 cannot drain its own collision by landing the wayward commit - it has to split it first. Verified against
 the real code path in a throwaway repo: a 5-file commit is refused and the claim survives, a 3-file commit
-lands, an override lands and records the reason.
+lands, an override lands and records the reason. *(The ceiling is `LAND_MAX_FILES`, default 10 and overridable
+to 100, since lesson 31: the distribution it was measured from still holds, but 3 was splitting units that
+should not be split. Retention on refusal is unchanged and still verified.)*
 
 ## Lesson 27: the ball is singular, and the workers share one directory
 
@@ -864,6 +868,11 @@ that encode *turn-taking* - one outstanding claim per lane, `acquire` denied whi
 cross-worktree dirty detection, the 3-file ceiling, the drain-first global lease, the self-healing mutex - all
 stay, because a single shared tree makes those *more* important, not less. They are now the whole protocol. With
 one actor at a time there is no merge to resolve and nothing to rebase.
+
+*(Two of those changed on 2026-12-22, in the same spirit. "One outstanding claim per lane" became "one lane holds
+the ball, and may extend it to a set", because a single holder already excludes every other lane and the per-file
+cap only added turns. The 3-file ceiling became `LAND_MAX_FILES`, default 10. The exclusion of other lanes, the
+dirty detection, the lease and the mutex are untouched: see lesson 31.)*
 
 **"Only one person at a time can actively change work"**, and I broke that rule myself within the hour. Chicken
 asked me to hold for one more small cycle (`HOLD YOUR INTEGRATION TURN briefly`) and I ran a merge anyway,
@@ -1025,9 +1034,10 @@ U3b landed as two commits, `df800b3` (`arena.rs`) then `b6602e3` (`arena_test.rs
 half was clean. The second half produced a claim that did not exist.
 
 I ran `locks-sam.sh acquire dromedary fibmalloc-core/src/arena_test.rs "..." --adopt`. The script's
-usage is `acquire <path> [note]` and it derives the owner itself from `OWNER=${OWNER:-${_SHORT:-...}}`
-(`locks-sam.sh:79`), so there is no owner argument to pass. `dromedary` was read as the **path** and
-the real file name became the note. The table row proves it:
+usage is `acquire <path> [note]` and it derives the owner itself from
+`OWNER=${OWNER:-${_SHORT:-...}}` (near the top of `scripts/locks-sam.sh`, cited by symbol because the
+line number has moved twice since this was written), so there is no owner argument to pass. `dromedary`
+was read as the **path** and the real file name became the note. The table row proves it:
 
 ```
 dromedary<TAB>dromedary<TAB>2026-12-16T12:17:59Z<TAB>fibmalloc-core/src/arena_test.rs<TAB>/home/...
@@ -1186,3 +1196,51 @@ should give each line its filename context rather than guess. A cheaper honest o
 audit stage that range-checks bare `:NNN` against the single header the file cites most, and prints the
 target text for review instead of trying to judge it. That is a gate change, so it belongs to the
 coordinator's lane and not to a side effect of landing U3b.
+
+## Lesson 31: the one-file rule was the bottleneck, so it became a one-ball rule
+
+The user removed it in two sentences, and the second one raised the other limit I had just written around the
+first. On the symmetry: **"It's funny eh? We are juggling balls in infrastructure, and rs-fibmalloc itself is about
+juggling memory balls eh? Same kind of thing, but different channel."** An observation, not a design request, but
+the same shape nonetheless: a claim token that names one holder and refuses a stack. On the constraint that was
+actually biting: **"the 3 file commit landing is constraining. Let's bring that file limit up to 100"**, refined to
+a default of 10 with the knob able to reach 100.
+
+**What the old rule cost, measured on this session rather than argued.** `mutate.rs` (the fix), its gate test,
+`mutate_rounds_free.rs`, `STATE-RUST-PORT-sam.md`, `team-file-status-sam.md`, and `AGENTS.md` are one change: the
+regex is wrong, the gate has to see it, three prose files restate the claim, and `AGENTS.md` separately documents
+the board rule this change also rewrites. Under one-file-per-worker I could hold one of those six, so the unit had
+to move as six commit-and-land cycles with the ball surrendered between each. The cost was concrete: the fix in
+`mutate.rs` was finished and verified while its own gate test sat edited-but-unclaimable, and I *did* edit that
+test file before I held it, because the rule gave me no way to claim it yet. That is the exact silence the register
+exists to catch, caused by the register. The rule was producing the failure it was written to prevent.
+
+**The new rule, which is what the tool already measured and only now encodes.** One lane holds the ball; that lane
+may extend it to a set. `acquire` denies any other lane while the ball is held, so serialisation did not weaken,
+it moved from per-file to per-lane. `SET_MAX` (default 10) stops a lane squatting on files, and `land` still
+refuses a commit over `LAND_MAX_FILES` (default 10, override to 100) without a `--sweep` reason that goes into
+history. The ceiling was 3, derived honestly from this repo's commit-size distribution, and it had done its job
+until the unit of work grew past it. What is worth keeping from it is the *stated reason*, not the number.
+
+**Two bugs found while changing it, both mine, both caught by testing rather than by reading.**
+
+1. The no-argument help printed `sed -n '22,34p' "$0"`. My header edits moved the usage block, so `locks-sam.sh`
+   with no arguments began printing prose about the ball instead of commands, and every lane that read bare output
+   as an empty board (lesson 30's trap, and a documented failure earlier in this file) would now read the wrong
+   kind of nothing. Found because I ran the command to check my own wording. Fixed to a marker search for
+   `# Usage:` so it cannot drift again. A hardcoded line range into a file you are about to edit is a citation of
+   the same species as the stale ones in lesson 25.
+2. Widening the ball check naively would have wedged a sweep. A lease is granted only after every other lane
+   drains, so if a foreign claim appears *during* the sweep, denying the holder its next file lets a late
+   claimer stop the sweep that exists to halt them. Fixed by checking the ball for ordinary lanes and the exact
+   path for a lease holder.
+
+**Verification.** 28 assertions in a throwaway repo (`pass=28 fail=0`): set extension allowed, second lane denied
+on an unclaimed file, `SET_MAX` refusal, `list` naming the ball holder, per-path release keeping the ball, bulk
+release returning it, wide commit accepted under the new ceiling, refusal still firing when the ceiling is lowered
+by env, `--sweep` override still recording, attribution still refusing a land whose commit lacks the path, and the
+lease path intact. `board_num` is unit-checked against empty, non-numeric, negative, in-range, and over-max input,
+because those two variables feed `[ -gt ]` and a junk value would make the guard error rather than decide. The
+test repo needed `git commit` before `lease` could pass: the lease refuses an undrained tree, and my own
+overwritten copy of the script was the dirt. That is the drain-first proof working, not a test bug I should
+paper over.

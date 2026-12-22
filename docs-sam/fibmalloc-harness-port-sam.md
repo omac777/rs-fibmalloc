@@ -43,7 +43,7 @@ still feed the assertions line. The `quotes` list is check 12's output, not a se
 | 13 | `bare citations` | bare names resolve to exactly one file | `fib-bare-sam` |
 | 14 | `orphan-modules` | every file under `src` reachable from `lib.rs` | inline in the runner |
 | 15 | `pins` | 8 cited files match their pinned line counts | inline in the runner |
-| 16 | `coordination` | one file per lane, `collisions`, `stale_lanes` | `scripts/locks-sam.sh board` |
+| 16 | `coordination` | one ball per lane, set up to `SET_MAX`, `collisions`, `stale_lanes` | `scripts/locks-sam.sh board` |
 
 Checks 1 to 5, 7, 8, 10, and 16 are orchestration around a real binary (`cargo`, `readelf`, `git`,
 `ar`, `objdump`). Checks 6, 9, and 11 to 15 carry *logic* a Rust port has to reproduce; 9 and 13
