@@ -10847,8 +10847,11 @@ fn resize_leaves_no_owner_on_any_arm_and_reenters_cleanly() {
 /// Kills `slot index sign dropped` (`arena.rs:5237`). `index` returns -1 for an address that is inside a
 /// run's page span but not on a slot boundary; the `i < 0` conjunct is what stops that sentinel from
 /// becoming `usize::MAX` and indexing `has` past `live`. The unguarded mutant reaches `self.live[usize::MAX]`,
-/// which is an out-of-bounds index panic in the dev profile the sweep builds, so the witness is simply that
-/// the real code *refuses* an interior offset rather than freeing it or crashing.
+/// which aborts on Rust's array bounds check. That check is **not** a `debug_assert!`: it is emitted in every
+/// profile unless `-C bounds-checks=off` is set, and this tree sets it nowhere, so the kill is not a dev-only
+/// fact. Measured rather than argued: the FREE round re-swept with `FIBMALLOC_MUTATE_PROFILE=release` kills
+/// this mutant identically and names this test. The witness stays that the real code *refuses* an interior
+/// offset instead of freeing it or crashing.
 #[test]
 fn release_refuses_an_interior_offset_within_a_classed_run() {
     let _s = serialise();
