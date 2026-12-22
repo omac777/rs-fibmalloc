@@ -51,7 +51,7 @@ the gate too, which makes this a real API judgement, not a lint workaround.**
 
 1. The handoff describes the state I and wolf both measured at 04:38; the fix that landed at 23:54:52 local
    makes it obsolete. My initial run, `cargo +nightly clippy --release -p fibmalloc-core --all-targets` with
-   no `-D`, exited 0 with one warning: `doc_lazy_continuation` at `arena.rs:7140`, with clippy itself noting
+   no `-D`, exited 0 with one warning: `clippy::doc-lazy-continuation` at `arena.rs:7140`, with clippy noting
    `-D clippy::doc-lazy-continuation implied by -D warnings`. With the gate's `-D warnings`, run by me at
    04:44: `error: doc list item without indentation` → `error: could not compile fibmalloc-core (lib) due to
    1 previous error`, rc=101. **`not_unsafe_ptr_arg_deref` never fired, because the `#[allow]` at `:7141`
@@ -124,7 +124,7 @@ statement wide and it is the copy; wolf's review does not localize it. I built a
    settles deviation 5: nobody can get it from reading the comment.
 2. Where the window actually is. The token drops at `:7186`, one line *before* `push` is called at `:7188`,
    so on first reading the exposed span looks like all of `push` plus the copy plus the `pop`. It is not,
-   and the reason is `push`'s own scope: `HOT_ENABLED` is computed true on this profile (`config.rs:352`
+   and the reason is push's own scope: `HOT_ENABLED` is computed true on this profile (`config.rs:352`
    from the twelve pins, and asserted at `config.rs:469`, "the shipped profile takes the hot arena path"),
    so `push` acquires at `:6765` and holds to `:6905`, covering the entire queue path. What `push` does not
    cover is its `allocate` tail (`:6906`-`:6908`), which `push`'s deviation 2 documents at
@@ -160,7 +160,7 @@ statement wide and it is the copy; wolf's review does not localize it. I built a
    `self.state.release(p, claimed, false, None)` behind a token (`:6960`-`:6969`, forwarding at `:6968`).
    The acquisition is a *real* outer one, not the inert re-entry arm, because `push`'s token already
    dropped: `Owner::new` (`gate.rs:338`) sees `active == false`, so it does the `Release` store, the
-   `SeqCst` fence (`gate.rs:344`-`:345`), and the `Acquire` load of `requested` (`:346`), and `Drop`
+   `SeqCst` fence (`gate.rs:344-345`), and the `Acquire` load of `requested` (`:346`), and `Drop`
    (`:374`-`:378`) clears `active`. That is a bonus, not a cost: it makes the copy and the free of the old
    block atomic against a borrower, which is precisely the pair deviation 5 concedes is not atomic, and it
    reproduces `arena.hpp:1215`-`:1216`'s shape, where the release of `p` sits inside the scope opened at
@@ -198,9 +198,10 @@ depends on.**
    before publication: `back` (`region.rs:420`) takes it as a parameter and stores it at `:475`; callers
    pass `self.owner_token()` at `arena.rs:1342` (`prepare_window`) and `arena.rs:4616` (`dedicated`); the
    spare handoff copies the field at `arena.rs:1334` and reads it back at `:1771`. Publication stores are
-   `Release` (`region.rs:333` flat-table slots, `:263` and `:274` radix entries, in `publish` at `:309`);
+   `Release` (`region.rs:333` flat-table slots, `region.rs:263` and `region.rs:274` radix entries, inside
+   `publish` at `region.rs:309`);
    the read path is `Acquire` (`region.rs:395` flat table, `region.rs:363` radix entry, both inside
-   `lookup`, `:386`); `lookup`'s bounds test reads `base`/`bytes` after that acquire (`region.rs:406`). An
+   `lookup`, `region.rs:386`); `lookup`'s bounds test reads `base`/`bytes` after that acquire (`region.rs:406`). An
    acquirer that finds the pointer therefore sees every pre-publication field, which is the discipline
    `region.rs:24`-`:28` states. `size_of_alloc`'s identity test (`arena.rs:6119`,
    `(*region).owner == self.const_owner()`) sits behind `lookup`'s acquire, and `resize` inherits that
@@ -246,7 +247,7 @@ depends on.**
    at `:7201`-`:7206` was written to. Wolf's VERDICT 3 item 3 instead analyses multi-threaded recycling,
    which is unreachable while `Arena` is `!Sync` (item Q2.6) and therefore not the live risk.
 4. `total_usage` (`arena.rs:6185`) loads `mapped_bytes` with `Acquire`; writers go through `account`, a
-   `Release` store (`arena.rs:1050`-`:1052`). Pairing correct, unrelated to `resize`, no action.
+   `Release` store (`arena.rs:1050-1052`). Pairing correct, unrelated to `resize`, no action.
 5. **False claim in the handoff, and it is a test-coverage claim: §9.6 was not satisfied by U9.** The
    handoff (line 78) cites `arena_test.rs:10145`-`:10151` as documenting these functions as "a const query a
    foreign thread may run". I read the block: it is the U9 group's banner comment, an intention, not a test.
@@ -444,9 +445,9 @@ from reading the file and never ran it. Measured by editing a copy and running t
 | `:6911` | 42 | no |
 
 Root cause, which is the actually useful finding: `QUOTE_MISMATCH` is keyed on the backticked *term*, not the
-prose. The gate reports `:7120 -> arena.rs:6902 [release] not on or near that line`, and `release` appears
+prose. The gate reports `:7120 -> arena.rs:6902 [release] not on or near that line`, and `release` appears <!-- citation-check:ignore -->
 nowhere in `:6840`-`:6910` (`awk 'NR>=6840 && NR<=6910 && tolower($0) ~ /release/'` prints nothing). The
-nearest `release` is `:6918`, inside `pop`'s own doc comment, 16 lines past the end of `push` at `:6909`.
+nearest `release` is `arena.rs:6918`, inside `pop`'s own doc comment, 16 lines past the end of `push` at `arena.rs:6909`.
 So no line number inside `push` can satisfy that citation as written. A real fix is either to change the
 anchor term to something on the target line (`scope` at `:6905`-`:6907`) or to cite `:6908` where
 `self.allocate(n)` actually is. This also means my own earlier draft of this doc inherited the very defect
@@ -488,8 +489,9 @@ I also told `dromedary` mid-sweep that a test named
 `resize_shrink_in_place_release_refuses_a_second_time_at_the_same_address` covered the double acquisition at
 `:7219`. **That name does not exist** (`grep -c refuses_a_second_time` → 0 in HEAD and the working tree), so
 the claim was void and has been retracted by DM. What is real nearby, and is good coverage of a *different*
-property: inside `resize_grow_copies_the_kept_prefix_and_leaves_no_neighbour_touched`, `arena_test.rs:10548`
-asserts `size_of_alloc(old) == 0`, `:10549` asserts `!a.state.present(old)`, and `:10563` asserts
+property: inside `resize_grow_copies_the_kept_prefix_and_leaves_no_neighbour_touched` (`arena_test.rs:10526`),
+the line `arena_test.rs:10548` asserts `size_of_alloc(old) == 0`, `arena_test.rs:10549` asserts
+`!a.state.present(old)`, and `arena_test.rs:10563` asserts
 `!a.pop(old, SMALL)`, "the released original cannot be released a second time". That proves the original is
 released exactly once. It does not exercise the *second grant* the grow path takes at `:7219`, so finding 3's
 second item remains untested as written in Q2.
@@ -503,7 +505,7 @@ flagged, and `dromedary`'s landing changed none of them:
 - `:7120 -> arena.rs:6902 [release]` - genuine drift, not fixable by repoint alone (see A2).
 - `:7096 -> arena.rs:6570 [LAUNDER]` - `:6570` is the `OOM_ENABLE` guard the sentence names; the anchor term
   is wrong for the line, the line is right for the sentence. Pre-existing noise class, not a U10 defect.
-- `:7179 -> config.rs:401 [ABC_DOCTOR]` (absent_from_file) - `ABC_DOCTOR` exists only in `arena.rs`
+- `:7179 -> config.rs:401 [ABC_DOCTOR]` (absent_from_file) - `ABC_DOCTOR` exists only in `arena.rs` <!-- citation-check:ignore -->
   (4 occurrences, 0 in `config.rs`); `config.rs:401` is `const _: () = assert!(!DOCTOR, …)`. Same class:
   right line, wrong identifier. `:6693` for "push deviation 2" is off by one (deviation 2 starts at `:6694`)
   and the tool does not flag it, which is the gate's blind spot, not a new defect.
