@@ -151,6 +151,39 @@ reset
 env OWNER=laneA bash "$L" acquire c.rs >/dev/null
 ckout attribution-refused 'does not touch' env OWNER=laneA bash "$L" land c.rs
 
+echo "== 11b. land refuses a path that still differs from the commit it names =="
+# Found by doing it: AGENTS.md was landed against a commit made minutes earlier, then edited twice more and landed
+# again. The attribution check passed because that commit did name the file, so the ledger said "landed" while the
+# bytes that do the work were uncommitted. A claim recorded as finished is more misleading than a claim still held.
+reset
+env OWNER=laneA bash "$L" acquire e.rs >/dev/null
+# HEAD must already name e.rs, or the attribution check fires first and never reaches cleanliness. That is exactly
+# the real shape: AGENTS.md had a commit naming it, and then newer edits on top. The content has to actually change
+# here, because `git commit` on an unchanged file creates nothing and leaves HEAD naming a different path - which is
+# the first draft of this fixture, and it failed for that reason.
+echo "pub fn e() { first_version }" > e.rs
+git add e.rs
+git commit -qm "fixture: e.rs first version"
+echo "pub fn e() { changed_after_the_commit }" > e.rs
+ckout dirty-refused 'differs from HEAD' env OWNER=laneA bash "$L" land e.rs
+ckout dirty-keeps-claim 'claims=1' env OWNER=laneA bash "$L" list
+# Staged but uncommitted is the same hazard, caught by the second half of the condition.
+git add e.rs
+ckout staged-refused 'differs from HEAD' env OWNER=laneA bash "$L" land e.rs
+# Committing it is the whole fix; the land then goes through.
+git commit -qm "fixture: e.rs landed version"
+ck land-after-commit ok env OWNER=laneA bash "$L" land e.rs
+# release stays permissive: dropping a claim with dirt in the tree is legitimate, and hiding that dirt behind a
+# refusal would push lanes to discard work rather than announce it.
+reset
+env OWNER=laneA bash "$L" acquire f.rs >/dev/null
+echo "pub fn f() { abandoned dirty }" > f.rs
+ck release-allows-dirt ok env OWNER=laneA bash "$L" release f.rs
+# Restore the tree. The suite runs in order, and the lease test below asserts a *clean* tree is grantable, so
+# leaving deliberate dirt here would make that test fail for the wrong reason. An earlier draft of this block did
+# exactly that and the failure was in the fixture, not the code.
+git checkout -q -- f.rs
+
 echo "== 12. a lease is still refused while the ball is held, and granted once it is free =="
 reset
 env OWNER=laneA bash "$L" acquire a.rs >/dev/null

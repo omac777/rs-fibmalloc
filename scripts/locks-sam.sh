@@ -330,6 +330,17 @@ do_land() {
     echo "  Either commit $path first, or if it genuinely needed no change, use 'release $path'." >&2
     return 6
   fi
+  # CLEANLINESS. Touching HEAD is necessary but not sufficient: the commit may be an earlier one that names the
+  # path, while newer edits to that same path sit uncommitted. The ledger would then say the work landed when the
+  # bytes that do the work are still only in the tree, which is worse than a missing entry because it reads as
+  # done. Hit for real: AGENTS.md was landed against a commit from four minutes earlier, then corrected twice and
+  # landed a second time. `release` stays permissive on purpose - abandoning a claim with dirt in the tree is a
+  # legitimate move, and the dirt is the next lane's problem to see, not this one's to hide.
+  if ! git diff --quiet -- "$path" 2>/dev/null || ! git diff --cached --quiet -- "$path" 2>/dev/null; then
+    echo "locks: REFUSED - $path differs from HEAD $(short "$rev"), so that commit is not the version you are landing." >&2
+    echo "  Commit $path, then land it. Landing now would record a sequence that the tree does not support." >&2
+    return 7
+  fi
   local files; files=$(commit_files "$rev")
   local lease_ok=0 lease_o="" lease_e="" lease_r=""
   if lease_live > "$DIR/.l2.$$" 2>/dev/null && [ -s "$DIR/.l2.$$" ]; then
