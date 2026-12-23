@@ -666,7 +666,7 @@ the refusal direction. `publish_run_window_arm_cannot_be_inverted` pins the othe
 **The `--all-targets` lesson from section 10 holds, and this unit re-proved it the hard way.** The full
 gates reported six findings in the new battery: `int_plus_one`, `filter().next()`, and four
 `manual_div_ceil` inside the oracle. Fixed in `e798de0`. The four `div_ceil` ones became an allow rather
-than a rewrite, for the reason `runs_test.rs:245`-`:249` already carries: an oracle that uses the port's
+than a rewrite, for the reason `runs_test.rs:256`-`:260` already carries: an oracle that uses the port's
 own `div_ceil` helper is the implementation compared against a renamed copy of itself.
 
 The cause was not the command's scope, which is what I first wrote here, and the correction is the point.
@@ -1731,7 +1731,7 @@ lock and no trace of the interleaving; any sweep that writes source files needs 
 compiles them, including a review run in another lane.
 
 **The `fib_runs.hpp:168` citation is one line early.** Three places cite `:168` for
-`usize d = uintptr_t(p) - uintptr_t(address)` (`runs.rs:441`, `runs_test.rs:203`, and this unit's own
+`usize d = uintptr_t(p) - uintptr_t(address)` (`runs.rs:441`, `runs_test.rs:214`, and this unit's own
 tests at `arena_test.rs:7430`); `fib_runs.hpp:168` is `{` and the expression is at `:169`. The method is
 `:166`-`:174`. Re-read from the header rather than copied from the source comment, per the lane rule. Not propagated
 into this document's own citations, and left for a follow-up that also repairs the three source comments, so that

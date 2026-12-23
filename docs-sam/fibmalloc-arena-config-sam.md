@@ -261,7 +261,7 @@ region, gate or `runs` types and are that lane's business, not a config gap.
 Settled, and settled outside this document. `fibmalloc-arena-plan-sam.md` section 8.0 carries the
 exhaustive inventory of `template<bool>` sites in `src/`, and the answer for both members is the one
 `runs.rs` already implements: `pub struct Lengths;` (`runs.rs:217`) and `pub struct Claims;`
-(`runs.rs:255`), zero-sized, asserted so at `runs_test.rs:119-120`, with the no-op `get`/`put` of the
+(`runs.rs:255`), zero-sized, asserted so at `runs_test.rs:126-127`, with the no-op `get`/`put` of the
 erased instantiation (`runs.rs:225`, `:261`). Nothing for U1 to decide, no new field, no new feature.
 `__fib_magazine<Batch>` stays a cargo feature because it is the other case: both arms are builds someone
 might want. This document does not re-derive that.

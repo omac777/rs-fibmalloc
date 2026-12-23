@@ -29,11 +29,11 @@ remaining two are the debug-only narrowing tests above).
 Running the same suite with the `run-batch` feature gives 390 passed, 0 failed in release and 392 passed, 0 failed
 in debug. The 6-test drop is compile-time, not failure: six tests carry `#[cfg(not(feature = "run-batch"))]`
 because they assert the default LIFO magazine (`arena_test.rs:7777`, `:7803`, `:7856`, `:7891`, `:7921`) or that
-batching is off (`runs_test.rs:565`), and the feature selects the bitmap specialisation instead. The fifth arena
+batching is off (`runs_test.rs:576`), and the feature selects the bitmap specialisation instead. The fifth arena
 name is `take_slot_refuses_a_run_that_has_no_vacancy`: its setup drains a run by repeated `take_slot` calls, and
 under `run-batch` the first call adopts the whole word into the magazine (`runs.rs:792`) and clears the run's bitmap,
 so the loop exhausts the bitmap with slots still cached and the assert fires as setup, not as the refusal it means
-to observe; `batch_refill_adopts_a_whole_word_only_when_empty` (`runs_test.rs:439`) covers that adoption instead.
+to observe; `batch_refill_adopts_a_whole_word_only_when_empty` (`runs_test.rs:450`) covers that adoption instead.
 `-- --list` confirms the drop: 398 names in the default debug build, 392 there, none added.
 
 The seven Rust gate suites live in the workspace repository, not here, and all pass against this commit:
@@ -213,7 +213,7 @@ and each cited line contains the expression it is offered as a witness for.
   `realloc` takes `new: Layout` and the trait one takes `new_size: usize`. A plain
   `Allocator::realloc(..)` therefore tests a *different function* than the one `std` calls, silently. The expression
   form is the only way to reach the trait: `GlobalAlloc::realloc(&ALLOC, p, layout, new_size)`, as used at
-  `fibmalloc/tests/global_allocator_sam.rs:262`.
+  `fibmalloc/tests/global_allocator_sam.rs:275`.
 
 - **One test binary is one process, so a coarse allocator mutation can kill the harness instead of the test.** The
   global-allocator suite installs the allocator at file scope (`fibmalloc/tests/global_allocator_sam.rs:13`), which

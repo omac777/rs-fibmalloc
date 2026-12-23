@@ -5294,7 +5294,7 @@ struct ExpectedSmall {
 /// Derives every value `new_small` should write, from the C++ text.
 ///
 /// Kept in upstream's raw rounding spellings rather than `div_ceil`, for the same reason
-/// `stride_and_reciprocal_match_the_arena_formula` is (`runs_test.rs:245`-`:249`): rewriting the oracle in
+/// `stride_and_reciprocal_match_the_arena_formula` is (`runs_test.rs:256`-`:260`): rewriting the oracle in
 /// the port's own vocabulary would make the comparison check the implementation against itself.
 #[allow(
     clippy::manual_div_ceil,
@@ -7836,7 +7836,7 @@ fn take_slot_hands_out_every_slot_and_unlinks_the_run_when_none_remain() {
 /// slots remain cached, and the assert below fires as setup rather than as the refusal it is meant to observe.
 /// The same profile makes the `debug_assert` unreachable in the arm being tested, because `bits == 0` returns
 /// `Chunk::EMPTY` before it. Gating loses no coverage: `batch_refill_adopts_a_whole_word_only_when_empty`
-/// (`runs_test.rs:439`) asserts the adoption the stack profile does not have.
+/// (`runs_test.rs:450`) asserts the adoption the stack profile does not have.
 #[cfg(not(feature = "run-batch"))]
 unsafe fn take_one_slot_too_many(st: &mut ArenaState) {
     let mut r = st.new_small(3).expect("a class-3 grant");
