@@ -193,8 +193,9 @@ directory name, overridable with `OWNER=<name>`. It is advisory but load-bearing
 
 ## Crust and ABI test authoring (added 2026-12-23)
 
-Three integration binaries under `fibmalloc/tests` were written across `0797855`..`a77967c`, and eleven things were
-learned while doing it. Every line coordinate below was read back from the file in the session that wrote this section,
+Three integration binaries under `fibmalloc/tests` were written across `0797855`..`a77967c`, and twelve things were
+learned writing them and then re-verifying the results after `c9316e5` showed the release runs were not trustworthy.
+Every line coordinate below was read back from the file in the session that wrote this section,
 and each cited line contains the expression it is offered as a witness for.
 
 - **`GlobalAlloc` has no `realloc_zeroed` on this toolchain.** Measured by compile-only probe against
@@ -339,3 +340,23 @@ own comment at `fibmalloc/src/lib.rs:364` ("A zero `new.size()` frees and return
 behaviour is specified rather than accidental. The lesson is the order of work: a survivor is only an equivalence
 once the code below it has been read, and reading it here was the difference between "this guard is untested" and
 "this guard is redundant with a documented one".
+
+- **A mutant that does not compile is not a kill, and the stale-artifact trap is where you find out.** Every
+  verdict above was re-measured after `c9316e5` against a release cdylib whose mtime matched the run, because
+  the harness defect meant earlier release numbers could have come from a debug artifact. Six claims, six
+  results: `calloc` `checked_mul` -> `wrapping_mul` FAILED at `fibmalloc/tests/abi_interpose_sam.rs:865`; the
+  `posix_memalign` word arm at `fibmalloc-abi/src/lib.rs:333` FAILED at `:819`; the `realloc(p, 0)` arm at
+  `:200` passed 5/5, so the equivalence stands; `aligned_alloc` `:262` and `memalign` `:275` both passed 5/5
+  with the power-of-two test deleted, so those two equivalences stand too; and `alloc_zeroed` -> `alloc` at
+  `:176` FAILED at `:879` with the report `1234 of 4096 bytes from calloc(64,64) are not zero (extent reused:
+  true)`. The seventh attempt is the one worth remembering: my first `pvalloc` mutant replaced the
+  `checked_add` at `fibmalloc-abi/src/lib.rs:301` and left the `.map` behind, which is not a one-token swap:
+  `wrapping_add` returns `usize` where the arm matches on `Option`, so the mutant does not typecheck. Three tests
+  went FAILED and the panic text was a rustc `E0599`, not an assertion. Had I recorded "FAILED, therefore killed"
+  I would have logged a kill that measured a syntax error. Two mechanisms saved it: the harness compares the
+  artifact against the source mtime (`fibmalloc/tests/abi_interpose_sam.rs:127`) so a stale `.so` cannot answer
+  for new source, and I read the panic text instead of the status line. The corrected mutant keeps the `Option`
+  shape and removes only the refusal, and it dies honestly at `:803` with
+  `pvalloc served a size at the top of the address space instead of refusing it`. A mutant must preserve the
+  types its neighbours match on; if it changes the shape of an expression as well as its arithmetic, you are
+  testing whether rustc is installed.
