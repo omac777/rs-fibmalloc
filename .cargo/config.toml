@@ -9,6 +9,34 @@ CC = { value = "clang", force = true }
 CXX = { value = "clang++", force = true }
 CLANGCC = "clang"
 CLANGCXX = "clang++"
+# Coverage instrumentation belongs here too. Why config and not `RUSTFLAGS`: that variable *replaces* the
+# `rustflags` array below instead of merging with it, so an injected flag silently deletes the wild linker and the
+# whole RVA22 feature list. Measured with `cargo build -p fibmalloc-abi -vv` on this tree: with
+# `RUSTFLAGS="-C instrument-coverage"` the log carried 6 copies of `instrument-coverage` and zero of `fuse-ld=wild`
+# and zero of `target-feature=+zba`, where the same build with no override carried 12 of each. A coverage report
+# built that way describes a generic-ISA binary linked by a different linker than every gate tests, which is worse
+# than no report because it looks like data. Cargo has no way to attach `rustflags` to a single profile, so the
+# flag applies to both; instrumentation is orthogonal to optimisation and the profiles keep their own settings
+# untouched (dev: `opt-level=0`, `debug-assertions=on`; release: `opt-level=3`, `debug-assertions=off`, plus
+# `debug = "line-tables-only"` in the manifest). Confirmed by reading flags back from a `-vv` log, not asserted.
+#
+# Where the instrumented runtime writes. `%p` keeps one file per process, which matters here because the ABI
+# interposition test preloads a cdylib into a *child* process: with LLVM's default single shared filename the
+# parent and child overwrite each other and one of the two executions disappears. `%m` adds the module hash, so a
+# recycled PID across runs cannot collide either. Cargo does not expand these and passes the literal through,
+# verified by an `[env]` probe that printed `$CARGO_TARGET_DIR` unchanged. `relative = true` anchors the path at the
+# directory holding this file (the repo root), so profiles land in-tree whatever the caller's working directory is
+# and stay portable if the checkout moves. Cargo only applies a plain entry when the variable is unset, so a caller
+# that wants profiles elsewhere still can say so. The `force = true` on CC above is deliberately NOT used here.
+LLVM_PROFILE_FILE = { value = "fcov-sam/fibmalloc-sam-%p-%m.profraw", relative = true }
+# The board convention: one test thread, so the evidence log is deterministic and a suite cannot interleave arena
+# state between tests. This used to live on the command line as `-- --test-threads=1`, where it was easy to omit
+# and was a different incantation for `cargo test` and `mitts coverage` (a bare `mitts coverage --test-threads=1`
+# fails, because that argument belongs after `--`). Setting it here makes the convention hold for whichever runner
+# is used, since cargo puts it in the environment of the test process it launches - measured, with a probe `[env]`
+# entry read back from inside a test. It is not `force`d for the same reason as above: a lane debugging a
+# throughput problem, or running the suite by hand outside cargo, can still raise it.
+RUST_TEST_THREADS = "1"
 
 [target.riscv64gc-unknown-linux-gnu]
 # clang is the linker *driver*. wild is a linker, not a driver, so it cannot be named here directly:
@@ -42,4 +70,5 @@ rustflags = [
     "-C", "link-arg=-B/home/fedora/.cargo/bin",
     "-C", "link-arg=-fuse-ld=wild",
     "-C", "target-feature=+zba,+zbb,+zbc,+zbs,+zicbom,+zicboz,+zicbop,+zihintpause",
+    "-C", "instrument-coverage",
 ]

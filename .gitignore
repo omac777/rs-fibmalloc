@@ -3,6 +3,16 @@
 # of the repo.
 /target/
 
+# LLVM source-based coverage profiles. `-C instrument-coverage` now lives in .cargo/config.toml, so every debug
+# and release build in this repo is instrumented and any test run writes profile files. `LLVM_PROFILE_FILE` in the
+# same file sends them to fcov-sam/ (anchored by `relative = true`, created by the runtime on demand), and these
+# lines keep them out of `git status --porcelain`, which the gates read: an untracked *.profraw would otherwise
+# look like dirt from another lane. The bare patterns are repeated alongside the directory because the variable is
+# not `force`d, so a caller may point profiles somewhere else and those files still must not reach the index.
+/fcov-sam/
+*.profraw
+*.profdata
+
 **/*.rs.bk
 
 # mitts / wild scratch

@@ -62,6 +62,63 @@ const SO_NAME: &str = "libfibmalloc_abi.so";
 /// The static archive, from the other half of the same `crate-type` list. Both land in the profile dir.
 const A_NAME: &str = "libfibmalloc_abi.a";
 
+/// The flag that makes an artifact emit a profile, named so a failure can point at the file that owes it.
+///
+/// This is a check, never an injection. Setting `RUSTFLAGS` *replaces* the `rustflags` array in
+/// `.cargo/config.toml` instead of merging with it, so an injected flag silently deletes the wild linker and the
+/// whole RVA22 feature list. Measured here with `cargo build -p fibmalloc-abi -vv`: with
+/// `RUSTFLAGS="-C instrument-coverage"` the log carried 6 copies of `instrument-coverage` and zero of
+/// `fuse-ld=wild`, zero of `target-feature=+zba`; the same build with no override carried 12 of each. Instrumentation
+/// lives in that config file, where it merges and where `cargo` and `mitts` both read it.
+const INSTRUMENT_FLAG: &str = "-C instrument-coverage";
+/// Where `config.toml` says profiles land, used when the variable is somehow unset. Relative to the repo root,
+/// which is the parent of this crate's manifest directory.
+const PROFILE_DIR: &str = "fcov-sam";
+
+/// Whether an artifact carries LLVM coverage instrumentation, i.e. whether it can ever produce a profile.
+///
+/// Read the same way this file already reads symbol tables, with `nm`, rather than parsing ELF here. A file
+/// without `__llvm_prf` symbols cannot write a profile no matter how much of its code runs, which is exactly how
+/// an earlier coverage attempt came to report the whole ABI crate as absent instead of as untested: the run had
+/// instrumented nothing the artifact could act on, and nothing noticed. Requiring it turns that silence into a
+/// named failure, so a dropped line in `config.toml` cannot quietly shrink a coverage report.
+fn instrumented(candidate: &Path) -> bool {
+    match Command::new("nm").arg("--defined-only").arg(candidate).output() {
+        Ok(out) if out.status.success() => {
+            String::from_utf8_lossy(&out.stdout).contains("__llvm_prf")
+        }
+        _ => false,
+    }
+}
+
+/// The directory profile files land in, created if needed, or `None` if there is no writable one.
+///
+/// Taken from `LLVM_PROFILE_FILE`, which cargo sets in the test process's environment from `config.toml`, so the
+/// harness follows the project's setting instead of second-guessing it - including when a caller overrides the
+/// path or when `mitts coverage` points profiles at its own run directory. Only the directory is reused; the
+/// template is not, because the filename has to stay distinguishable per process.
+fn profile_dir() -> Option<PathBuf> {
+    let dir = match std::env::var("LLVM_PROFILE_FILE") {
+        Ok(template) => {
+            // The template's own directory is everything before the first component containing a `%` pattern.
+            let path = PathBuf::from(template);
+            let mut parent = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+            while parent.components().next().is_some()
+                && parent.file_name().is_some_and(|c| c.to_string_lossy().contains('%'))
+            {
+                parent = parent.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+            }
+            if parent.as_os_str().is_empty() { PathBuf::from(".") } else { parent }
+        }
+        Err(_) => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .map(|p| p.join(PROFILE_DIR))
+            .unwrap_or_else(|| PathBuf::from(PROFILE_DIR)),
+    };
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
 /// The profile this test binary was compiled for.
 ///
 /// The preloaded artifact must come from this profile and no other. Measured the hard way: an earlier
@@ -146,12 +203,15 @@ fn artifact(name: &str) -> Result<PathBuf, String> {
         return Ok(PathBuf::from(explicit));
     }
     let src_time = abi_source().ok().and_then(|p| mtime(&p));
+    // The cdylib has to be instrumented, because a run against a silent artifact measures nothing and still
+    // reports five green tests. The archive is exempt: it is read for symbol definitions, never executed.
+    let usable = |p: &Path| name != SO_NAME || instrumented(p);
     let found = || {
         searched_dirs()
             .into_iter()
             .map(|d| d.join(name))
             .filter(|p| p.exists())
-            .find(|p| current(p, src_time))
+            .find(|p| current(p, src_time) && usable(p))
     };
     if let Some(hit) = found() {
         return Ok(hit);
@@ -163,6 +223,8 @@ fn artifact(name: &str) -> Result<PathBuf, String> {
     }
     build.extend(["-p".to_string(), "fibmalloc-abi".to_string()]);
     let shown = format!("{cargo} {}", build.join(" "));
+    // No `RUSTFLAGS` here, on purpose: see INSTRUMENT_FLAG. The nested build reads the same `config.toml` as its
+    // parent, so it inherits the linker, the ISA features, and the instrumentation from one place.
     let out = Command::new(&cargo)
         .args(&build)
         .output()
@@ -176,7 +238,8 @@ fn artifact(name: &str) -> Result<PathBuf, String> {
     }
     found().ok_or_else(|| {
         format!(
-            "`{shown}` succeeded but no current {name} for the {} profile appeared in the searched paths: {}",
+            "`{shown}` succeeded but no current {name}{} for the {} profile appeared in the searched paths: {}",
+            if name == SO_NAME { " (instrumented)" } else { "" },
             own_profile(),
             searched_dirs().iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ")
         )
@@ -545,14 +608,30 @@ std-ef01.o:
 #[test]
 fn interposed_symbols_serve_a_real_process() {
     let so = artifact(SO_NAME).expect("a cdylib current with the ABI source, built if necessary");
-    let out = Command::new(std::env::current_exe().expect("this test binary"))
-        .arg("--exact")
+    let mut cmd = Command::new(std::env::current_exe().expect("this test binary"));
+    cmd.arg("--exact")
         .arg(CHILD_TEST)
         .arg("--nocapture")
         .env(CHILD_ENV, &so)
-        .env("LD_PRELOAD", &so)
-        .output()
+        .env("LD_PRELOAD", &so);
+    // No `LLVM_PROFILE_FILE` is set here. Cargo already exported it from `.cargo/config.toml`, where the template
+    // carries `%p`, so parent and child each get their own file without this test inventing a second naming
+    // scheme next to the project's. What the test does owe the record is proof that the child's run survived as
+    // data: an instrumented artifact that writes nothing leaves the ABI crate looking absent from a coverage
+    // report rather than covered, which reads exactly like a pass in a summary table.
+    // `spawn` is used rather than `output` because the check below needs the child's pid to find its profile, and
+    // `Output` does not carry one. That switch has a trap worth naming: `Command::output` arranges piped stdout and
+    // stderr for you, while `spawn` inherits them from the parent, so the child's `child saw` line reaches the
+    // console and `out.stdout` comes back empty. Measured - the first version of this assertion failed with
+    // "the child never ran its checks:" while the very same run printed the child's line just above it. Piping has
+    // to be stated explicitly here.
+    let child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .expect("spawn the preloaded child");
+    let pid = child.id();
+    let out = child.wait_with_output().expect("wait for the preloaded child");
     let text =
         format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(
@@ -561,6 +640,23 @@ fn interposed_symbols_serve_a_real_process() {
         out.status
     );
     assert!(text.contains("child saw"), "the child never ran its checks:\n{text}");
+    if let Some(dir) = profile_dir() {
+        let wrote = std::fs::read_dir(&dir)
+            .map(|entries| {
+                entries.flatten().any(|e| {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    name.contains(&format!("-{pid}-")) && e.metadata().is_ok_and(|m| m.len() > 0)
+                })
+            })
+            .unwrap_or(false);
+        assert!(
+            wrote,
+            "the preloaded child (pid {pid}) left no non-empty profile named after it in {}; an \
+             uninstrumented artifact cannot produce one, so the ABI surface is unmeasured rather than covered \
+             - check `{INSTRUMENT_FLAG}` in .cargo/config.toml",
+            dir.display()
+        );
+    }
 }
 
 /// The child body. Only runs when the marker is set, so a plain `cargo test` on this binary does not claim to
