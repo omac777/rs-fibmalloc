@@ -572,6 +572,7 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
         ) -> core::ffi::c_int;
         fn malloc_trim(pad: usize) -> core::ffi::c_int;
         fn mallopt(name: core::ffi::c_int, value: core::ffi::c_int) -> core::ffi::c_int;
+        fn calloc(n: usize, nmemb: usize) -> *mut core::ffi::c_void;
         fn dlsym(
             handle: *mut core::ffi::c_void,
             symbol: *const core::ffi::c_char,
@@ -765,7 +766,93 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     );
     unsafe { free(good) };
 
-    // 12. The two informational entry points have pinned return conventions: `malloc_trim` always reports 1
+    // 12. `calloc(n, nmemb)` is documented to check the product, and the doc names the reason: a wrapping
+    // multiply would hand back a small block plus a large zeroed region to write into. Only the second pair
+    // below proves that, and the difference matters for anyone who re-runs these mutations. `usize::MAX * 2`
+    // wraps to `MAX - 1`, which is still a huge size, so a wrapping build refuses it too - for the wrong reason
+    // - and the assertion passes vacuously. `2^32 * 2^32` wraps to exactly 0, which `size.max(1)` turns into a
+    // live one-byte block, so that is the input that separates a checked multiply from any other arithmetic.
+    // Verified: replacing `checked_mul` with `wrapping_mul` fails at the second assertion and not the first.
+    assert!(
+        unsafe { calloc(usize::MAX, 2) }.is_null(),
+        "calloc returned a block for a product that overflows"
+    );
+    assert!(
+        unsafe { calloc(1 << 32, 1 << 32) }.is_null(),
+        "calloc wrapped a 2^64 product into an allocation"
+    );
+    // Zero-fill is only evidence if the extent was reused, because a freshly mapped page is already zero. Same
+    // trap recorded for the facade's `try_alloc_zeroed`: plant a pattern, free it, then ask `calloc` for the
+    // identical shape and check every byte. Measured here rather than assumed - dropping `alloc_zeroed` for
+    // `alloc` reports 4096 of 4096 bytes non-zero with `extent reused: true`, so the reuse did happen and the
+    // assertion is not leaning on the OS handing back clean pages.
+    let seed = unsafe { calloc(64, 64) };
+    assert!(!seed.is_null(), "calloc refused a 4096 byte request");
+    unsafe { std::ptr::write_bytes(seed as *mut u8, 0xA5, 4096) };
+    unsafe { free(seed) };
+    let cz = unsafe { calloc(64, 64) };
+    assert!(!cz.is_null(), "the reused extent was refused by calloc");
+    let bytes = unsafe { std::slice::from_raw_parts(cz as *const u8, 4096) };
+    let nonzero = bytes.iter().filter(|b| **b != 0).count();
+    assert_eq!(
+        nonzero,
+        0,
+        "{} of 4096 bytes from calloc(64,64) are not zero (extent reused: {})",
+        nonzero,
+        cz == seed
+    );
+    assert!(
+        unsafe { malloc_usable_size(cz) } >= 4096,
+        "the calloc block is shorter than the product it was asked for"
+    );
+    unsafe { free(cz) };
+
+    // 13. `realloc(p, 0)` frees and returns null. This is upstream's behaviour and the C standard's permission,
+    // and it diverges from glibc, which returns a fresh minimum block - the module docs record that as a
+    // decision rather than an accident, so it is pinned here or a later "compatibility fix" silently changes it.
+    // The released half is what makes the null meaningful: the block must read as gone.
+    let z = unsafe { malloc(96) };
+    assert!(!z.is_null(), "the arena refused a 96 byte request");
+    let zr = unsafe { realloc(z, 0) };
+    assert!(zr.is_null(), "realloc(p, 0) returned a block instead of freeing");
+    assert_eq!(
+        unsafe { malloc_usable_size(z) },
+        0,
+        "realloc(p, 0) returned null but kept the original block live"
+    );
+
+    // 14. Alignment survives `realloc`. The ABI keeps no record of the alignment a block was created with, so it
+    // derives a lower bound from the pointer's own low zero bits. The case the helper's comment calls out by
+    // name is `posix_memalign(64, n)` followed by a growth: a plain realloc that re-allocated at the C default
+    // would hand back an 8- or 16-aligned block and satisfy the size while breaking the alignment, which POSIX
+    // forbids. Content has to come along too, so both halves are checked on the same block.
+    let mut wide: *mut core::ffi::c_void = core::ptr::null_mut();
+    assert_eq!(
+        unsafe { posix_memalign(&mut wide, 64, 32) },
+        0,
+        "posix_memalign(64, 32) was refused"
+    );
+    unsafe { std::ptr::write_bytes(wide as *mut u8, 0x3C, 32) };
+    // Grow well past the tier so this cannot succeed by staying in place.
+    let rewiden = unsafe { realloc(wide, 65536) };
+    assert!(!rewiden.is_null(), "realloc of an aligned block was refused");
+    assert_eq!(
+        rewiden as usize % 64,
+        0,
+        "realloc dropped the 64-byte alignment the block was created with"
+    );
+    assert_eq!(
+        unsafe { *(rewiden as *const u8).add(31) },
+        0x3C,
+        "realloc of an aligned block lost its contents"
+    );
+    assert!(
+        unsafe { malloc_usable_size(rewiden) } >= 65536,
+        "the realigned block is shorter than the request"
+    );
+    unsafe { free(rewiden) };
+
+    // 15. The two informational entry points have pinned return conventions: `malloc_trim` always reports 1
     // (the glibc "work was attempted" convention, and a caller that branches on 0 would take a failure path we
     // never signal) and `mallopt` rejects every option with 0, because the port has no runtime tunables. glibc
     // returns 1 for an option it knows, so this is also a load-order check rather than only a contract check.
