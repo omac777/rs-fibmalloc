@@ -62,6 +62,17 @@ const SO_NAME: &str = "libfibmalloc_abi.so";
 /// The static archive, from the other half of the same `crate-type` list. Both land in the profile dir.
 const A_NAME: &str = "libfibmalloc_abi.a";
 
+/// The profile this test binary was compiled for.
+///
+/// The preloaded artifact must come from this profile and no other. Measured the hard way: an earlier
+/// revision searched `debug` before `release` and ran the fallback build without `--release`, so a
+/// `cargo test --release` run passed against a debug cdylib while reporting green, which is the same
+/// class of false evidence as the weak-symbol binding below - the assertion runs, but on a build the
+/// gate did not ask for.
+fn own_profile() -> &'static str {
+    if cfg!(debug_assertions) { "debug" } else { "release" }
+}
+
 /// Directories to search, in preference order.
 ///
 /// The running binary can sit at `target/debug/deps/test-<hash>` or, as it does under this workspace's
@@ -69,27 +80,28 @@ const A_NAME: &str = "libfibmalloc_abi.a";
 /// directory named `debug` or `release` finds the profile dir from either shape, and that is where cargo writes
 /// the cdylib belonging to the same build as this test. `CARGO_TARGET_DIR` and the repository's own `target`
 /// follow, because a gate that builds into a ramdisk dir and a lane that builds in-tree are different trees.
+/// Only the directory for this binary's own profile is offered, so a build left over from the other profile
+/// cannot be chosen silently.
 fn searched_dirs() -> Vec<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let profile = own_profile();
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         for anc in exe.ancestors() {
             if matches!(anc.file_name().and_then(|x| x.to_str()), Some("debug") | Some("release")) {
-                dirs.push(anc.to_path_buf());
+                if anc.file_name().and_then(|x| x.to_str()) == Some(profile) {
+                    dirs.push(anc.to_path_buf());
+                }
                 break;
             }
         }
     }
-    let add_profiles = |base: PathBuf, out: &mut Vec<PathBuf>| {
-        for profile in ["debug", "release"] {
-            out.push(base.join(profile));
-        }
-    };
+    let add_profile = |base: PathBuf, out: &mut Vec<PathBuf>| out.push(base.join(profile));
     if let Ok(td) = std::env::var("CARGO_TARGET_DIR") {
-        add_profiles(PathBuf::from(td), &mut dirs);
+        add_profile(PathBuf::from(td), &mut dirs);
     }
     if let Some(parent) = root.parent() {
-        add_profiles(parent.join("target"), &mut dirs);
+        add_profile(parent.join("target"), &mut dirs);
     }
     dirs
 }
@@ -120,11 +132,13 @@ fn current(so: &Path, src_time: Option<std::time::SystemTime>) -> bool {
 /// Find a usable ABI artifact of the requested name, building it if nothing current is present.
 ///
 /// The build is a nested `cargo` invocation, which is safe here: cargo releases the package lock before it runs
-/// tests, verified by running exactly this call from inside a test and seeing it finish rather than block. The
-/// explicit `FIBMALLOC_ABI_SO` override applies to the cdylib only, and is taken on trust, staleness included,
-/// because a caller that names an artifact means that artifact and silently overriding it would make the escape
-/// hatch untrustworthy. The archive is deliberately not overridable: the point of reading it is to learn
-/// something about *this* build, and a hand-supplied `.a` would be a different experiment.
+/// tests, verified by running exactly this call from inside a test and seeing it finish rather than block. It
+/// carries `--release` when this binary is a release build, because otherwise the fallback manufactures exactly
+/// the cross-profile substitution the search order was fixed to refuse. The explicit `FIBMALLOC_ABI_SO` override
+/// applies to the cdylib only, and is taken on trust, staleness and profile included, because a caller that names
+/// an artifact means that artifact and silently overriding it would make the escape hatch untrustworthy. The
+/// archive is deliberately not overridable: the point of reading it is to learn something about *this* build, and
+/// a hand-supplied `.a` would be a different experiment.
 fn artifact(name: &str) -> Result<PathBuf, String> {
     if name == SO_NAME
         && let Ok(explicit) = std::env::var("FIBMALLOC_ABI_SO")
@@ -143,20 +157,27 @@ fn artifact(name: &str) -> Result<PathBuf, String> {
         return Ok(hit);
     }
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let mut build = vec!["build".to_string()];
+    if own_profile() == "release" {
+        build.push("--release".to_string());
+    }
+    build.extend(["-p".to_string(), "fibmalloc-abi".to_string()]);
+    let shown = format!("{cargo} {}", build.join(" "));
     let out = Command::new(&cargo)
-        .args(["build", "-p", "fibmalloc-abi"])
+        .args(&build)
         .output()
-        .map_err(|e| format!("`{cargo} build -p fibmalloc-abi` could not start: {e}"))?;
+        .map_err(|e| format!("`{shown}` could not start: {e}"))?;
     if !out.status.success() {
         return Err(format!(
-            "`{cargo} build -p fibmalloc-abi` failed with {}:\n{}",
+            "`{shown}` failed with {}:\n{}",
             out.status,
             String::from_utf8_lossy(&out.stderr)
         ));
     }
     found().ok_or_else(|| {
         format!(
-            "the build succeeded but no current {name} appeared in the searched paths: {}",
+            "`{shown}` succeeded but no current {name} for the {} profile appeared in the searched paths: {}",
+            own_profile(),
             searched_dirs().iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ")
         )
     })
