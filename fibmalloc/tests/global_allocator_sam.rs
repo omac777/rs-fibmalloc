@@ -13,6 +13,7 @@
 #[global_allocator]
 static ALLOC: fibmalloc::Allocator = fibmalloc::Allocator::new();
 
+use std::alloc::GlobalAlloc;
 use std::alloc::Layout;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -240,4 +241,75 @@ fn the_global_allocator_is_actually_ours() {
     // And a pointer std handed us is recognised as ours, which glibc memory would not be.
     assert!(fibmalloc::Allocator::owns(held[100].as_ptr()), "std's buffer is not ours");
     drop(held);
+}
+
+/// The trait's `realloc` refuses an impossible `new_size` and must leave the caller's block alone.
+///
+/// `GlobalAlloc::realloc` takes a size, not a layout, and a size near `usize::MAX` cannot form a valid layout
+/// because `size + align - 1` overflows. The impl returns null for that case rather than truncating the request.
+/// What makes this worth a test is the second half of the promise: a failed growth is not a free. std's `Vec`
+/// propagation path treats a null from `realloc` as "the original is still live, caller owns it", so an
+/// implementation that released the block on the way out turns a failed `try_reserve` into a use-after-free
+/// rather than an error.
+#[test]
+fn a_refused_growing_realloc_leaves_the_block_owned_by_the_caller() {
+    const LEN: usize = 3072;
+    let p = raw_alloc(LEN);
+    fill(p, LEN);
+    let before = fibmalloc::Allocator::usable_size(p);
+    let live = fibmalloc::Allocator::owns(p);
+
+    let refused = unsafe { GlobalAlloc::realloc(&ALLOC, p, layout(LEN), usize::MAX) };
+    assert!(refused.is_null(), "the arena invented a block for an impossible size");
+    assert!(fibmalloc::Allocator::owns(p), "a refused growth released the original block");
+    assert!(intact(p, LEN), "a refused growth damaged the bytes still in use");
+    assert_eq!(
+        fibmalloc::Allocator::usable_size(p),
+        before,
+        "a refused growth changed the extent behind a live pointer"
+    );
+    assert!(live);
+    raw_free(p);
+}
+
+/// `alloc_zeroed` reached through the trait, not only through the inherent method the unit test calls. The
+/// wiring is a one-line delegation, and the delegating target is what the whole `vec![0u8; n]` path relies on.
+/// Calls are qualified because `Allocator` also has an inherent `alloc_zeroed`; unqualified method syntax here
+/// would silently pick whichever one the compiler prefers.
+#[test]
+fn the_trait_alloc_zeroed_delivers_zeros() {
+    const LEN: usize = 9000;
+    let p = unsafe { GlobalAlloc::alloc_zeroed(&ALLOC, layout(LEN)) };
+    assert!(!p.is_null(), "alloc_zeroed refused {LEN} bytes");
+    let nonzero =
+        unsafe { core::slice::from_raw_parts(p, LEN) }.iter().filter(|&&b| b != 0).count();
+    assert_eq!(nonzero, 0, "{nonzero} of {LEN} bytes from alloc_zeroed are not zero");
+    raw_free(p);
+}
+
+/// The growth path std actually uses. `Vec::reserve` reaches `GlobalAlloc::realloc` with a new *size*, and the
+/// alignment of the old layout carries over, because the impl rebuilds a `Layout` from `old.align()`. Growing
+/// 64 bytes to 100 KiB crosses the bin boundary, so it may be served in place or by a move; either is a legal
+/// outcome, so the test asserts the payload and the usable extent and stays silent about which route was taken.
+#[test]
+fn growing_through_the_trait_carries_the_payload_and_the_new_extent() {
+    const NEW: usize = 100_000;
+    let small = raw_alloc(64);
+    for (i, b) in unsafe { core::slice::from_raw_parts_mut(small, 64) }.iter_mut().enumerate() {
+        *b = (i as u32 * 11 + 3) as u8;
+    }
+    let big = unsafe { GlobalAlloc::realloc(&ALLOC, small, layout(64), NEW) };
+    assert!(!big.is_null(), "the arena refused to grow 64 bytes to {NEW}");
+    let got = unsafe { core::slice::from_raw_parts(big, 64) };
+    for (i, &b) in got.iter().enumerate() {
+        assert_eq!(b, (i as u32 * 11 + 3) as u8, "byte {i} did not survive a grow to {NEW}");
+    }
+    let room = fibmalloc::Allocator::usable_size(big);
+    assert!(
+        room >= NEW,
+        "the grown block reports {room} usable bytes for a {NEW} byte request, so writing the tail is out of bounds"
+    );
+    unsafe { core::ptr::write_bytes(big.add(64), 1, NEW - 64) };
+    assert_eq!(unsafe { *big.add(NEW - 1) }, 1, "the tail of the grown block was not writable");
+    raw_free(big);
 }
