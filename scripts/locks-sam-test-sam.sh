@@ -30,6 +30,10 @@ git init -q .
 git config user.email board@tests.invalid
 git config user.name board-tests
 for f in a b c d e f g; do echo "pub fn ${f}() {}" > "$f.rs"; done
+# The ceiling-dependent tests need a set and a commit far wider than any bound this tool has ever had, so the
+# fixture has more than twenty claimable files. They are tracked from the start so `land`'s attribution check is
+# satisfied for them.
+for i in $(seq 1 20); do echo "pub fn wide_$i() {}" > "wide$i.rs"; done
 git add -A >/dev/null
 git commit -qm "fixture" >/dev/null
 # The suite commits fixtures of its own; without this, `land` sees a dirty tree the way it would in real work.
@@ -104,11 +108,24 @@ echo "== 4. another lane is denied the ball, even on a file nobody claimed =="
 ck laneB-denied denied env OWNER=laneB bash "$L" acquire d.rs
 ckout laneB-message 'holds the ball' env OWNER=laneB bash "$L" acquire d.rs
 
-echo "== 5. SET_MAX still caps the holder's set =="
+echo "== 5. SET_MAX still caps the holder's set, and the default bound is 1000 =="
 ck acquire-d ok env OWNER=laneA bash "$L" acquire d.rs
 ck set-full denied env OWNER=laneA FIBMALLOC_LOCKS_SET_MAX=4 bash "$L" acquire e.rs
 ckout set-full-message 'the set is full' env OWNER=laneA FIBMALLOC_LOCKS_SET_MAX=4 bash "$L" acquire e.rs
-ck default-allows-tenth ok env OWNER=laneA bash "$L" acquire e.rs
+ck default-allows-e ok env OWNER=laneA bash "$L" acquire e.rs
+# The property the user asked for: the bound is 1000, so a set of twenty files still gets granted. A denial here
+# would mean a smaller cap survived somewhere in the script, which is exactly what was removed.
+ckout default-is-1000 'set_max=1000' env OWNER=laneA bash "$L" list
+for i in $(seq 1 15); do
+  if env OWNER=laneA bash "$L" acquire "wide$i.rs" >/dev/null 2>&1; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1)); echo "  FAIL [set-clipped-below-1000] denied wide$i.rs, so a bound under 1000 is live"
+  fi
+done
+# The loop above is the counter, one pass per granted claim. This line is a summary, printed with a bare `note:`
+# prefix rather than `ok [label]` so it cannot be mistaken for an assertion that passed on its own.
+echo "  note: claimed $((5 + 15)) files in one set at the 1000 ceiling"
 
 echo "== 6. list names the ball holder, not only a count =="
 ckout list-ball 'ball=laneA' env OWNER=laneC bash "$L" list
@@ -123,18 +140,30 @@ ck laneB-takes-ball ok env OWNER=laneB bash "$L" acquire a.rs "laneB after handb
 echo "== 8. a bound that is read by arithmetic must not be able to disable its own guard =="
 # Both SET_MAX and LAND_MAX_FILES feed `[ -gt ]`. On a parse error that test exits non-zero, which reads as
 # "not over the limit", so a junk value would silently switch the guard off. board_num falls back to the default.
-ckout junk-uses-default 'set_max=10' bash -c "env OWNER=x FIBMALLOC_LOCKS_SET_MAX=abc bash $L list"
-ckout huge-clamps 'set_max=100' bash -c "env OWNER=x FIBMALLOC_LOCKS_SET_MAX=99999999999999999999 bash $L list"
-ckout padded-not-octal 'set_max=10' bash -c "env OWNER=x FIBMALLOC_LOCKS_SET_MAX=000000000000000000010 bash $L list"
+# Every needle here is the 1000 bound or a value distinct from it, so no assertion can be satisfied by the
+# default masking a broken override or by a leftover smaller cap.
+ckout junk-uses-default 'set_max=1000' bash -c "env OWNER=x FIBMALLOC_LOCKS_SET_MAX=abc bash $L list"
+ckout huge-clamps 'set_max=1000' bash -c "env OWNER=x FIBMALLOC_LOCKS_SET_MAX=99999999999999999999 bash $L list"
+ckout padded-not-octal 'set_max=42' bash -c "env OWNER=x FIBMALLOC_LOCKS_SET_MAX=00000000000000000000042 bash $L list"
 ckout padded-nine 'set_max=9' bash -c "env OWNER=x FIBMALLOC_LOCKS_SET_MAX=0009 bash $L list"
+# Four-digit bounds are the new shape, so test both sides of the ceiling: 999 is a live lowering, 1001 must
+# clamp to 1000 rather than reach `[ -gt ]` as a value the script never stated.
+ckout below-ceiling-honoured 'set_max=999' bash -c "env OWNER=x FIBMALLOC_LOCKS_SET_MAX=999 bash $L list"
+ckout past-ceiling-clamps 'set_max=1000' bash -c "env OWNER=x FIBMALLOC_LOCKS_SET_MAX=1001 bash $L list"
+# A padded value over the ceiling is the case the zero-strip exists for: 20 digits that mean 1500 must clamp to
+# 1000, not pass through as a bound the script never stated.
+ckout padded-over-ceiling-clamps 'set_max=1000' bash -c "env OWNER=x FIBMALLOC_LOCKS_SET_MAX=000000000000000000001500 bash $L list"
 
-echo "== 9. land accepts a unit commit under the raised ceiling =="
+echo "== 9. land accepts a twenty-file-scale commit with no --sweep and no lease =="
 reset
-env OWNER=laneA bash "$L" acquire a.rs >/dev/null
-for f in a b c d e; do printf '// touched\n' >>"$f.rs"; done
+env OWNER=laneA bash "$L" acquire wide1.rs >/dev/null
+for i in $(seq 1 12); do printf '// touched\n' >>"wide$i.rs"; done
 git add -A >/dev/null
-git commit -qm "five-file unit" >/dev/null
-ck land-five ok env OWNER=laneA bash "$L" land a.rs
+git commit -qm "twelve-file unit" >/dev/null
+# Twelve changed files, which is more than any bound this tool has previously stated, so a pass here measures the
+# 1000 ceiling and not the fixture being small. No --sweep and no lease are given on purpose: the only reason
+# this land is allowed is that the bound is now 1000.
+ck land-wide-ok ok env OWNER=laneA bash "$L" land wide1.rs
 
 echo "== 10. the ceiling still fires when lowered, and --sweep still overrides it =="
 reset

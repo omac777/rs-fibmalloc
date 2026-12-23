@@ -16,8 +16,9 @@
 #      capped at SET_MAX rows for the holder. The old rule was one file per worker, which made a change whose
 #      code, gate test, and prose all move together impossible to hold honestly: the lane either sat idle waiting
 #      to land a file it had already written, or edited the next file unclaimed, which is the failure the board
-#      exists to catch. The set stays small by two bounds, SET_MAX on the claim count and LAND_MAX_FILES on the
-#      commit (rule 3 and `land`), because what is being prevented is a silent wide sweep, not a coherent unit.
+#      exists to catch. Two bounds are recorded, SET_MAX on the claim count and LAND_MAX_FILES on the commit
+#      (rule 3 and `land`), both 1000 by the user's instruction. Neither is there to keep a set small: what is
+#      being prevented is a wide sweep that happens without a stated reason.
 #   2. Acquire before editing a tracked file. Refused while another lane holds the ball, and also refused if another
 #      worktree merely has the file dirty unclaimed, because the unannounced collision is the one that actually
 #      happened. If denied: wait, pull again, retry. Do not hand-merge and do not work around a denial by editing
@@ -30,8 +31,8 @@
 #      measured number instead of an assertion that a lane rebased onto current master.
 #   6. A wide change is possible but only COORDINATED: `lease <minutes> "<why>"` asks every other lane to drain
 #      first and is refused until they have, then expires on its own. `land` refuses a commit over
-#      LAND_MAX_FILES (default 10, overridable up to 100) unless a live lease is held or a --sweep reason is given,
-#      so a sweep cannot be silent. What the rule enforces now is the stated reason, not the size.
+#      LAND_MAX_FILES (default 1000, and an env override is capped at the same 1000) unless a live lease is held
+#      or a --sweep reason is given, so a sweep cannot be silent. What the rule enforces is the stated reason.
 #
 # THE BALL, which is the whole protocol and nothing more complicated is required (the user's formulation):
 #   1. pull            git pull, then `scripts/locks-sam.sh sync`      never start work from a stale base
@@ -102,10 +103,10 @@ LEASE=$DIR/lease.tsv
 LEASE_MAX_MIN=10
 
 # Bounds, both overridable by env, both clamped, both validated because they feed `[ -gt ]` and a non-numeric
-# value would make the comparison throw rather than decide. The ceiling was 3 for the whole history of this tool,
-# measured off this repo's own commit-size distribution (1 is the mode, 2-3 a normal feature+test+doc unit). The
-# user raised it: 10 is the working default so a code+gate-test+prose unit lands in one commit, and 100 is the
-# maximum an override can ask for, so no lane gets an unbounded ceiling by accident.
+# value would make the comparison throw rather than decide. Both ceilings are 1000, the number the user gave for
+# the file claim, and it is written ONCE per bound: the default and the clamp are the same 1000 so no smaller cap
+# sits behind the stated value. An env override still works and is still clamped, but its ceiling is 1000, so an
+# override can only ever lower a bound or state the same number, never raise it past what is written here.
 board_num() { # board_num <value> <default> <max> -> an integer in [0, max], never a failing comparison
   local v=${1:-} def=${2:-0} max=${3:-0}
   # Reject empty and non-digit outright. A junk value here would not merely be wrong, it would be inert: `[ -gt ]`
@@ -113,12 +114,13 @@ board_num() { # board_num <value> <default> <max> -> an integer in [0, max], nev
   # the guard it belongs to. Guards must fail closed.
   case $v in '' | *[!0-9]*) printf '%s' "$def"; return 0 ;; esac
   # Strip leading zeros by hand rather than by arithmetic or extglob, because the digit-count test below is what
-  # keeps a huge literal out of `[ -gt ]`, and `000...010` is 20 digits that mean ten. Without this a padded value
-  # would clamp upward, which fails open on the commit ceiling.
+  # keeps a huge literal out of `[ -gt ]`, and `000...01000` is a padded way to write the 1000 bound. Without this
+  # a padded value would look longer than max and clamp upward, which fails open on the commit ceiling.
   while [ ${#v} -gt 1 ] && [ "${v#0}" != "$v" ]; do v=${v#0}; done
   # Compared by digit count first, so no numeric parse happens on an unbounded literal: a 20-digit value makes
   # `[ -gt ]` fail outright, which is the same silent-disable as junk. Once the lengths are equal the value is
-  # within max's own magnitude, so arithmetic there is safe and exact (locale ordering would not be).
+  # within max's own magnitude, so arithmetic there is safe and exact (locale ordering would not be). This holds
+  # for a four-digit bound unchanged: `${#max}` is 4, so 1001 clamps by length and 1000 passes by value.
   if [ ${#v} -gt ${#max} ]; then
     printf '%s' "$max"
   elif [ "$v" -gt "$max" ]; then
@@ -129,11 +131,11 @@ board_num() { # board_num <value> <default> <max> -> an integer in [0, max], nev
 }
 # How many files the ball-holder may claim at once. This keeps the ball moving rather than capping the work: one
 # holder means no collision whatever the set size, so the count only stops a lane squatting on files while others
-# wait. Same default as the commit ceiling, so a whole claimed set fits in one commit.
-SET_MAX=$(board_num "${FIBMALLOC_LOCKS_SET_MAX:-}" 10 100)
-# How wide a commit may be before `land` demands a stated reason. Above it the change is a sweep and has to say so
-# in history, which is what this rule still enforces now that the size limit itself is generous.
-LAND_MAX_FILES=$(board_num "${FIBMALLOC_LOCKS_LAND_MAX:-}" 10 100)
+# wait. Same value as the commit ceiling, so a whole claimed set fits in one commit.
+SET_MAX=$(board_num "${FIBMALLOC_LOCKS_SET_MAX:-}" 1000 1000)
+# How wide a commit may be before `land` demands a stated reason. Past 1000 files the change is a sweep and has to
+# say so in history, which is what this rule enforces: the reason, not the size.
+LAND_MAX_FILES=$(board_num "${FIBMALLOC_LOCKS_LAND_MAX:-}" 1000 1000)
 
 lease_live() {
   # live lease as "owner<TAB>expires_epoch<TAB>reason", or non-zero if none; purges an expired one as a side effect
@@ -315,11 +317,9 @@ do_land() {
   [ -n "$path" ] || { echo "locks land: need <path>" >&2; return 2; }
 
   # THE ACTUAL ENFORCEMENT. A claim only serialises lanes that claim; it does nothing about the size of a commit,
-  # so `land` refuses to release a claim over a commit wider than LAND_MAX_FILES without a reason. The ceiling was
-  # 3, derived from this repo's own commit-size distribution, and it constrained legitimate work: a harness fix
-  # that moves the engine, its gate test, and three prose files together had to be split into landings that each
-  # handed the ball back for no safety gain. It is 10 now (override up to 100) by the user's instruction. What
-  # survives is the auditability rather than the size limit: past the ceiling a commit still needs `--sweep
+  # so `land` refuses to release a claim over a commit wider than LAND_MAX_FILES without a reason. The ceiling is
+  # 1000 files by the user's instruction, the same value as SET_MAX, so no claimed set can be too wide to land.
+  # What the rule enforces is the auditability rather than the size: past the ceiling a commit still needs `--sweep
   # "<reason>"` or a live lease, and the reason is written to history, so an override is recorded, not silent.
   # WHICH COMMIT GETS NAMED. This was HEAD, which made landing impossible in the ordinary case of committing
   # several groups and landing them in order: only the newest commit could be landed, so a lane that committed A
@@ -331,11 +331,13 @@ do_land() {
   # the path equals `rev` too. Hit twice in one session, on mutate.rs and on AGENTS.md.
   local rev; rev=$(git log -1 --format=%H -- "$path" 2>/dev/null)
   [ -n "$rev" ] || rev=$(git rev-parse HEAD 2>/dev/null || echo unknown)
-  # ATTRIBUTION. land used to record whatever HEAD happened to be, so a lane could batch-commit ten files and then
-  # land them one at a time, each land stamping the same wide commit, producing a ledger that looks sequenced and
-  # proves nothing. A land is only meaningful if the commit it names actually contains the path being released.
-  # Note what the fix does NOT restore: stamping one wide commit for ten files still passes this check, because the
-  # commit really does contain each path. What stops that batch is the width ceiling below, not attribution.
+  # ATTRIBUTION. land used to record whatever HEAD happened to be, so a lane could batch-commit a set of files and
+  # then land them one at a time, each land stamping the same wide commit, producing a ledger that looks sequenced
+  # and proves nothing. A land is only meaningful if the commit it names actually contains the path being released.
+  # Note what the fix does NOT restore: stamping one wide commit for a whole set still passes this check, because
+  # the commit really does contain each path. What is left to discourage that is the width ceiling below, and state
+  # the limit honestly: at LAND_MAX_FILES of 1000 a set anyone would plausibly claim fits under it, so the ceiling
+  # only bites on an enormous commit. Within it, the ball is what serialises lanes, not the file count.
   if ! git show --pretty=format: --name-only "$rev" 2>/dev/null | grep -qxF "$path"; then
     echo "locks: REFUSED - $(short "$rev") does not touch $path, so landing it would record a false sequence." >&2
     echo "  Either commit $path first, or if it genuinely needed no change, use 'release $path'." >&2
