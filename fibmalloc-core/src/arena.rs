@@ -380,7 +380,7 @@ pub unsafe fn remember_hint(hints: &mut HintTable, p: *const u8, r: NonNull<Run>
 ///
 /// The definition is in micron, `memory/allocation/kmemory.hpp:22`, which is *not* vendored in this tree: it
 /// is read from a scratch checkout (`~/.jcode/scratch/fib-src-sam/micron-sam`, commit `e9d603da`, whose
-/// `version.hpp:14` sets `MICRON_ABI == 9` and so satisfies fibmalloc's `static_assert(MICRON_ABI == 9)` at
+/// `version.hpp:14` sets MICRON_ABI == 9 and so satisfies fibmalloc's static_assert(MICRON_ABI == 9) at
 /// `version.hpp:47`). `docs-sam/fibmalloc-micron-dependency-sam.md:57` records the same signature
 /// independently, and §5 of that document carries the matching measured row. Citing a non-vendored file is the
 /// one place this module steps outside `arena.hpp`, and it is flagged rather than hidden because a permanent
@@ -538,7 +538,7 @@ impl ValueInitialised for Window {
 // site. `runs.rs` still needs no `Direct::new`, because the type has no reason to encode a step that belongs
 // to arena - which is why any such impl belongs here rather than there.
 //
-// Still open, and not settled by an impl: `cache_bin` is `usize` (`runs.rs:565`) where the C++ is `unsigned`
+// Still open, and not settled by an impl: `cache_bin` is `usize` (`runs.rs:565`) where the C++ is unsigned
 // (`fib_runs.hpp:311`, 4 bytes), a width divergence inside a struct the arena obtains from
 // `metadata<__fib_direct>()` (`:642`) and unmaps by `sizeof(*d)` (`:885`), so it feeds a `munmap` length.
 // Every Rust site uses the Rust size, which keeps it self-consistent: a fidelity gap, not a defect.
@@ -591,7 +591,7 @@ impl ValueInitialised for Direct {
 /// # `__fib_map`, not `va::carve`
 ///
 /// `__fib_map` (`fib_region.hpp:26`-`:31`) is a bare anonymous `mmap`; `__fib_unmap` (`:32`-`:36`) is its
-/// `munmap`. The plan is wrong on this line - `docs-sam/fibmalloc-arena-plan-sam.md:109` and `:229` both say
+/// munmap. The plan is wrong on this line - `docs-sam/fibmalloc-arena-plan-sam.md:109` and `:229` both say
 /// "over `va::carve`" - and carving would be wrong in the direction that matters: a `Window` is itself about
 /// 2 MiB, so carving one takes a whole reservation granule *plus* the commit pass, and puts the metadata inside
 /// the region `va::release` treats as reclaimable window capacity. Upstream keeps these objects deliberately
@@ -700,7 +700,7 @@ pub(crate) fn metadata<T: ValueInitialised>() -> Option<NonNull<T>> {
 /// The arena's state: every member of `__arena` except the gate.
 ///
 /// `:26`-`:87`, field for field, in declaration order, so a later offset comparison lines up with the C++
-/// (the convention `runs.rs:289` states for `Run`). Upstream keeps all of this private - `class` at `:23`, with
+/// (the convention `runs.rs:289` states for Run). Upstream keeps all of this private - class at `:23`, with
 /// `public:` only at `:858` and `:1480` - and uses the `__fib_gate::owner` scope as the access mechanism. The
 /// Rust equivalent is `pub` within a `pub(crate)` module plus the token: accessors over raw links would add
 /// noise without adding safety, which is the same call `runs.rs` made for `Window`'s list links.
@@ -716,8 +716,8 @@ pub(crate) fn metadata<T: ValueInitialised>() -> Option<NonNull<T>> {
 ///
 /// # Representation
 ///
-/// `Arena` is `#[repr(C)]` but the *embedded* types are not: `Region` (`region.rs:66`), `Run`/`Window`/
-/// `Deferred`/`Direct` (`runs.rs`), `SpinLock` (`sync.rs:31`) and `Inventory` carry no `repr` attribute, so
+/// `Arena` is `#[repr(C)]` but the *embedded* types are not: `Region` (`region.rs:66`), Run/Window/
+/// Deferred/Direct (`runs.rs`), `SpinLock` (`sync.rs:31`) and Inventory carry no repr attribute, so
 /// their fields are in the C++ order but in a compiler-chosen layout. That makes `Arena`'s field order and its
 /// total size meaningful and its interior offsets *not* comparable byte-for-byte with the C++ struct, even
 /// though `arena.hpp`'s own `static_assert`s are on `__fib_window`/`__fib_direct`. Recorded here because
@@ -754,7 +754,7 @@ pub struct ArenaState {
     /// arenas are handed out behind `NonNull` and why this is not a `Vec`.
     pub inventory: Inventory,
 
-    /// `:29`. `u32`, matching `unsigned`. This is *not* `FibTree::mask()` (`tree.rs:111`, a `u16`): that one is
+    /// `:29`. `u32`, matching unsigned. This is *not* `FibTree::mask()` (`tree.rs:111`, a `u16`): that one is
     /// a single window's own free-list mask, this one is the arena's aggregate over all windows. `sync_ranks`
     /// (`:113`-`:133`) takes both (`:113`: `previous`, `current` are the window's masks) and derives the arena's
     /// from the diff, so conflating the two would corrupt one through the other. `reserve_run` reads it as a rank
@@ -923,7 +923,7 @@ pub struct ArenaState {
     /// `:78` `__fib_magazine<__fib_run_batch> recent[__fib_classes_by_size.count]{}`: per-capacity run caches.
     ///
     /// Length is [`crate::runs::CLASS_MAGAZINES`] (`runs.rs:102`), computed from the class table as last-entry
-    /// magazine index + 1 (`runs.rs:143`-`:148`) - **not** `FIB_CLASSES`. The two differ (25 vs 129) and using
+    /// magazine index + 1 (`runs.rs:143`-`:148`) - **not** FIB_CLASSES. The two differ (25 vs 129) and using
     /// 129 would add roughly 120 KB per arena, since each [`crate::runs::StackMagazine`] is `MAGAZINE_DEPTH`
     /// triples of a pointer, a `NonNull<Run>` and a `u32`.
     ///
@@ -1017,7 +1017,7 @@ impl ArenaState {
             hot: HotSlot::default(),
             hints: HintTable::new(),
             // `const { ... }` rather than a plain repeat expression: `StackMagazine` is not `Copy`
-            // (`runs.rs:613`), and an array repeat needs either `Copy` or a const block.
+            // (`runs.rs:613`), and an array repeat needs either Copy or a const block.
             recent: [const { Magazine::new() }; crate::runs::CLASS_MAGAZINES],
             inbox: MpscFreeQueue::new(),
             pending: AtomicUsize::new(0),
@@ -1250,7 +1250,7 @@ impl ArenaState {
         // Plan §6 hazard `:147`, as the lane doc requires: name the caller bug rather than clamp the index away.
         // A `min(next_layout, 3)` would silently serve a rank no shape can provide. The scan below is known to
         // terminate because of this bound, and that is measured, not assumed: `LAYOUTS` max_ranks are 5, 8, 11,
-        // 12 (`topology_test.rs:293`) and `MAX_RANK` is 12, so index 3 always satisfies the comparison. Without
+        // 12 (`topology_test.rs:293`) and MAX_RANK is 12, so index 3 always satisfies the comparison. Without
         // the bound a debug build aborts here and a release build panics on the `LAYOUTS[4]` index; upstream
         // would read past a 4-entry table in silence - see the deviations note above for that divergence.
         debug_assert!(
@@ -1324,7 +1324,7 @@ impl ArenaState {
                 // `:157`-`:159`: move the region in, clear the spare, and count the whole window as touched -
                 // the pages are populated, which is the only reason this arm exists. Field-by-field rather than
                 // `win.region = self.spare`, because `frozen` is an `AtomicBool` (it must stay readable from a
-                // foreign thread, `region.rs:83`) and `Region` is therefore not `Copy`; `Clone` would also need
+                // foreign thread, `region.rs:83`) and Region is therefore not Copy; Clone would also need
                 // a borrow of `self.spare` that outlives the write to `win.region`.
                 win.region.base = self.spare.base;
                 win.region.bytes = self.spare.bytes;
@@ -1344,7 +1344,7 @@ impl ArenaState {
                 false,
             ) {
                 // `:160`-`:163`: hand the *unused* object to the idle list. `back` writes `out` only on success
-                // (`region.rs:414`), so the window is still the all-zero object phase 1 created and `next` is
+                // (`region.rs:414`), so the window is still the all-zero object phase 1 created and next is
                 // null-or-whatever, which the two lines below overwrite anyway.
                 // SAFETY: `w` is live and on no other list - either freshly mapped, or popped off `idle_window`
                 // above and not yet pushed back.
@@ -2064,7 +2064,7 @@ impl ArenaState {
     ///    see an index whose node has already rejoined the free lists. Release ordering kept.
     /// 3. **mask read before, mask read after** (`:421`-`:424`). `sync_ranks` diffing the two is
     ///    precisely how a rank appears or vanishes from `ranks[]`. Same before/after pair as
-    ///    `prepare_window` at `:195` (landed at `arena.rs:1503`).
+    ///    prepare_window at `:195` (landed at `arena.rs:1503`).
     ///
     /// # Deviations, 1-3 forced by Rust, 4 forced by a stronger invariant
     ///
@@ -2081,7 +2081,7 @@ impl ArenaState {
     ///    `!w.frozen` (`:422`-`:425`). Our [`crate::tree::FibTree::release`] takes
     ///    `Option<&mut Inventory>` and `check_inv` (`tree.rs:216`) asserts `inv.is_some() == tracked`, so
     ///    the argument has to agree with the tree's own state or the assert trips. [`crate::tree::FibTree::tracked`]
-    ///    is public (`tree.rs:141`), so this reads it directly instead of inferring it - `frozen` is used
+    ///    is public (`tree.rs:141`), so this reads it directly instead of inferring it - frozen is used
     ///    only where upstream uses it, for the sync, the credit and the discard test.
     ///
     ///    The two do coincide, and that is a proved property rather than a hope: `untrack_window` has
@@ -2134,7 +2134,7 @@ impl ArenaState {
     ///   mutable borrows of one allocation: the caller could not write it, and a raw-pointer version would
     ///   be a stacked-borrows violation on top of the tree writes this function performs.
     /// - **`r.window` is written only on the grant path** in this port (`runs.rs:294`, assigned by
-    ///   [`Self::reserve_run`] at `arena.rs:3124` and never cleared), so it is `None` for an un-granted page and
+    ///   [`Self::reserve_run`] at `arena.rs:3124` and never cleared), so it is None for an un-granted page and
     ///   cannot say whether a set one is still live. Reading it would panic or be uninformative, in code that
     ///   looks correct.
     ///
@@ -2262,7 +2262,7 @@ impl ArenaState {
             // address across this call - the property `arena.rs:1491` records as the reason
             // `ArenaState` must never move, and the same borrow `prepare_window` hands to `track` at
             // `arena.rs:1496`. `w.tree` is a separate allocation, so `w` and `self.inventory` are not two
-            // borrows of one object; see deviation 2 on `prepare_window` (`arena.rs:1213`).
+            // borrows of one object; see deviation 2 on prepare_window (`arena.rs:1213`).
             w.tree.release(Some(&mut self.inventory), node_id);
         } else {
             w.tree.release(None, node_id);
@@ -2312,7 +2312,7 @@ impl ArenaState {
         // reclaiming its pages is the whole point of freezing it.
         if discard_idle && w.runs_in_use == 0 && (frozen || self.window_count > WINDOW_LIMIT) {
             // SAFETY: `w` is a live window linked in `self.windows`, which is the same precondition
-            // `discard_window` states at `arena.rs:1700`-`:1704`; the caller reached `r` through it.
+            // discard_window states at `arena.rs:1700`-`:1704`; the caller reached r through it.
             // No borrow of `r` survives to here - `r.node` above was the last touch.
             unsafe { self.discard_window(w, true) };
         }
@@ -2410,7 +2410,7 @@ impl ArenaState {
     pub(crate) fn evict(&mut self, w: &mut Window, whole: bool, first: usize, end: usize) {
         // `:1223`. The whole form takes the window's own extent and discards the caller's `end`.
         // `w.layout` is only ever assigned a `next_layout` that cleared the ladder bound in
-        // `prepare_window` (`arena.rs:1295`), so the index is in range for any live window; the guard keeps
+        // prepare_window (`arena.rs:1295`), so the index is in range for any live window; the guard keeps
         // a hand-built or corrupted window from panicking inside a teardown path.
         let end = if whole {
             LAYOUTS.get(w.layout).map_or(FIB_UNITS, |l| usize::from(l.pages))
@@ -2474,7 +2474,7 @@ impl ArenaState {
 
         // `:1235`-`:1236`. Upstream writes `if constexpr ( hot_enabled && Whole )`; `HOT_ENABLED` is a
         // compile-time constant here too and the file's precedent for that shape is `if const { ... }`
-        // (`arena.rs:1307`), but `whole` is a runtime value, so the pair is a plain `&&`. A whole-window
+        // (`arena.rs:1307`), but whole is a runtime value, so the pair is a plain `&&`. A whole-window
         // eviction purges the *entire* hint table, including entries naming runs in other windows: the
         // table stores a page tag and a run pointer and nothing that identifies a window, so it cannot
         // say which hints are stale. Dropping them all is the conservative direction - losing a hint
@@ -2483,7 +2483,7 @@ impl ArenaState {
             self.hints.clear_all();
         }
 
-        // `:1237`. `Magazine::evict` takes `impl Fn` by value (`runs.rs:715`), so `classify` is moved into
+        // `:1237`. `Magazine::evict` takes `impl Fn` by value (`runs.rs:715`), so classify is moved into
         // each magazine rather than borrowed; it is `Copy` - it captures only integers and one pointer - which
         // is what lets the same closure serve every magazine and still be live for the passes below.
         //
@@ -2501,7 +2501,7 @@ impl ArenaState {
         // them before calling `unlink_run`, because that call clears `listed` and nulls both links
         // (`arena.rs:1847`-`:1849`). C++ has the same exposure and dodges it by hoisting the rank only.
         // Tripwire for the interim deviation above, not a correctness check for this function. `reserve_run`
-        // now writes the field (`arena.rs:3124`), so this is live: any run that reaches `evict` carrying a
+        // now writes the field (`arena.rs:3124`), so this is live: any run that reaches evict carrying a
         // `window` other than the one whose array holds it fires here, rather than leaving slot containment
         // and `r.window == &w` (`:1225`) quietly disagreeing until teardown. Runs that never went through
         // `reserve_run` are still `None`, which the `is_none()` arm accepts - that is the population the
@@ -2643,7 +2643,7 @@ impl ArenaState {
         // longer appears in `w.runs` anywhere the walk could find it.
         //
         // A null `ptr` survives, and that is correct rather than a miss: `wrapping_sub` against a non-null
-        // `base` yields a huge offset, so an empty entry (`Chunk::EMPTY`, `arena.rs:433`) is not "stale".
+        // base yields a huge offset, so an empty entry (`Chunk::EMPTY`, `arena.rs:433`) is not "stale".
         // Clearing empty entries too would be harmless but would also be a different function.
         //
         // The partial form leaves every memo alone, upstream's choice under `if constexpr ( Whole )`, and
@@ -2756,7 +2756,7 @@ impl ArenaState {
         // `:1331`. Upstream's default `recycle = true` is not hidden here; the caller states it.
         //
         // SAFETY: the caller guarantees `w` is a live window currently linked in `self.windows`, which is
-        // the precondition `discard_window` states (`arena.rs:1700`-`:1704`) and this function forwards
+        // the precondition discard_window states (`arena.rs:1700`-`:1704`) and this function forwards
         // unchanged. Nothing above can invalidate it: `evict` removes references to the window's *runs*,
         // never the window's own link in the list.
         unsafe { self.discard_window(w, recycle) };
@@ -2903,7 +2903,7 @@ impl ArenaState {
     /// `*victim->window` (`:403`). This port's [`Self::release_run`] takes the window as an argument, so the
     /// walk has to *find* it: each parked list spans every window, so `parked[i]` holds runs from arbitrary
     /// windows and the containing window must be located before the release. Containment is derived the same
-    /// way `evict` derives it (`arena.rs:2430`-`:2436`), from the run array's base address and stride,
+    /// way evict derives it (`arena.rs:2430`-`:2436`), from the run array's base address and stride,
     /// rather than from the field.
     ///
     /// *Which parked run is the victim.* `parked[i]` is a plain `__fib_run *` head with no dummy node
@@ -2919,7 +2919,7 @@ impl ArenaState {
     /// rather than assumed.
     ///
     /// *Out-of-range `rank`.* Upstream indexes `parked[i]` and `nodes[id].rank`-derived sizes with no bound
-    /// check, so a `rank` above `MAX_RANK` is undefined behaviour. `take` already refuses it (`tree.rs:337`
+    /// check, so a `rank` above `max_rank` is undefined behaviour. `take` already refuses it (`tree.rs:337`
     /// returns `FIB_NIL`), so the loop at `:315` is the only live risk: `prepare_window` would map windows
     /// forever for a rank no layout can hold. The guard is a `debug_assert` plus the ladder's own bound
     /// rather than a new failure mode, because every in-tree caller derives `rank` from a layout's
@@ -3142,8 +3142,8 @@ impl ArenaState {
         Self::account(&self.free_pages, free - units);
 
         // `:336`-`:337`, `if constexpr ( !__default_persistent_mode ) if ( provisioned )`. `PERSISTENT_MODE`
-        // is false on this profile (`config.rs:265`), so the outer test reduces to `provisioned`, which is a
-        // runtime flag set by `boot` (`arena.rs:888`). The order is upstream's and it matters: `advance_window`
+        // is false on this profile (`config.rs:265`), so the outer test reduces to provisioned, which is a
+        // runtime flag set by boot (`arena.rs:888`). The order is upstream's and it matters: advance_window
         // reads `w.pages_in_use`, and `:334` has just raised it, so a call before the increment would project
         // a window as less committed than it is and provision more sheets than needed.
         if !PERSISTENT_MODE && self.provisioned {
@@ -3163,7 +3163,7 @@ impl ArenaState {
     // `docs-sam/fibmalloc-arena-lane-sam.md` section 2 item 4: `take_parked` is the only consumer of
     // a parked run and it reaches `spill_hot` -> `store_slot` -> `vacate_slot`, so those three come
     // with it to close the dependency chain inside one build step rather than leaving a `TODO(U4)`
-    // hole in the middle of U3. `store_slot` bottoms out in `Magazine::put` (`runs.rs:677`, already
+    // hole in the middle of U3. store_slot bottoms out in `Magazine::put` (`runs.rs:677`, already
     // shipped) and `vacate_slot` in `release_run`/`list_run` (both already landed above), so nothing
     // new state is introduced; the only new field reads are `r.magazine`, `r.used`, `r.retired`,
     // `r.vacant_bits` and `r.window`, all U1 storage.
@@ -3223,7 +3223,7 @@ impl ArenaState {
     /// One line of substance. `Magazine::put` returns false when the pile is full, and that refusal
     /// is the whole condition: a full magazine means the slot is not cheaply cacheable, so it goes
     /// back to the run's own vacancy bitmap instead. The index is `r.magazine`, a raw `u8`
-    /// (`runs.rs:327`) against a `CLASS_MAGAZINES`-entry array; an out-of-range magazine cannot index
+    /// (`runs.rs:327`) against a CLASS_MAGAZINES-entry array; an out-of-range magazine cannot index
     /// `recent`, so the put is skipped and the slot is vacated, which is the correct handling for a
     /// run with no magazine rather than a fold onto a neighbouring class.
     #[cfg_attr(
@@ -3332,7 +3332,7 @@ impl ArenaState {
     /// `store_slot` -> `vacate_slot` -> `release_run` chain that tests `hot.run == &r` (`:416`) sees
     /// it already cleared. Reading the slot from the copied `item` keeps that invariant true even
     /// though `store_slot` takes the run mutably. The reset is `HotSlot::default()`, the same whole
-    /// `hot = {}` assignment `release_run` uses (`arena.rs:2219`).
+    /// hot = {} assignment release_run uses (`arena.rs:2219`).
     #[cfg_attr(
         not(test),
         allow(
@@ -3609,7 +3609,7 @@ impl ArenaState {
         // no other borrow of it is held. Each reborrow below ends before the next `&mut self` call,
         // and window memory cannot alias `ArenaState` (the standing `release_run` argument).
         let r = unsafe { rp.as_mut() };
-        // `:441`. The *node's* rank again, matching `reserve_run`'s choice at `arena.rs:3105`-`:3107`
+        // `:441`. The *node's* rank again, matching reserve_run's choice at `arena.rs:3105`-`:3107`
         // for the same reason: the tree's record is what has to agree with the released span.
         // Deviation 4: neither lookup can fail for a run `reserve_run` just handed back - it wrote
         // `r.node` from `tree::take` and `r.rank` from the requested rank, which `take` honours
@@ -4047,13 +4047,13 @@ impl ArenaState {
         // other borrow of it is held. Each reborrow below ends before the next `&mut self` call, for
         // the standing reason that window memory cannot alias `ArenaState`.
         let r = unsafe { rp.as_mut() };
-        // `:582`-`:584`. `reserve_run` value-initialised the run (`arena.rs:3123`), so these are the
+        // `:582`-`:584`. reserve_run value-initialised the run (`arena.rs:3123`), so these are the
         // only fields a whole grant needs; `tier` comes from the *requested size*, not the extent,
         // which is why the caller's `size` argument exists at all.
         r.capacity = capacity;
         r.slots = 1;
         r.tier = crate::runs::tier(size);
-        // `:585`. Load-add-store through `account`, as `new_small` does at `arena.rs:3668`. The tier
+        // `:585`. Load-add-store through `account`, as new_small does at `arena.rs:3668`. The tier
         // is clamped because `r.tier` is derived from this function's `size` argument, not from the
         // table, so it is the one value here a caller could push out of range.
         let tier = usize::from(r.tier).min(self.tier_bytes.len() - 1);
@@ -4285,7 +4285,7 @@ impl ArenaState {
     ///
     /// 1. `rank` is bounds-checked before `parked_count` is indexed and before [`Self::park`] runs.
     ///    Upstream indexes with the raw `u8` (`:564`), which for a corrupted rank byte reads up to
-    ///    243 bytes past a [`RANK_COUNT`]-entry array (13 entries of `u32`, `topology.rs:218`). `park`
+    ///    243 bytes past a [`RANK_COUNT`]-entry array (13 entries of u32, `topology.rs:218`). park
     ///    does refuse an out-of-range rank (`arena.rs:2005`), but that check runs after `:565` has
     ///    already read `parked_count[rank]`, so it cannot cover this site. Such a run is refused
     ///    rather than parked.
@@ -4993,7 +4993,7 @@ impl ArenaState {
     /// own doc (`arena.rs:2034`). `Self::release_run_for` is the bridge that recovers both from a
     /// run that has no page in hand: it reads `r.window` and `nodes[r.node].start`. It was written
     /// for exactly this call site - the release-run doc names `quarantine_run` (`arena.rs:2144`) -
-    /// and `vacate_slot` already reaches `release_run` through it (`arena.rs:3307`), so the shape is
+    /// and vacate_slot already reaches release_run through it (`arena.rs:3307`), so the shape is
     /// established, not new here.
     ///
     /// # Deviations
@@ -7093,7 +7093,7 @@ impl Arena {
     ///    a check.
     /// 4. **The `if constexpr ( __default_redzone )` body is not transcribed.** `REDZONE` is `false` on this
     ///    profile and `config.rs:402` asserts it, so the arm cannot be taken. The guard is kept and its body
-    ///    is an `unreachable!`, the shape used for `OOM_ENABLE` (`arena.rs:6570`) and `LAUNDER`
+    ///    is an unreachable!, the shape used for `OOM_ENABLE` (`arena.rs:6570`) and LAUNDER
     ///    (`arena.rs:6754`); the choice between those two bodies is not arbitrary. Unlike `LAUNDER`, dropping
     ///    this one cannot change behaviour, because everything after it in the arm is `return p` (`:1209`), so
     ///    a fall-through and an abort would both reach `p`.
@@ -7117,7 +7117,7 @@ impl Arena {
     ///
     ///    The consequence is one window, not a general hole: between `push` returning `fresh` and the
     ///    `release` of `p`, no token is held. Each end of that window is individually consistent, because
-    ///    `push`'s mutations are committed before its own token drops (`arena.rs:6902`) and `release`'s begin
+    ///    push's mutations are committed before its own token drops (`arena.rs:6902`) and release's begin
     ///    after the next one is taken, so a foreign `Exclusive` handed off in the window sees an arena whose
     ///    metadata is mid-nothing, and sees `p` still live, which is the pre-resize state. What is *not*
     ///    atomic is the pair (grant new, free old): a borrow can be granted between them, which upstream's
@@ -7176,7 +7176,7 @@ impl Arena {
                     "resize: redzone rewrite is dead on this profile; config.rs:402 asserts !REDZONE"
                 );
             }
-            // `:1209`, minus the `ABC_DOCTOR` call (`config.rs:401` asserts `!DOCTOR`). The in-place arm is
+            // `:1209`, minus the ABC_DOCTOR call (`config.rs:401` asserts `!DOCTOR`). The in-place arm is
             // the whole point of the function: the pointer and the contents are unchanged, and the caller
             // now has `n` usable bytes of an `old`-byte block.
             return p;
