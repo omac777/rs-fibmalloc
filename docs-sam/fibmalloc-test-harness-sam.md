@@ -190,3 +190,76 @@ worktree): `acquire <path> [note]`, `release [<path>]`, `list`, `conflicts`. Own
 directory name, overridable with `OWNER=<name>`. It is advisory but load-bearing: two agents editing
 `arena.rs` at once produced a lost review in this project's history. A worker report that does not paste its
 `LOCKED:` line and board row does not have a claim.
+
+## Crust and ABI test authoring (added 2026-12-23)
+
+Three integration binaries under `fibmalloc/tests` were written across `0797855`..`a77967c`, and eight things were
+learned while doing it. Every line coordinate below was read back from the file in the session that wrote this section,
+and each cited line contains the expression it is offered as a witness for.
+
+- **`GlobalAlloc` has no `realloc_zeroed` on this toolchain.** Measured by compile-only probe against
+  `rustc 1.103.0-nightly (bd0fb336e 2026-12-21)`: a file calling `GlobalAlloc::realloc_zeroed` fails with E0782 while
+  the byte-identical file calling `realloc` builds clean. The four members the trait does have are the ones our impl
+  provides: `alloc` at `fibmalloc/src/lib.rs:666`, `dealloc` at `fibmalloc/src/lib.rs:670`, `realloc` at
+  `fibmalloc/src/lib.rs:678`, `alloc_zeroed` at `fibmalloc/src/lib.rs:694`. So a zeroed-growth promise cannot be made
+  through the global allocator at all: no path in the `realloc` family zeroes (`write_bytes` appears in the
+  alloc-side helpers only), and the reachable spelling is `alloc_zeroed` for the new size plus a copy of the kept
+  prefix. Do not write a test or a doc asserting otherwise.
+
+- **An inherent method shadows the trait method, so the trait call has to be qualified.** `impl Allocator` defines
+  inherent `alloc` (`fibmalloc/src/lib.rs:549`), inherent `alloc_zeroed` (`fibmalloc/src/lib.rs:555`), inherent
+  `dealloc` (`fibmalloc/src/lib.rs:576`) and inherent `realloc` (`fibmalloc/src/lib.rs:604`), where the inherent
+  `realloc` takes `new: Layout` and the trait one takes `new_size: usize`. A plain
+  `Allocator::realloc(..)` therefore tests a *different function* than the one `std` calls, silently. The expression
+  form is the only way to reach the trait: `GlobalAlloc::realloc(&ALLOC, p, layout, new_size)`, as used at
+  `fibmalloc/tests/global_allocator_sam.rs:262`.
+
+- **One test binary is one process, so a coarse allocator mutation can kill the harness instead of the test.** The
+  global-allocator suite installs the allocator at file scope (`fibmalloc/tests/global_allocator_sam.rs:13`), which
+  routes libtest's own `String` and `Vec` traffic through the mutated code. A whole-function mutation - `alloc_zeroed`
+  delegating to `alloc`, or `realloc` dropping the copy - can abort during setup or while the report is printed, and
+  the failure then names no assertion and reads like an infrastructure fault. Mutate one token at a time, and require
+  the panic message to be the intended one before recording a kill.
+
+- **A zeroing test must dirty the extent it recycles, or it can pass for free.** Freshly mapped pages already read
+  zero, so "every byte is 0" on a brand-new grant is vacuous; the first draft of one such test survived a mutation that
+  removed the zeroing entirely. The witnesses that hold do it in sequence: `fibmalloc/tests/abi_interpose_sam.rs:791`
+  writes `0xA5` across the block, the block is freed, `fibmalloc/tests/abi_interpose_sam.rs:793` re-requests the same
+  shape, and the assert message reports whether the reuse actually happened. Keep the reuse in the message, because a
+  later edit that stops recycling turns the test green-but-weak rather than red.
+
+- **`cfree` is not exported by this host's glibc.** `nm -D --defined-only /lib64/lp64d/libc.so.6` returns no match,
+  so declaring it in the test's `unsafe extern "C"` block makes the *test binary* fail to link - which looks like a
+  defect in the ABI crate and is not. Resolving it by lookup instead (`fibmalloc/tests/abi_interpose_sam.rs:631`) is
+  both buildable and a stronger claim: it shows the preloaded artifact answers a real symbol lookup.
+
+- **The ABI crate cannot be unit-tested in place.** `fibmalloc-abi/Cargo.toml:16` declares
+  `crate-type = ["staticlib", "cdylib"]` and `:20` sets `test = false`, and the comment between them gives the reason:
+  compiling that source as a test binary installs strong `malloc`/`free` in the process running the suite, so the
+  harness allocator is replaced by the code under test. Coverage therefore links the built artifact and drives a child
+  process under `LD_PRELOAD`, gated on a marker env var so that a plain `cargo test` cannot report interposition when
+  nothing was preloaded.
+
+- **An ABI mutation is only evidence if the artifact is newer than the source.** Rebuild the shared object and check
+  the mtime ordering against `fibmalloc-abi/src/lib.rs` before reading a survivor as an equivalence - a stale
+  `.so` made a killed mutant look alive in this lane. Build into a scratch `CARGO_TARGET_DIR` so another lane's timing
+  run is not moved, and restore the source in the same command that reads the result, confirming the md5 against a
+  saved copy and that `git status` is clean for that path.
+
+- **Discriminating inputs are chosen by what the arithmetic folds to, not by what looks extreme.** Three from this
+  cycle. `calloc(usize::MAX, 2)` passes vacuously against a wrapping multiply, because `MAX - 1` is still far too large
+  to allocate and the implementation refuses it for the wrong reason; `calloc(2^32, 2^32)` wraps to exactly 0, which
+  the size clamp then turns into a live block, so only the second separates a checked multiply from any other
+  arithmetic. `pvalloc` at the top of the address space is the `checked_add` probe for the same reason: a wrapping
+  round-up folds to 0 and the clamp resurrects it. And `valloc` versus `pvalloc` needs a *strict* inequality on usable
+  size, measured at 4096 against 8192 for a 1025-byte request, because "at least a page" is true of both and therefore
+  cannot fail.
+
+Two alignment guards remain documented as equivalences rather than gaps, and the mechanism is recorded so a future
+survivor is not misread as missing coverage: removing either the zero test or the power-of-two test from
+`aligned_alloc` or `memalign` leaves every assertion passing, because the shared helper builds a layout at
+`fibmalloc-abi/src/lib.rs:129` and `from_size_align` there rejects the same inputs through the same error path. The
+third arm in `posix_memalign`, the multiple-of-pointer-size test at `fibmalloc-abi/src/lib.rs:333`, is *not*
+equivalent, since a layout of alignment 4 is well-formed: its witness is the `rc == 22` assertion a few lines after the
+sub-pointer call in the child body, and it was verified by deleting that arm and observing both the child's panic and
+the parent test's FAILED status.
