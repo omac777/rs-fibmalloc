@@ -64,7 +64,7 @@ The front page is purpose and progress. Everything else is a focused document, a
 | You want | Read |
 |---|---|
 | **Usage**: what a caller can do today, code shape, what is unusable | [`docs-sam/fibmalloc-usage-sam.md`](docs-sam/fibmalloc-usage-sam.md) |
-| **Build**: toolchain pins, the two-workspace rule, target dirs, features, flags | [`docs-sam/fibmalloc-build-sam.md`](docs-sam/fibmalloc-build-sam.md) |
+| **Build**: toolchain pins, the two-workspace rule, target dirs, features, flags, cargo-only coverage | [`docs-sam/fibmalloc-build-sam.md`](docs-sam/fibmalloc-build-sam.md), [`docs-sam/fibmalloc-coverage-faq-sam.md`](docs-sam/fibmalloc-coverage-faq-sam.md) |
 | **Test harness and gates**: the four test targets, `run-gates-sam.sh`, feature profiles, the slice suite, the lock board, the open defect | [`docs-sam/fibmalloc-test-harness-sam.md`](docs-sam/fibmalloc-test-harness-sam.md) |
 | **Implementation status detail**: phase/unit accounting, what landed and what did not, measured counts | [`docs-sam/fibmalloc-implementation-status-sam.md`](docs-sam/fibmalloc-implementation-status-sam.md) |
 | **Citation runs, gate cost, provenance**: which binaries check which coordinates, what the Rust rewrite bought, upstream revision anchors | [`docs-sam/citation-runs-sam.md`](docs-sam/citation-runs-sam.md) |
@@ -76,13 +76,13 @@ The front page is purpose and progress. Everything else is a focused document, a
 
 ```sh
 cd rs-fibmalloc                      # this repo, inside the workspace
-export CARGO_TARGET_DIR=/mnt/rust-ramdisk/target-fibmalloc-sam
-mitts build --release
-mitts test --offline --release --test uc_slice_test -v   # the user-scenario slice
-MITTS=/path/to/patched/mitts ./scripts/run-gates-sam.sh  # the full gate pipeline
+cargo build --release                # wild + RVA22 + instrument-coverage come from .cargo/config.toml
+cargo test                           # debug suite; RUST_TEST_THREADS=1 comes from [env] too
+cargo test --offline --release --test uc_slice_test   # the user-scenario slice
+./scripts/run-gates-sam.sh           # full gate pipeline; still mitts-backed, conversion pending (see below)
 ```
 
-`fibmalloc-core` depends on `libc` and nothing else; `mitts tree -p fibmalloc-core` must print `libc` alone.
+`fibmalloc-core` depends on `libc` and nothing else; `cargo tree -p fibmalloc-core --depth 1` must print `libc` alone.
 
 ## Unsafe boundary, in one view
 

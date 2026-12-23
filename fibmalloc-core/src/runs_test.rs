@@ -114,14 +114,25 @@ fn tiers_use_asymmetric_comparisons() {
 
 /// The erased config-dependent members. If redzones or scrubbing are ever enabled these stop being true, and
 /// that is the point of asserting them: the model is tied to the profile it was derived from.
+///
+/// Both `put` methods are called here as well as both `get` methods. Coverage counts an entry only when it is
+/// entered, and `Claims::put` had no caller anywhere in the repository: its own definition was the single
+/// occurrence, so the getter being exercised said nothing about the setter being reachable. The pair is asserted
+/// together because that is the claim worth pinning - on a zero-sized type a `put` cannot record a size, so a
+/// later `get` still reads 0. If a future profile gives these members storage, this is the assertion that has to
+/// change, which is the failure mode that makes it worth having.
 #[test]
 fn lengths_and_claims_are_empty_in_this_profile() {
     assert_eq!(size_of::<Lengths>(), 0);
     assert_eq!(size_of::<Claims>(), 0);
-    let l = Lengths;
+    let mut l = Lengths;
     assert_eq!(l.get(7, 96), 96, "without redzones capacity is the length");
-    let c = Claims;
+    l.put(7, 96);
+    assert_eq!(l.get(7, 96), 96, "a put cannot shorten the capacity a zero-sized Lengths reports");
+    let mut c = Claims;
     assert_eq!(c.get(0), 0);
+    c.put(0, 4096);
+    assert_eq!(c.get(0), 0, "a zero-sized Claims cannot hold the 4096 it was told to claim");
 }
 
 // ---------------------------------------------------------------------------

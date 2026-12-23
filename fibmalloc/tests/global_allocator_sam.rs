@@ -226,20 +226,33 @@ fn queries_on_std_owned_memory_are_consistent() {
 }
 
 /// The premise every test above rests on: the global allocator really is ours. If the attribute were dropped
-/// or overridden, the other four would still pass, silently against glibc. `total_usage` is the arena's own
-/// accounting, so a nonzero figure that grows with a std allocation is proof the traffic reached this arena.
+/// or overridden, the other four would still pass, silently against glibc.
+///
+/// The oracle is pointer identity, checked on every block, because a byte counter cannot carry this claim. The
+/// earlier version of this test asserted `total_usage` must rise across 800 KiB of `Vec` allocations. That is
+/// order-dependent and false when an earlier test in the same binary has already mapped enough: measured
+/// 5550080 -> 5550080 with the whole binary running, while the identical test passed when run alone. `total_usage`
+/// is `mapped_bytes`, and a grant served from pages the arena already holds cannot change it. Not an artefact of
+/// coverage: the same failure was reproduced with `instrument-coverage` removed from `config.toml` and a fresh
+/// target directory, so it is a bad oracle rather than a profiling side effect.
+/// `owns` needs no such luck: it resolves an address through the arena's own window tables, which glibc memory
+/// never does.
 #[test]
 fn the_global_allocator_is_actually_ours() {
-    let before = fibmalloc::Allocator::total_usage();
     let held: Vec<Vec<u8>> = (0..200).map(|i| vec![i as u8; 4096]).collect();
-    let after = fibmalloc::Allocator::total_usage();
-    assert!(
-        after > before,
-        "allocating 800 KiB through std moved the arena not at all ({before} -> {after}): \
-         the global allocator is not fibmalloc"
+    let ours = held.iter().filter(|b| fibmalloc::Allocator::owns(b.as_ptr())).count();
+    assert_eq!(
+        ours,
+        held.len(),
+        "only {ours} of {} std buffers are arena memory: the global allocator is not fibmalloc",
+        held.len()
     );
-    // And a pointer std handed us is recognised as ours, which glibc memory would not be.
-    assert!(fibmalloc::Allocator::owns(held[100].as_ptr()), "std's buffer is not ours");
+    // And the arena reports them as live grants of at least the requested size, which a foreign pointer cannot do.
+    let undersized =
+        held.iter().filter(|b| fibmalloc::Allocator::usable_size(b.as_ptr()) < 4096).count();
+    assert_eq!(undersized, 0, "{undersized} buffers report less than the 4096 asked for");
+    // Payload survived the round trip through std, so these are real blocks and not table aliases.
+    assert_eq!(held[137][10], 137, "byte content came back wrong through the arena");
     drop(held);
 }
 

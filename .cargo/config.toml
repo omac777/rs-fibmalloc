@@ -23,7 +23,15 @@ CLANGCXX = "clang++"
 # Where the instrumented runtime writes. `%p` keeps one file per process, which matters here because the ABI
 # interposition test preloads a cdylib into a *child* process: with LLVM's default single shared filename the
 # parent and child overwrite each other and one of the two executions disappears. `%m` adds the module hash, so a
-# recycled PID across runs cannot collide either. Cargo does not expand these and passes the literal through,
+# recycled PID across runs cannot collide either, and it is what separates *binaries*: measured on this tree, four
+# test binaries run one after another with this same string produced four files whose `%m` halves were
+# 3859235024746773537, 4060753748064710913, 4652572515410258543, 3615509716805671599, and re-running one of them
+# gave the same `%m` with a new `%p`. So one template serves every binary in the workspace now and any that are
+# added later, with no per-crate name needed. The cost is legibility: `%m` is not the binary's name. No
+# placeholder fixes that on this runtime, measured - `%e` and `%s` stay literal in the filename and `%c` expands
+# to nothing, so `%e`/`%c`/`%s` cannot be used to name a binary. A nested directory in the template is honoured
+# (`%m/prof-%p` wrote `fcov-sam/<hash>/prof-<pid>.profraw`) if a later reader wants profiles grouped per binary.
+# Cargo does not expand these and passes the literal through,
 # verified by an `[env]` probe that printed `$CARGO_TARGET_DIR` unchanged. `relative = true` anchors the path at the
 # directory holding this file (the repo root), so profiles land in-tree whatever the caller's working directory is
 # and stay portable if the checkout moves. Cargo only applies a plain entry when the variable is unset, so a caller
