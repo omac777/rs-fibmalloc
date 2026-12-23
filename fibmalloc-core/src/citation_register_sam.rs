@@ -429,8 +429,8 @@ macro_rules! cite_arena_top_16 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 859, 859),
-                ("fib_runs.hpp", 858, 858),
+                ("arena.hpp", 859, 859),
+                ("arena.hpp", 858, 858),
             ],
             &[
                 "declares",
@@ -457,14 +457,14 @@ macro_rules! cite_arena_top_17 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 893, 893),
-                ("fib_runs.hpp", 904, 904),
-                ("fib_runs.hpp", 915, 915),
-                ("fib_runs.hpp", 938, 938),
-                ("fib_runs.hpp", 957, 957),
-                ("fib_runs.hpp", 1070, 1070),
-                ("fib_runs.hpp", 1093, 1093),
-                ("fib_runs.hpp", 1100, 1100),
+                ("arena.hpp", 893, 893),
+                ("arena.hpp", 904, 904),
+                ("arena.hpp", 915, 915),
+                ("arena.hpp", 938, 938),
+                ("arena.hpp", 957, 957),
+                ("arena.hpp", 1070, 1070),
+                ("arena.hpp", 1093, 1093),
+                ("arena.hpp", 1100, 1100),
             ],
             &[
                 "__fib_gate",
@@ -482,10 +482,10 @@ macro_rules! cite_arena_top_18 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 1113, 1113),
-                ("fib_runs.hpp", 1120, 1120),
-                ("fib_runs.hpp", 1187, 1187),
-                ("fib_runs.hpp", 1442, 1442),
+                ("arena.hpp", 1113, 1113),
+                ("arena.hpp", 1120, 1120),
+                ("arena.hpp", 1187, 1187),
+                ("arena.hpp", 1442, 1442),
                 ("fib_runs.hpp", 23, 23),
             ],
             &[
@@ -535,8 +535,8 @@ macro_rules! cite_arena_top_20 {
     () => {
         (
             &[
-                ("gate.rs", 1165, 1165),
-                ("gate.rs", 1174, 1174),
+                ("arena.hpp", 1165, 1165),
+                ("arena.hpp", 1174, 1174),
             ],
             &[
                 "total_usage",
@@ -555,7 +555,7 @@ macro_rules! cite_arena_top_21 {
     () => {
         (
             &[
-                ("gate.rs", 1181, 1181),
+                ("arena.hpp", 1181, 1181),
             ],
             &[
                 "__available_buffer",
@@ -579,10 +579,10 @@ macro_rules! cite_arena_top_22 {
     () => {
         (
             &[
-                ("gate.rs", 1376, 1376),
-                ("gate.rs", 1428, 1428),
-                ("gate.rs", 1454, 1454),
-                ("gate.rs", 1490, 1490),
+                ("arena.hpp", 1376, 1376),
+                ("arena.hpp", 1428, 1428),
+                ("arena.hpp", 1454, 1454),
+                ("arena.hpp", 1490, 1490),
             ],
             &[
                 "before",
@@ -2854,7 +2854,7 @@ macro_rules! cite_arena_remember_hint_41 {
     () => {
         (
             &[
-                ("tree.rs", 642, 642),
+                ("runs.rs", 642, 642),
             ],
             &[
                 "third",
@@ -2926,7 +2926,7 @@ macro_rules! cite_arena_value_initialised_3 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 642, 642),
+                ("runs.rs", 642, 642),
             ],
             &[
                 "Direct",
@@ -3031,7 +3031,7 @@ macro_rules! cite_arena_value_initialised_7 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 647, 647),
+                ("runs.rs", 647, 647),
             ],
             &[
                 "descriptor",
@@ -3057,7 +3057,7 @@ macro_rules! cite_arena_value_initialised_8 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 647, 647),
+                ("runs.rs", 647, 647),
                 ("runs.rs", 572, 574),
             ],
             &[
@@ -3133,8 +3133,8 @@ macro_rules! cite_arena_value_initialised_11 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 642, 642),
-                ("fib_runs.hpp", 885, 885),
+                ("runs.rs", 642, 642),
+                ("arena.hpp", 885, 885),
             ],
             &[
                 "metadata",
@@ -3205,9 +3205,9 @@ macro_rules! cite_arena_value_initialised_14 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 640, 640),
-                ("fib_runs.hpp", 642, 642),
-                ("fib_runs.hpp", 647, 647),
+                ("runs.rs", 640, 640),
+                ("runs.rs", 642, 642),
+                ("runs.rs", 647, 647),
             ],
             &[
                 "the",
@@ -3307,7 +3307,7 @@ macro_rules! cite_arena_value_initialised_18 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 642, 642),
+                ("runs.rs", 642, 642),
             ],
             &[
                 "metadata",
@@ -3779,7 +3779,7 @@ macro_rules! cite_arena_metadata_4 {
         (
             &[
                 ("runs.rs", 858, 858),
-                ("runs.rs", 1480, 1480),
+                ("arena.hpp", 1480, 1480),
             ],
             &[
                 "public",
@@ -4044,7 +4044,7 @@ macro_rules! cite_arena_metadata_14 {
     () => {
         (
             &[
-                ("mpsc.rs", 873, 875),
+                ("arena.hpp", 873, 875),
                 ("mpsc.rs", 353, 353),
                 ("mpsc.rs", 358, 358),
                 ("mpsc.rs", 361, 361),
@@ -4508,7 +4508,7 @@ macro_rules! cite_arena_metadata_33 {
     () => {
         (
             &[
-                ("tree.rs", 530, 530),
+                ("mpsc.rs", 530, 530),
             ],
             &[
                 "small",
@@ -4649,7 +4649,7 @@ macro_rules! cite_arena_metadata_39 {
     () => {
         (
             &[
-                ("tree.rs", 866, 887),
+                ("arena.hpp", 866, 887),
             ],
             &[
                 "Four",
@@ -4678,9 +4678,9 @@ macro_rules! cite_arena_metadata_40 {
     () => {
         (
             &[
-                ("tree.rs", 872, 872),
-                ("tree.rs", 882, 885),
-                ("tree.rs", 885, 885),
+                ("arena.hpp", 872, 872),
+                ("arena.hpp", 882, 885),
+                ("arena.hpp", 885, 885),
             ],
             &[
                 "drop_direct",
@@ -4703,7 +4703,7 @@ macro_rules! cite_arena_metadata_41 {
         (
             &[
                 ("tree.rs", 34, 34),
-                ("tree.rs", 637, 639),
+                ("runs.rs", 637, 639),
             ],
             &[
                 "The",
@@ -4848,7 +4848,7 @@ macro_rules! cite_arena_metadata_47 {
     () => {
         (
             &[
-                ("tree.rs", 877, 881),
+                ("arena.hpp", 877, 881),
             ],
             &[
                 "object",
@@ -4989,7 +4989,7 @@ macro_rules! cite_arena_metadata_53 {
     () => {
         (
             &[
-                ("region.rs", 687, 694),
+                ("runs.rs", 687, 694),
             ],
             &[
                 "Indexed",
@@ -5014,7 +5014,7 @@ macro_rules! cite_arena_metadata_54 {
     () => {
         (
             &[
-                ("region.rs", 905, 906),
+                ("arena.hpp", 905, 906),
             ],
             &[
                 "order",
@@ -5041,8 +5041,8 @@ macro_rules! cite_arena_metadata_55 {
     () => {
         (
             &[
-                ("region.rs", 899, 909),
-                ("region.rs", 903, 903),
+                ("arena.hpp", 899, 909),
+                ("arena.hpp", 903, 903),
             ],
             &[
                 "and",
@@ -5141,7 +5141,7 @@ macro_rules! cite_arena_metadata_59 {
         (
             &[
                 ("region.rs", 38, 38),
-                ("region.rs", 1181, 1181),
+                ("arena.hpp", 1181, 1181),
             ],
             &[
                 "Foreign",
@@ -5164,7 +5164,7 @@ macro_rules! cite_arena_metadata_60 {
         (
             &[
                 ("region.rs", 38, 38),
-                ("region.rs", 1165, 1165),
+                ("arena.hpp", 1165, 1165),
             ],
             &[
                 "Foreign",
@@ -5231,7 +5231,7 @@ macro_rules! cite_arena_metadata_63 {
     () => {
         (
             &[
-                ("runs.rs", 1330, 1330),
+                ("arena.hpp", 1330, 1330),
             ],
             &[
                 "same",
@@ -5258,7 +5258,7 @@ macro_rules! cite_arena_metadata_64 {
     () => {
         (
             &[
-                ("runs.rs", 1170, 1176),
+                ("arena.hpp", 1170, 1176),
             ],
             &[
                 "total_usage_of_class",
@@ -5302,7 +5302,7 @@ macro_rules! cite_arena_metadata_66 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 1173, 1173),
+                ("arena.hpp", 1173, 1173),
                 ("runs.rs", 184, 193),
             ],
             &[
@@ -5447,8 +5447,8 @@ macro_rules! cite_arena_metadata_72 {
     () => {
         (
             &[
-                ("runs.rs", 936, 951),
-                ("runs.rs", 940, 940),
+                ("arena.hpp", 936, 951),
+                ("arena.hpp", 940, 940),
             ],
             &[
                 "provisioned",
@@ -5471,9 +5471,9 @@ macro_rules! cite_arena_metadata_73 {
     () => {
         (
             &[
-                ("runs.rs", 942, 949),
-                ("runs.rs", 950, 950),
-                ("runs.rs", 939, 939),
+                ("arena.hpp", 942, 949),
+                ("arena.hpp", 950, 950),
+                ("arena.hpp", 939, 939),
             ],
             &[
                 "hint",
@@ -6182,7 +6182,7 @@ macro_rules! cite_arena_metadata_103 {
     () => {
         (
             &[
-                ("mpsc.rs", 1376, 1376),
+                ("memory/mmap_bits.hpp", 1376, 1376),
             ],
             &[
                 "AtomicUsize",
@@ -6205,9 +6205,9 @@ macro_rules! cite_arena_metadata_104 {
     () => {
         (
             &[
-                ("mpsc.rs", 1428, 1428),
-                ("mpsc.rs", 1454, 1454),
-                ("mpsc.rs", 1490, 1490),
+                ("memory/mmap_bits.hpp", 1428, 1428),
+                ("memory/mmap_bits.hpp", 1454, 1454),
+                ("memory/mmap_bits.hpp", 1490, 1490),
             ],
             &[
                 "acquire",
@@ -6232,7 +6232,7 @@ macro_rules! cite_arena_metadata_105 {
     () => {
         (
             &[
-                ("mpsc.rs", 1502, 1502),
+                ("memory/mmap_bits.hpp", 1502, 1502),
             ],
             &[
                 "so",
@@ -6284,9 +6284,9 @@ macro_rules! cite_arena_metadata_107 {
     () => {
         (
             &[
-                ("mpsc.rs", 1359, 1359),
-                ("mpsc.rs", 1431, 1431),
-                ("mpsc.rs", 1457, 1457),
+                ("memory/mmap_bits.hpp", 1359, 1359),
+                ("memory/mmap_bits.hpp", 1431, 1431),
+                ("memory/mmap_bits.hpp", 1457, 1457),
                 ("sync.rs", 31, 31),
             ],
             &[
@@ -6310,7 +6310,7 @@ macro_rules! cite_arena_metadata_108 {
     () => {
         (
             &[
-                ("sync.rs", 1335, 1335),
+                ("memory/mmap_bits.hpp", 1335, 1335),
             ],
             &[
                 "Reached",
@@ -6360,7 +6360,7 @@ macro_rules! cite_arena_metadata_110 {
     () => {
         (
             &[
-                ("sync.rs", 1365, 1365),
+                ("memory/mmap_bits.hpp", 1365, 1365),
             ],
             &[
                 "tail",
@@ -6384,8 +6384,8 @@ macro_rules! cite_arena_metadata_111 {
     () => {
         (
             &[
-                ("sync.rs", 1368, 1368),
-                ("sync.rs", 1417, 1417),
+                ("memory/mmap_bits.hpp", 1368, 1368),
+                ("memory/mmap_bits.hpp", 1417, 1417),
             ],
             &[
                 "overflow_tail",
@@ -6428,7 +6428,7 @@ macro_rules! cite_arena_metadata_113 {
         (
             &[
                 ("sync.rs", 26, 87),
-                ("sync.rs", 860, 860),
+                ("runs.rs", 860, 860),
             ],
             &[
                 "The",
@@ -6589,7 +6589,7 @@ macro_rules! cite_arena_new_6 {
     () => {
         (
             &[
-                ("runs.rs", 1181, 1181),
+                ("memory/mmap_bits.hpp", 1181, 1181),
             ],
             &[
                 "__available_buffer",
@@ -6820,7 +6820,7 @@ macro_rules! cite_arena_sync_ranks_4 {
     () => {
         (
             &[
-                ("fib_tree.hpp", 369, 374),
+                ("runs.rs", 369, 374),
             ],
             &[
                 "Stop",
@@ -6847,8 +6847,8 @@ macro_rules! cite_arena_sync_ranks_5 {
     () => {
         (
             &[
-                ("fib_tree.hpp", 371, 371),
-                ("fib_tree.hpp", 372, 372),
+                ("runs.rs", 371, 371),
+                ("runs.rs", 372, 372),
             ],
             &[
                 "The",
@@ -6871,7 +6871,7 @@ macro_rules! cite_arena_sync_ranks_6 {
     () => {
         (
             &[
-                ("fib_tree.hpp", 373, 373),
+                ("runs.rs", 373, 373),
             ],
             &[
                 "the",
@@ -6986,7 +6986,7 @@ macro_rules! cite_arena_sync_ranks_10 {
         (
             &[
                 ("tree.rs", 334, 334),
-                ("tree.rs", 426, 426),
+                ("runs.rs", 426, 426),
             ],
             &[
                 "whole",
@@ -7066,7 +7066,7 @@ macro_rules! cite_arena_sync_ranks_13 {
     () => {
         (
             &[
-                ("tree.rs", 422, 425),
+                ("runs.rs", 422, 425),
             ],
             &[
                 "and",
@@ -7418,7 +7418,7 @@ macro_rules! cite_arena_untrack_window_14 {
     () => {
         (
             &[
-                ("tree.rs", 940, 940),
+                ("memory/mmap_bits.hpp", 940, 940),
             ],
             &[
                 "returned",
@@ -7502,8 +7502,8 @@ macro_rules! cite_arena_untrack_window_17 {
             &[
                 ("tree.rs", 316, 316),
                 ("tree.rs", 365, 365),
-                ("tree.rs", 832, 832),
-                ("tree.rs", 941, 941),
+                ("runs.rs", 832, 832),
+                ("memory/mmap_bits.hpp", 941, 941),
             ],
             &[
                 "callers",
@@ -7881,7 +7881,7 @@ macro_rules! cite_arena_prepare_window_5 {
             &[
                 ("topology_test.rs", 187, 187),
                 ("topology_test.rs", 382, 382),
-                ("topology_test.rs", 1561, 1561),
+                ("mman.hpp", 1561, 1561),
             ],
             &[
                 "are",
@@ -9359,7 +9359,7 @@ macro_rules! cite_arena_prepare_window_62 {
     () => {
         (
             &[
-                ("tree.rs", 2022, 2024),
+                ("mman.hpp", 2022, 2024),
             ],
             &[
                 "cfg",
@@ -9800,7 +9800,7 @@ macro_rules! cite_arena_advance_window_17 {
     () => {
         (
             &[
-                ("tree.rs", 870, 870),
+                ("mman.hpp", 870, 870),
             ],
             &[
                 "it",
@@ -9827,8 +9827,8 @@ macro_rules! cite_arena_advance_window_18 {
     () => {
         (
             &[
-                ("tree.rs", 430, 430),
-                ("tree.rs", 1331, 1331),
+                ("mman.hpp", 430, 430),
+                ("mman.hpp", 1331, 1331),
             ],
             &[
                 "idle",
@@ -11139,7 +11139,7 @@ macro_rules! cite_arena_can_reclaim_3 {
     () => {
         (
             &[
-                ("config.rs", 1048, 1048),
+                ("mman.hpp", 1048, 1048),
             ],
             &[
                 "tree",
@@ -11522,10 +11522,10 @@ macro_rules! cite_arena_park_7 {
         (
             &[
                 ("config.rs", 475, 475),
-                ("config.rs", 712, 712),
-                ("config.rs", 799, 799),
-                ("config.rs", 809, 809),
-                ("config.rs", 820, 820),
+                ("mman.hpp", 712, 712),
+                ("mman.hpp", 799, 799),
+                ("mman.hpp", 809, 809),
+                ("mman.hpp", 820, 820),
             ],
             &[
                 "vacate_slot",
@@ -11545,8 +11545,8 @@ macro_rules! cite_arena_park_8 {
     () => {
         (
             &[
-                ("config.rs", 1279, 1279),
-                ("config.rs", 870, 870),
+                ("mman.hpp", 1279, 1279),
+                ("mman.hpp", 870, 870),
             ],
             &[
                 "and",
@@ -11675,7 +11675,7 @@ macro_rules! cite_arena_park_13 {
         (
             &[
                 ("runs.rs", 406, 414),
-                ("runs.rs", 1234, 1234),
+                ("arena.rs", 1234, 1234),
             ],
             &[
                 "Hints",
@@ -11698,7 +11698,7 @@ macro_rules! cite_arena_park_14 {
     () => {
         (
             &[
-                ("runs.rs", 1235, 1236),
+                ("arena.rs", 1235, 1236),
             ],
             &[
                 "Whole",
@@ -12027,7 +12027,7 @@ macro_rules! cite_arena_park_28 {
     () => {
         (
             &[
-                ("tree.rs", 1272, 1273),
+                ("arena.rs", 1272, 1273),
             ],
             &[
                 "freeze",
@@ -12050,7 +12050,7 @@ macro_rules! cite_arena_park_29 {
     () => {
         (
             &[
-                ("tree.rs", 1275, 1275),
+                ("arena.rs", 1275, 1275),
             ],
             &[
                 "before",
@@ -12471,7 +12471,7 @@ macro_rules! cite_arena_release_run_2 {
             &[
                 ("runs.rs", 266, 266),
                 ("runs.rs", 289, 289),
-                ("runs.rs", 1239, 1239),
+                ("arena.rs", 1239, 1239),
             ],
             &[
                 "filters",
@@ -14058,7 +14058,7 @@ macro_rules! cite_arena_evict_15 {
     () => {
         (
             &[
-                ("runs.rs", 1238, 1252),
+                ("arena.rs", 1238, 1252),
             ],
             &[
                 "The",
@@ -14256,7 +14256,7 @@ macro_rules! cite_arena_evict_22 {
     () => {
         (
             &[
-                ("config.rs", 1241, 1241),
+                ("arena.rs", 1241, 1241),
             ],
             &[
                 "The",
@@ -14971,7 +14971,7 @@ macro_rules! cite_arena_evict_50 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 1223, 1223),
+                ("arena.rs", 1223, 1223),
             ],
             &[
                 "first",
@@ -14998,9 +14998,9 @@ macro_rules! cite_arena_evict_51 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 487, 487),
-                ("fib_runs.hpp", 567, 567),
-                ("fib_runs.hpp", 784, 784),
+                ("arena.rs", 487, 487),
+                ("arena.rs", 567, 567),
+                ("arena.rs", 784, 784),
             ],
             &[
                 "Six",
@@ -15021,9 +15021,9 @@ macro_rules! cite_arena_evict_52 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 921, 921),
-                ("fib_runs.hpp", 1000, 1000),
-                ("fib_runs.hpp", 1321, 1321),
+                ("arena.rs", 921, 921),
+                ("arena.rs", 1000, 1000),
+                ("arena.rs", 1321, 1321),
             ],
             &[
                 "__release_worker_cache",
@@ -15046,7 +15046,7 @@ macro_rules! cite_arena_evict_53 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 585, 585),
+                ("arena.rs", 585, 585),
             ],
             &[
                 "this",
@@ -15078,8 +15078,8 @@ macro_rules! cite_arena_evict_54 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 1259, 1259),
-                ("fib_runs.hpp", 1332, 1332),
+                ("arena.rs", 1259, 1259),
+                ("arena.rs", 1332, 1332),
             ],
             &[
                 "The",
@@ -15106,7 +15106,7 @@ macro_rules! cite_arena_evict_55 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 487, 487),
+                ("arena.rs", 487, 487),
             ],
             &[
                 "vacate_slot",
@@ -15125,8 +15125,8 @@ macro_rules! cite_arena_evict_56 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 469, 481),
-                ("fib_runs.hpp", 487, 487),
+                ("arena.rs", 469, 481),
+                ("arena.rs", 487, 487),
             ],
             &[
                 "the",
@@ -15152,7 +15152,7 @@ macro_rules! cite_arena_evict_57 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 483, 491),
+                ("arena.rs", 483, 491),
             ],
             &[
                 "inside",
@@ -15177,8 +15177,8 @@ macro_rules! cite_arena_evict_58 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 1325, 1325),
-                ("fib_runs.hpp", 921, 921),
+                ("arena.rs", 1325, 1325),
+                ("arena.rs", 921, 921),
             ],
             &[
                 "Self",
@@ -15203,7 +15203,7 @@ macro_rules! cite_arena_evict_59 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 1321, 1321),
+                ("arena.rs", 1321, 1321),
             ],
             &[
                 "both",
@@ -15231,7 +15231,7 @@ macro_rules! cite_arena_purge_1 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 1327, 1327),
+                ("arena.rs", 1327, 1327),
             ],
             &[
                 "The",
@@ -15258,7 +15258,7 @@ macro_rules! cite_arena_purge_2 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 1328, 1330),
+                ("arena.rs", 1328, 1330),
             ],
             &[
                 "one",
@@ -15287,7 +15287,7 @@ macro_rules! cite_arena_purge_3 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 1331, 1331),
+                ("arena.rs", 1331, 1331),
             ],
             &[
                 "Upstream",
@@ -18326,7 +18326,7 @@ macro_rules! cite_arena_publish_run_8 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 835, 835),
+                ("arena.rs", 835, 835),
             ],
             &[
                 "allocate",
@@ -18368,7 +18368,7 @@ macro_rules! cite_arena_publish_run_10 {
     () => {
         (
             &[
-                ("runs.rs", 971, 971),
+                ("arena.rs", 971, 971),
             ],
             &[
                 "__hint_pop",
@@ -18393,7 +18393,7 @@ macro_rules! cite_arena_publish_run_11 {
         (
             &[
                 ("runs.rs", 43, 43),
-                ("runs.rs", 942, 942),
+                ("arena.rs", 942, 942),
             ],
             &[
                 "to",
@@ -20932,8 +20932,8 @@ macro_rules! cite_arena_bin_5 {
     () => {
         (
             &[
-                ("runs.rs", 1071, 1071),
-                ("runs.rs", 1074, 1074),
+                ("arena.hpp", 1071, 1071),
+                ("arena.hpp", 1074, 1074),
             ],
             &[
                 "which",
@@ -21215,7 +21215,7 @@ macro_rules! cite_arena_temporal_key_10 {
         (
             &[
                 ("fib_runs.hpp", 288, 288),
-                ("fib_runs.hpp", 567, 567),
+                ("arena.rs", 567, 567),
             ],
             &[
                 "__fib_run",
@@ -21238,8 +21238,8 @@ macro_rules! cite_arena_temporal_key_11 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 567, 567),
-                ("fib_runs.hpp", 572, 572),
+                ("arena.rs", 567, 567),
+                ("arena.rs", 572, 572),
             ],
             &[
                 "spell",
@@ -21267,7 +21267,7 @@ macro_rules! cite_arena_cache_whole_1 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 565, 565),
+                ("arena.rs", 565, 565),
             ],
             &[
                 "Tier",
@@ -21295,7 +21295,7 @@ macro_rules! cite_arena_cache_whole_2 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 566, 566),
+                ("arena.rs", 566, 566),
             ],
             &[
                 "Slot",
@@ -21321,7 +21321,7 @@ macro_rules! cite_arena_cache_whole_3 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 567, 567),
+                ("arena.rs", 567, 567),
             ],
             &[
                 "The",
@@ -21448,7 +21448,7 @@ macro_rules! cite_arena_cache_whole_9 {
     () => {
         (
             &[
-                ("fib_region.hpp", 612, 613),
+                ("arena.rs", 612, 613),
             ],
             &[
                 "computes",
@@ -22758,7 +22758,7 @@ macro_rules! cite_arena_run_at_shared_11 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 1134, 1134),
+                ("arena.hpp", 1134, 1134),
             ],
             &[
                 "helpers",
@@ -22784,7 +22784,7 @@ macro_rules! cite_arena_extent_1 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 677, 677),
+                ("arena.hpp", 677, 677),
             ],
             &[
                 "The",
@@ -22812,7 +22812,7 @@ macro_rules! cite_arena_extent_2 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 678, 678),
+                ("arena.hpp", 678, 678),
             ],
             &[
                 "Deviation",
@@ -22831,8 +22831,8 @@ macro_rules! cite_arena_extent_3 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 679, 679),
-                ("fib_runs.hpp", 756, 756),
+                ("arena.hpp", 679, 679),
+                ("arena.hpp", 756, 756),
             ],
             &[
                 "Acquire",
@@ -22854,7 +22854,7 @@ macro_rules! cite_arena_extent_4 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 627, 627),
+                ("arena.hpp", 627, 627),
             ],
             &[
                 "the",
@@ -22881,7 +22881,7 @@ macro_rules! cite_arena_extent_5 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 681, 681),
+                ("arena.hpp", 681, 681),
             ],
             &[
                 "Deviation",
@@ -22900,7 +22900,7 @@ macro_rules! cite_arena_extent_6 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 683, 683),
+                ("arena.hpp", 683, 683),
             ],
             &[
                 "index",
@@ -22925,7 +22925,7 @@ macro_rules! cite_arena_extent_7 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 684, 684),
+                ("arena.hpp", 684, 684),
             ],
             &[
                 "Deviation",
@@ -24281,7 +24281,7 @@ macro_rules! cite_arena_quarantine_run_15 {
     () => {
         (
             &[
-                ("config.rs", 739, 739),
+                ("arena.hpp", 739, 739),
             ],
             &[
                 "scrub",
@@ -24308,7 +24308,7 @@ macro_rules! cite_arena_quarantine_run_16 {
     () => {
         (
             &[
-                ("config.rs", 718, 718),
+                ("arena.hpp", 718, 718),
             ],
             &[
                 "__fib_region",
@@ -24333,7 +24333,7 @@ macro_rules! cite_arena_quarantine_run_17 {
     () => {
         (
             &[
-                ("config.rs", 719, 719),
+                ("arena.hpp", 719, 719),
             ],
             &[
                 "The",
@@ -24381,7 +24381,7 @@ macro_rules! cite_arena_quarantine_run_19 {
     () => {
         (
             &[
-                ("region.rs", 719, 719),
+                ("arena.hpp", 719, 719),
             ],
             &[
                 "is",
@@ -24407,7 +24407,7 @@ macro_rules! cite_arena_quarantine_run_20 {
     () => {
         (
             &[
-                ("region.rs", 734, 736),
+                ("arena.hpp", 734, 736),
             ],
             &[
                 "verify_redzone",
@@ -24583,7 +24583,7 @@ macro_rules! cite_arena_quarantine_run_27 {
     () => {
         (
             &[
-                ("config.rs", 739, 744),
+                ("arena.hpp", 739, 744),
             ],
             &[
                 "the",
@@ -24654,7 +24654,7 @@ macro_rules! cite_arena_quarantine_run_30 {
     () => {
         (
             &[
-                ("config.rs", 740, 740),
+                ("arena.hpp", 740, 740),
             ],
             &[
                 "range",
@@ -24684,9 +24684,9 @@ macro_rules! cite_arena_quarantine_run_31 {
     () => {
         (
             &[
-                ("config.rs", 760, 760),
-                ("config.rs", 765, 765),
-                ("config.rs", 816, 816),
+                ("arena.hpp", 760, 760),
+                ("arena.hpp", 765, 765),
+                ("arena.hpp", 816, 816),
             ],
             &[
                 "The",
@@ -24711,7 +24711,7 @@ macro_rules! cite_arena_quarantine_run_32 {
     () => {
         (
             &[
-                ("config.rs", 769, 771),
+                ("arena.hpp", 769, 771),
             ],
             &[
                 "The",
@@ -25472,7 +25472,7 @@ macro_rules! cite_arena_release_24 {
     () => {
         (
             &[
-                ("config.rs", 760, 764),
+                ("arena.rs", 760, 764),
             ],
             &[
                 "retiring",
@@ -25497,7 +25497,7 @@ macro_rules! cite_arena_release_25 {
     () => {
         (
             &[
-                ("config.rs", 725, 725),
+                ("arena.rs", 725, 725),
             ],
             &[
                 "cannot",
@@ -25524,7 +25524,7 @@ macro_rules! cite_arena_release_26 {
     () => {
         (
             &[
-                ("config.rs", 765, 768),
+                ("arena.rs", 765, 768),
             ],
             &[
                 "Frozen",
@@ -25550,7 +25550,7 @@ macro_rules! cite_arena_release_27 {
     () => {
         (
             &[
-                ("config.rs", 769, 771),
+                ("arena.rs", 769, 771),
             ],
             &[
                 "Deviation",
@@ -25573,7 +25573,7 @@ macro_rules! cite_arena_release_28 {
     () => {
         (
             &[
-                ("config.rs", 728, 728),
+                ("arena.rs", 728, 728),
             ],
             &[
                 "Everything",
@@ -25599,7 +25599,7 @@ macro_rules! cite_arena_release_29 {
     () => {
         (
             &[
-                ("config.rs", 774, 774),
+                ("arena.rs", 774, 774),
             ],
             &[
                 "Upstream",
@@ -25847,7 +25847,7 @@ macro_rules! cite_arena_release_39 {
     () => {
         (
             &[
-                ("topology.rs", 783, 783),
+                ("arena.rs", 783, 783),
             ],
             &[
                 "Clearing",
@@ -25873,8 +25873,8 @@ macro_rules! cite_arena_release_40 {
     () => {
         (
             &[
-                ("topology.rs", 784, 784),
-                ("topology.rs", 1325, 1325),
+                ("arena.rs", 784, 784),
+                ("arena.rs", 1325, 1325),
             ],
             &[
                 "purge",
@@ -25894,7 +25894,7 @@ macro_rules! cite_arena_release_41 {
     () => {
         (
             &[
-                ("topology.rs", 787, 787),
+                ("arena.rs", 787, 787),
             ],
             &[
                 "One",
@@ -25920,7 +25920,7 @@ macro_rules! cite_arena_release_42 {
     () => {
         (
             &[
-                ("topology.rs", 788, 805),
+                ("arena.rs", 788, 805),
             ],
             &[
                 "classed",
@@ -25939,7 +25939,7 @@ macro_rules! cite_arena_release_43 {
     () => {
         (
             &[
-                ("topology.rs", 789, 789),
+                ("arena.rs", 789, 789),
             ],
             &[
                 "Not",
@@ -25966,7 +25966,7 @@ macro_rules! cite_arena_release_44 {
     () => {
         (
             &[
-                ("topology.rs", 789, 789),
+                ("arena.rs", 789, 789),
             ],
             &[
                 "Upstream",
@@ -25989,7 +25989,7 @@ macro_rules! cite_arena_release_45 {
     () => {
         (
             &[
-                ("topology.rs", 731, 731),
+                ("arena.rs", 731, 731),
             ],
             &[
                 "index",
@@ -26346,7 +26346,7 @@ macro_rules! cite_arena_release_59 {
     () => {
         (
             &[
-                ("config.rs", 808, 811),
+                ("arena.rs", 808, 811),
             ],
             &[
                 "The",
@@ -26500,7 +26500,7 @@ macro_rules! cite_arena_release_65 {
     () => {
         (
             &[
-                ("config_amd64.hpp", 807, 807),
+                ("arena.rs", 807, 807),
             ],
             &[
                 "retire",
@@ -26551,7 +26551,7 @@ macro_rules! cite_arena_release_67 {
     () => {
         (
             &[
-                ("config.rs", 815, 815),
+                ("arena.rs", 815, 815),
             ],
             &[
                 "it",
@@ -26577,7 +26577,7 @@ macro_rules! cite_arena_release_68 {
     () => {
         (
             &[
-                ("config.rs", 807, 807),
+                ("arena.rs", 807, 807),
             ],
             &[
                 "excludes",
@@ -26604,7 +26604,7 @@ macro_rules! cite_arena_release_69 {
     () => {
         (
             &[
-                ("config.rs", 816, 819),
+                ("arena.rs", 816, 819),
             ],
             &[
                 "(none)",
@@ -26619,7 +26619,7 @@ macro_rules! cite_arena_release_70 {
     () => {
         (
             &[
-                ("config.rs", 820, 821),
+                ("arena.rs", 820, 821),
             ],
             &[
                 "Nothing",
@@ -26837,7 +26837,7 @@ macro_rules! cite_arena_release_79 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 1000, 1000),
+                ("arena.rs", 1000, 1000),
             ],
             &[
                 "purge",
@@ -27351,7 +27351,7 @@ macro_rules! cite_arena_hot_pop_16 {
     () => {
         (
             &[
-                ("runs.rs", 1000, 1000),
+                ("arena.hpp", 1000, 1000),
                 ("arena.hpp", 1325, 1325),
             ],
             &[
@@ -27689,7 +27689,7 @@ macro_rules! cite_arena_hint_pop_1 {
     () => {
         (
             &[
-                ("runs.rs", 1011, 1011),
+                ("arena.hpp", 1011, 1011),
             ],
             &[
                 "bare",
@@ -27713,7 +27713,7 @@ macro_rules! cite_arena_hint_pop_2 {
     () => {
         (
             &[
-                ("runs.rs", 1012, 1012),
+                ("arena.hpp", 1012, 1012),
             ],
             &[
                 "read",
@@ -27743,7 +27743,7 @@ macro_rules! cite_arena_hint_pop_3 {
     () => {
         (
             &[
-                ("runs.rs", 1013, 1013),
+                ("arena.hpp", 1013, 1013),
             ],
             &[
                 "page",
@@ -27764,7 +27764,7 @@ macro_rules! cite_arena_hint_pop_4 {
     () => {
         (
             &[
-                ("runs.rs", 1014, 1014),
+                ("arena.hpp", 1014, 1014),
             ],
             &[
                 "Deviation",
@@ -28148,7 +28148,7 @@ macro_rules! cite_arena_hint_pop_21 {
     () => {
         (
             &[
-                ("region.rs", 1044, 1044),
+                ("arena.rs", 1044, 1044),
             ],
             &[
                 "release",
@@ -28730,8 +28730,8 @@ macro_rules! cite_arena_pop_known_16 {
     () => {
         (
             &[
-                ("config.rs", 1041, 1041),
-                ("config.rs", 1042, 1042),
+                ("arena.rs", 1041, 1041),
+                ("arena.rs", 1042, 1042),
             ],
             &[
                 "then",
@@ -28746,7 +28746,7 @@ macro_rules! cite_arena_pop_known_17 {
     () => {
         (
             &[
-                ("config.rs", 1044, 1044),
+                ("arena.rs", 1044, 1044),
             ],
             &[
                 "The",
@@ -28944,7 +28944,7 @@ macro_rules! cite_arena_pop_known_25 {
     () => {
         (
             &[
-                ("runs.rs", 1064, 1064),
+                ("arena.rs", 1064, 1064),
             ],
             &[
                 "around",
@@ -29336,7 +29336,7 @@ macro_rules! cite_arena_containing_block_15 {
     () => {
         (
             &[
-                ("runs.rs", 1060, 1060),
+                ("arena.rs", 1060, 1060),
             ],
             &[
                 "the",
@@ -29384,7 +29384,7 @@ macro_rules! cite_arena_containing_block_17 {
     () => {
         (
             &[
-                ("runs.rs", 1064, 1064),
+                ("arena.rs", 1064, 1064),
             ],
             &[
                 "Walking",
@@ -29719,7 +29719,7 @@ macro_rules! cite_arena_const_owner_1 {
     () => {
         (
             &[
-                ("region.rs", 1131, 1135),
+                ("arena.hpp", 1131, 1135),
             ],
             &[
                 "The",
@@ -30451,15 +30451,15 @@ macro_rules! cite_arena_window_of_1 {
     () => {
         (
             &[
-                ("region.rs", 678, 678),
-                ("region.rs", 701, 701),
-                ("region.rs", 724, 724),
-                ("region.rs", 755, 755),
-                ("region.rs", 1052, 1052),
-                ("region.rs", 1084, 1084),
-                ("region.rs", 1312, 1312),
-                ("region.rs", 1346, 1346),
-                ("region.rs", 1522, 1522),
+                ("runs.rs", 678, 678),
+                ("runs.rs", 701, 701),
+                ("runs.rs", 724, 724),
+                ("runs.rs", 755, 755),
+                ("arena.rs", 1052, 1052),
+                ("arena.rs", 1084, 1084),
+                ("arena.rs", 1312, 1312),
+                ("arena.rs", 1346, 1346),
+                ("arena.rs", 1522, 1522),
             ],
             &[
                 "The",
@@ -30477,7 +30477,7 @@ macro_rules! cite_arena_default_6 {
         (
             &[
                 ("region.rs", 23, 23),
-                ("region.rs", 859, 859),
+                ("runs.rs", 859, 859),
             ],
             &[
                 "class",
@@ -30501,12 +30501,12 @@ macro_rules! cite_arena_default_7 {
     () => {
         (
             &[
-                ("region.rs", 893, 893),
-                ("region.rs", 904, 904),
-                ("region.rs", 915, 915),
-                ("region.rs", 938, 938),
-                ("region.rs", 957, 957),
-                ("region.rs", 1070, 1070),
+                ("arena.rs", 893, 893),
+                ("arena.rs", 904, 904),
+                ("arena.rs", 915, 915),
+                ("arena.rs", 938, 938),
+                ("arena.rs", 957, 957),
+                ("arena.rs", 1070, 1070),
             ],
             &[
                 "__fib_gate",
@@ -30526,12 +30526,12 @@ macro_rules! cite_arena_default_8 {
     () => {
         (
             &[
-                ("region.rs", 1093, 1093),
-                ("region.rs", 1100, 1100),
-                ("region.rs", 1113, 1113),
-                ("region.rs", 1120, 1120),
-                ("region.rs", 1187, 1187),
-                ("region.rs", 1442, 1442),
+                ("arena.rs", 1093, 1093),
+                ("arena.rs", 1100, 1100),
+                ("arena.rs", 1113, 1113),
+                ("arena.rs", 1120, 1120),
+                ("arena.rs", 1187, 1187),
+                ("arena.rs", 1442, 1442),
                 ("gate.rs", 215, 215),
             ],
             &[
@@ -30577,7 +30577,7 @@ macro_rules! cite_arena_default_10 {
     () => {
         (
             &[
-                ("gate.rs", 824, 824),
+                ("runs.rs", 824, 824),
             ],
             &[
                 "Arena",
@@ -30609,11 +30609,11 @@ macro_rules! cite_arena_default_11 {
     () => {
         (
             &[
-                ("gate.rs", 715, 716),
-                ("gate.rs", 955, 955),
-                ("gate.rs", 1090, 1090),
-                ("gate.rs", 1098, 1098),
-                ("gate.rs", 936, 936),
+                ("runs.rs", 715, 716),
+                ("arena.rs", 955, 955),
+                ("arena.rs", 1090, 1090),
+                ("arena.rs", 1098, 1098),
+                ("arena.rs", 936, 936),
             ],
             &[
                 "release",
@@ -30635,7 +30635,7 @@ macro_rules! cite_arena_default_12 {
     () => {
         (
             &[
-                ("gate.rs", 861, 864),
+                ("runs.rs", 861, 864),
             ],
             &[
                 "delete",
@@ -30684,8 +30684,8 @@ macro_rules! cite_arena_default_14 {
     () => {
         (
             &[
-                ("gate.rs", 866, 887),
-                ("gate.rs", 871, 871),
+                ("arena.rs", 866, 887),
+                ("arena.rs", 871, 871),
             ],
             &[
                 "The",
@@ -30711,7 +30711,7 @@ macro_rules! cite_arena_default_15 {
     () => {
         (
             &[
-                ("gate.rs", 890, 896),
+                ("arena.rs", 890, 896),
             ],
             &[
                 "if",
@@ -30750,7 +30750,7 @@ macro_rules! cite_arena_default_17 {
     () => {
         (
             &[
-                ("gate.rs", 859, 859),
+                ("runs.rs", 859, 859),
             ],
             &[
                 "(none)",
@@ -30765,7 +30765,7 @@ macro_rules! cite_arena_default_18 {
     () => {
         (
             &[
-                ("gate.rs", 860, 860),
+                ("runs.rs", 860, 860),
             ],
             &[
                 "__arena",
@@ -30788,7 +30788,7 @@ macro_rules! cite_arena_default_19 {
     () => {
         (
             &[
-                ("gate.rs", 860, 860),
+                ("runs.rs", 860, 860),
             ],
             &[
                 "Maps",
@@ -30813,7 +30813,7 @@ macro_rules! cite_arena_default_20 {
     () => {
         (
             &[
-                ("gate.rs", 936, 936),
+                ("arena.rs", 936, 936),
             ],
             &[
                 "touches",
@@ -30854,9 +30854,9 @@ macro_rules! cite_arena_new_7 {
     () => {
         (
             &[
-                ("gate.rs", 825, 856),
-                ("gate.rs", 936, 952),
-                ("gate.rs", 890, 896),
+                ("runs.rs", 825, 856),
+                ("arena.rs", 936, 952),
+                ("arena.rs", 890, 896),
             ],
             &[
                 "allocate",
@@ -30878,8 +30878,8 @@ macro_rules! cite_arena_new_8 {
     () => {
         (
             &[
-                ("gate.rs", 938, 938),
-                ("gate.rs", 893, 893),
+                ("arena.rs", 938, 938),
+                ("arena.rs", 893, 893),
                 ("arena.rs", 66, 66),
             ],
             &[
@@ -31129,7 +31129,7 @@ macro_rules! cite_arena_new_18 {
     () => {
         (
             &[
-                ("gate.rs", 942, 949),
+                ("arena.rs", 942, 949),
             ],
             &[
                 "On",
@@ -31242,7 +31242,7 @@ macro_rules! cite_arena_new_23 {
     () => {
         (
             &[
-                ("config.rs", 945, 945),
+                ("arena.rs", 945, 945),
             ],
             &[
                 "unwrapping",
@@ -31296,7 +31296,7 @@ macro_rules! cite_arena_boot_1 {
     () => {
         (
             &[
-                ("runs.rs", 938, 938),
+                ("arena.rs", 938, 938),
             ],
             &[
                 "Held",
@@ -31323,7 +31323,7 @@ macro_rules! cite_arena_boot_2 {
     () => {
         (
             &[
-                ("runs.rs", 939, 939),
+                ("arena.rs", 939, 939),
             ],
             &[
                 "The",
@@ -31350,7 +31350,7 @@ macro_rules! cite_arena_boot_3 {
     () => {
         (
             &[
-                ("runs.rs", 940, 941),
+                ("arena.rs", 940, 941),
             ],
             &[
                 "__fib_units",
@@ -31711,7 +31711,7 @@ macro_rules! cite_arena_boot_19 {
     () => {
         (
             &[
-                ("config.rs", 858, 858),
+                ("arena.rs", 858, 858),
             ],
             &[
                 "Upstream",
@@ -31738,8 +31738,8 @@ macro_rules! cite_arena_boot_20 {
     () => {
         (
             &[
-                ("config.rs", 985, 985),
-                ("config.rs", 1077, 1077),
+                ("arena.rs", 985, 985),
+                ("arena.rs", 1077, 1077),
             ],
             &[
                 "through",
@@ -31896,7 +31896,7 @@ macro_rules! cite_arena_boot_26 {
         (
             &[
                 ("config_amd64.hpp", 73, 73),
-                ("config_amd64.hpp", 828, 828),
+                ("lib.rs", 828, 828),
             ],
             &[
                 "survives",
@@ -31924,7 +31924,7 @@ macro_rules! cite_arena_boot_27 {
     () => {
         (
             &[
-                ("config_amd64.hpp", 836, 836),
+                ("lib.rs", 836, 836),
             ],
             &[
                 "own",
@@ -32188,7 +32188,7 @@ macro_rules! cite_arena_allocate_3 {
     () => {
         (
             &[
-                ("harden.hpp", 829, 829),
+                ("arena.hpp", 829, 829),
             ],
             &[
                 "Deviation",
@@ -32231,7 +32231,7 @@ macro_rules! cite_arena_allocate_4 {
     () => {
         (
             &[
-                ("harden.hpp", 830, 831),
+                ("arena.hpp", 830, 831),
             ],
             &[
                 "The",
@@ -32259,7 +32259,7 @@ macro_rules! cite_arena_allocate_5 {
     () => {
         (
             &[
-                ("harden.hpp", 832, 832),
+                ("arena.hpp", 832, 832),
             ],
             &[
                 "Deviation",
@@ -32285,7 +32285,7 @@ macro_rules! cite_arena_allocate_6 {
     () => {
         (
             &[
-                ("harden.hpp", 834, 839),
+                ("arena.hpp", 834, 839),
             ],
             &[
                 "The",
@@ -32313,8 +32313,8 @@ macro_rules! cite_arena_allocate_7 {
     () => {
         (
             &[
-                ("harden.hpp", 835, 835),
-                ("harden.hpp", 827, 827),
+                ("arena.hpp", 835, 835),
+                ("arena.hpp", 827, 827),
             ],
             &[
                 "is",
@@ -32356,7 +32356,7 @@ macro_rules! cite_arena_allocate_9 {
     () => {
         (
             &[
-                ("config.rs", 837, 837),
+                ("arena.hpp", 837, 837),
             ],
             &[
                 "Deviation",
@@ -32610,8 +32610,8 @@ macro_rules! cite_arena_release_spare_2 {
     () => {
         (
             &[
-                ("config.rs", 894, 895),
-                ("config.rs", 903, 903),
+                ("arena.rs", 894, 895),
+                ("arena.rs", 903, 903),
             ],
             &[
                 "if",
@@ -32805,7 +32805,7 @@ macro_rules! cite_arena_release_spare_10 {
     () => {
         (
             &[
-                ("harden.hpp", 957, 957),
+                ("arena.hpp", 957, 957),
             ],
             &[
                 "The",
@@ -33321,7 +33321,7 @@ macro_rules! cite_arena_push_2 {
     () => {
         (
             &[
-                ("config.rs", 957, 957),
+                ("arena.rs", 957, 957),
             ],
             &[
                 "Deviation",
@@ -33346,7 +33346,7 @@ macro_rules! cite_arena_push_3 {
     () => {
         (
             &[
-                ("config.rs", 960, 979),
+                ("arena.rs", 960, 979),
             ],
             &[
                 "The",
@@ -33370,8 +33370,8 @@ macro_rules! cite_arena_push_4 {
     () => {
         (
             &[
-                ("config.rs", 961, 970),
-                ("config.rs", 1002, 1002),
+                ("arena.rs", 961, 970),
+                ("arena.rs", 1002, 1002),
             ],
             &[
                 "An",
@@ -33396,7 +33396,7 @@ macro_rules! cite_arena_push_5 {
     () => {
         (
             &[
-                ("config.rs", 963, 963),
+                ("arena.rs", 963, 963),
             ],
             &[
                 "past",
@@ -33421,7 +33421,7 @@ macro_rules! cite_arena_push_6 {
     () => {
         (
             &[
-                ("config.rs", 965, 965),
+                ("arena.rs", 965, 965),
             ],
             &[
                 "Claim",
@@ -33444,7 +33444,7 @@ macro_rules! cite_arena_push_7 {
     () => {
         (
             &[
-                ("config.rs", 967, 967),
+                ("arena.rs", 967, 967),
             ],
             &[
                 "The",
@@ -33468,7 +33468,7 @@ macro_rules! cite_arena_push_8 {
     () => {
         (
             &[
-                ("config.rs", 969, 969),
+                ("arena.rs", 969, 969),
             ],
             &[
                 "The",
@@ -33497,8 +33497,8 @@ macro_rules! cite_arena_push_9 {
     () => {
         (
             &[
-                ("config.rs", 971, 971),
-                ("config.rs", 835, 835),
+                ("arena.rs", 971, 971),
+                ("arena.rs", 835, 835),
                 ("arena.rs", 6544, 6544),
             ],
             &[
@@ -33540,7 +33540,7 @@ macro_rules! cite_arena_push_11 {
     () => {
         (
             &[
-                ("config.rs", 972, 978),
+                ("arena.rs", 972, 978),
             ],
             &[
                 "cached",
@@ -33886,7 +33886,7 @@ macro_rules! cite_arena_push_26 {
     () => {
         (
             &[
-                ("topology.rs", 982, 982),
+                ("arena.rs", 982, 982),
                 ("arena.rs", 4020, 4020),
             ],
             &[
@@ -34114,8 +34114,8 @@ macro_rules! cite_arena_push_35 {
     () => {
         (
             &[
-                ("gate.rs", 1192, 1192),
-                ("gate.rs", 1215, 1215),
+                ("arena.rs", 1192, 1192),
+                ("arena.rs", 1215, 1215),
             ],
             &[
                 "than",
@@ -34142,7 +34142,7 @@ macro_rules! cite_arena_push_36 {
     () => {
         (
             &[
-                ("gate.rs", 1095, 1095),
+                ("arena.rs", 1095, 1095),
             ],
             &[
                 "length",
@@ -34167,8 +34167,8 @@ macro_rules! cite_arena_push_37 {
     () => {
         (
             &[
-                ("gate.rs", 1102, 1102),
-                ("gate.rs", 1107, 1108),
+                ("arena.rs", 1102, 1102),
+                ("arena.rs", 1107, 1108),
             ],
             &[
                 "len",
@@ -34656,8 +34656,8 @@ macro_rules! cite_arena_ts_pop_11 {
     () => {
         (
             &[
-                ("malloc.hpp", 1192, 1192),
-                ("malloc.hpp", 1215, 1215),
+                ("arena.rs", 1192, 1192),
+                ("arena.rs", 1215, 1215),
             ],
             &[
                 "pop",
@@ -34680,7 +34680,7 @@ macro_rules! cite_arena_ts_pop_12 {
     () => {
         (
             &[
-                ("malloc.hpp", 1095, 1095),
+                ("arena.rs", 1095, 1095),
             ],
             &[
                 "forwarder",
@@ -34709,8 +34709,8 @@ macro_rules! cite_arena_ts_pop_13 {
     () => {
         (
             &[
-                ("malloc.hpp", 1095, 1095),
-                ("malloc.hpp", 1215, 1215),
+                ("arena.rs", 1095, 1095),
+                ("arena.rs", 1215, 1215),
             ],
             &[
                 "than",
@@ -34736,7 +34736,7 @@ macro_rules! cite_arena_ts_pop_14 {
     () => {
         (
             &[
-                ("malloc.hpp", 1195, 1195),
+                ("arena.rs", 1195, 1195),
             ],
             &[
                 "shrink",
@@ -34762,7 +34762,7 @@ macro_rules! cite_arena_ts_pop_15 {
     () => {
         (
             &[
-                ("malloc.hpp", 1198, 1198),
+                ("arena.rs", 1198, 1198),
             ],
             &[
                 "before",
@@ -34791,8 +34791,8 @@ macro_rules! cite_arena_ts_pop_16 {
     () => {
         (
             &[
-                ("malloc.hpp", 1214, 1214),
-                ("malloc.hpp", 1189, 1189),
+                ("arena.rs", 1214, 1214),
+                ("arena.rs", 1189, 1189),
             ],
             &[
                 "does",
@@ -35127,7 +35127,7 @@ macro_rules! cite_arena_ts_pop_29 {
     () => {
         (
             &[
-                ("runs.rs", 1187, 1187),
+                ("arena.rs", 1187, 1187),
             ],
             &[
                 "The",
@@ -35157,10 +35157,10 @@ macro_rules! cite_arena_ts_pop_30 {
     () => {
         (
             &[
-                ("runs.rs", 1188, 1188),
-                ("runs.rs", 1211, 1211),
-                ("runs.rs", 1192, 1192),
-                ("runs.rs", 1215, 1215),
+                ("arena.rs", 1188, 1188),
+                ("arena.rs", 1211, 1211),
+                ("arena.rs", 1192, 1192),
+                ("arena.rs", 1215, 1215),
             ],
             &[
                 "across",
@@ -35183,7 +35183,7 @@ macro_rules! cite_arena_ts_pop_31 {
     () => {
         (
             &[
-                ("runs.rs", 1192, 1192),
+                ("arena.rs", 1192, 1192),
             ],
             &[
                 "because",
@@ -35390,7 +35390,7 @@ macro_rules! cite_arena_resize_1 {
     () => {
         (
             &[
-                ("malloc.hpp", 1188, 1188),
+                ("arena.rs", 1188, 1188),
             ],
             &[
                 "null",
@@ -35596,7 +35596,7 @@ macro_rules! cite_arena_resize_9 {
     () => {
         (
             &[
-                ("config.rs", 1197, 1197),
+                ("arena.rs", 1197, 1197),
             ],
             &[
                 "are",
@@ -35625,7 +35625,7 @@ macro_rules! cite_arena_resize_10 {
     () => {
         (
             &[
-                ("config.rs", 1196, 1208),
+                ("arena.rs", 1196, 1208),
             ],
             &[
                 "Deviation",
@@ -35668,7 +35668,7 @@ macro_rules! cite_arena_resize_11 {
     () => {
         (
             &[
-                ("config.rs", 1209, 1209),
+                ("arena.rs", 1209, 1209),
                 ("config.rs", 401, 401),
             ],
             &[
@@ -35694,7 +35694,7 @@ macro_rules! cite_arena_resize_12 {
     () => {
         (
             &[
-                ("config.rs", 1211, 1211),
+                ("arena.rs", 1211, 1211),
             ],
             &[
                 "(none)",
@@ -35709,7 +35709,7 @@ macro_rules! cite_arena_resize_13 {
     () => {
         (
             &[
-                ("config.rs", 1212, 1213),
+                ("arena.rs", 1212, 1213),
             ],
             &[
                 "Out",
@@ -37157,7 +37157,7 @@ macro_rules! cite_arena_test_fresh_state_matches_the__3 {
     () => {
         (
             &[
-                ("mpsc.rs", 859, 859),
+                ("arena.hpp", 859, 859),
             ],
             &[
                 "The",
@@ -37263,7 +37263,7 @@ macro_rules! cite_arena_test_derived_counts_are_not_i_2 {
     () => {
         (
             &[
-                ("gate.rs", 757, 757),
+                ("arena.hpp", 757, 757),
             ],
             &[
                 "Index",
@@ -37553,8 +37553,8 @@ macro_rules! cite_arena_test_account_stores_the_value_2 {
         (
             &[
                 ("run-gates-sam.sh", 107, 110),
-                ("run-gates-sam.sh", 1181, 1181),
-                ("run-gates-sam.sh", 1376, 1376),
+                ("arena.hpp", 1181, 1181),
+                ("arena.hpp", 1376, 1376),
             ],
             &[
                 "is",
@@ -37690,7 +37690,7 @@ macro_rules! cite_arena_test_account_stores_the_value_7 {
     () => {
         (
             &[
-                ("run-gates-sam.sh", 1325, 1332),
+                ("arena.hpp", 1325, 1332),
             ],
             &[
                 "is",
@@ -37880,7 +37880,7 @@ macro_rules! cite_arena_test_prepare_window_full_succ_1 {
     () => {
         (
             &[
-                ("region.rs", 941, 941),
+                ("arena.rs", 941, 941),
             ],
             &[
                 "call",
@@ -38651,10 +38651,10 @@ macro_rules! cite_arena_test_prepare_window_records_t_1 {
         (
             &[
                 ("runs.rs", 719, 719),
-                ("runs.rs", 1134, 1134),
-                ("runs.rs", 1159, 1159),
-                ("runs.rs", 1264, 1264),
-                ("runs.rs", 1310, 1310),
+                ("arena.rs", 1134, 1134),
+                ("arena.rs", 1159, 1159),
+                ("arena.rs", 1264, 1264),
+                ("arena.rs", 1310, 1310),
             ],
             &[
                 "arena",
@@ -38676,7 +38676,7 @@ macro_rules! cite_arena_test_prepare_window_records_t_2 {
     () => {
         (
             &[
-                ("runs.rs", 1340, 1340),
+                ("arena.rs", 1340, 1340),
             ],
             &[
                 "so",
@@ -38888,7 +38888,7 @@ macro_rules! cite_arena_test_mapped_bytes_returns_to__2 {
     () => {
         (
             &[
-                ("region.rs", 870, 870),
+                ("arena.rs", 870, 870),
             ],
             &[
                 "drain",
@@ -39773,7 +39773,7 @@ macro_rules! cite_arena_test_advance_window_standby_s_3 {
     () => {
         (
             &[
-                ("region.rs", 873, 875),
+                ("arena.rs", 873, 875),
             ],
             &[
                 "standby",
@@ -39911,7 +39911,7 @@ macro_rules! cite_arena_test_advance_window_uses_the__3 {
     () => {
         (
             &[
-                ("region.rs", 873, 875),
+                ("arena.rs", 873, 875),
             ],
             &[
                 "arena_test",
@@ -41466,7 +41466,7 @@ macro_rules! cite_arena_test_release_run_keys_the_inv_1 {
     () => {
         (
             &[
-                ("runs.rs", 2192, 2192),
+                ("arena.rs", 2192, 2192),
             ],
             &[
                 "inverses",
@@ -41520,8 +41520,8 @@ macro_rules! cite_arena_test_release_run_keys_the_inv_3 {
     () => {
         (
             &[
-                ("tree.rs", 422, 422),
-                ("tree.rs", 430, 430),
+                ("runs.rs", 422, 422),
+                ("runs.rs", 430, 430),
             ],
             &[
                 "frozen",
@@ -41657,7 +41657,7 @@ macro_rules! cite_arena_test_release_run_discards_the_1 {
     () => {
         (
             &[
-                ("tree.rs", 430, 430),
+                ("runs.rs", 430, 430),
             ],
             &[
                 "discard_idle",
@@ -41878,7 +41878,7 @@ macro_rules! cite_arena_test_release_run_discards_the_8 {
     () => {
         (
             &[
-                ("runs.rs", 1223, 1223),
+                ("arena.hpp", 1223, 1223),
             ],
             &[
                 "Raise",
@@ -42002,9 +42002,9 @@ macro_rules! cite_arena_test_evict_whole_leaves_a_hot_1 {
     () => {
         (
             &[
-                ("runs.rs", 1227, 1227),
-                ("runs.rs", 1258, 1258),
-                ("runs.rs", 1327, 1327),
+                ("arena.hpp", 1227, 1227),
+                ("arena.hpp", 1258, 1258),
+                ("arena.hpp", 1327, 1327),
             ],
             &[
                 "guards",
@@ -42027,7 +42027,7 @@ macro_rules! cite_arena_test_evict_whole_clears_hot_e_1 {
     () => {
         (
             &[
-                ("runs.rs", 1227, 1227),
+                ("arena.hpp", 1227, 1227),
             ],
             &[
                 "available",
@@ -42050,7 +42050,7 @@ macro_rules! cite_arena_test_evict_whole_clears_hot_e_2 {
     () => {
         (
             &[
-                ("runs.rs", 1228, 1228),
+                ("arena.hpp", 1228, 1228),
             ],
             &[
                 "available",
@@ -42340,7 +42340,7 @@ macro_rules! cite_arena_test_evict_whole_evicts_only__4 {
     () => {
         (
             &[
-                ("runs.rs", 1237, 1237),
+                ("arena_test.rs", 1237, 1237),
             ],
             &[
                 "arena_test",
@@ -42516,7 +42516,7 @@ macro_rules! cite_arena_test_evict_splices_a_parked_r_1 {
     () => {
         (
             &[
-                ("runs.rs", 1239, 1239),
+                ("arena_test.rs", 1239, 1239),
             ],
             &[
                 "Only",
@@ -42636,7 +42636,7 @@ macro_rules! cite_arena_test_evict_clears_a_stale_par_1 {
     () => {
         (
             &[
-                ("runs.rs", 1246, 1246),
+                ("arena_test.rs", 1246, 1246),
             ],
             &[
                 "actually",
@@ -42663,7 +42663,7 @@ macro_rules! cite_arena_test_evict_clears_a_stale_par_2 {
     () => {
         (
             &[
-                ("runs.rs", 1244, 1244),
+                ("arena_test.rs", 1244, 1244),
             ],
             &[
                 "Upstream",
@@ -42687,7 +42687,7 @@ macro_rules! cite_arena_test_evict_clears_a_stale_par_3 {
     () => {
         (
             &[
-                ("runs.rs", 1524, 1524),
+                ("arena_test.rs", 1524, 1524),
             ],
             &[
                 "found",
@@ -42764,7 +42764,7 @@ macro_rules! cite_arena_test_evict_partial_leaves_tem_1 {
     () => {
         (
             &[
-                ("runs.rs", 1253, 1255),
+                ("arena_test.rs", 1253, 1255),
             ],
             &[
                 "sit",
@@ -42867,7 +42867,7 @@ macro_rules! cite_arena_test_evict_clears_the_class_a_1 {
     () => {
         (
             &[
-                ("runs.rs", 1250, 1250),
+                ("arena_test.rs", 1250, 1250),
             ],
             &[
                 "index",
@@ -42894,7 +42894,7 @@ macro_rules! cite_arena_test_evict_clears_the_class_a_2 {
     () => {
         (
             &[
-                ("runs.rs", 1251, 1251),
+                ("arena_test.rs", 1251, 1251),
             ],
             &[
                 "quarantine",
@@ -42946,7 +42946,7 @@ macro_rules! cite_arena_test_evict_whole_resets_hot_a_1 {
     () => {
         (
             &[
-                ("runs.rs", 1232, 1232),
+                ("arena_test.rs", 1232, 1232),
             ],
             &[
                 "the",
@@ -43097,7 +43097,7 @@ macro_rules! cite_arena_test_evict_takes_the_rank_fro_1 {
         (
             &[
                 ("arena.hpp", 1241, 1241),
-                ("arena.hpp", 2497, 2497),
+                ("arena_test.rs", 2497, 2497),
             ],
             &[
                 "is",
@@ -44454,7 +44454,7 @@ macro_rules! cite_arena_test_reserve_run_advances_the_4 {
     () => {
         (
             &[
-                ("config.rs", 3019, 3023),
+                ("arena.rs", 3019, 3023),
             ],
             &[
                 "order",
@@ -44509,7 +44509,7 @@ macro_rules! cite_arena_test_reserve_run_resets_a_rec_1 {
         (
             &[
                 ("config.rs", 327, 327),
-                ("config.rs", 2991, 2991),
+                ("arena.rs", 2991, 2991),
             ],
             &[
                 "Upstream",
@@ -45410,7 +45410,7 @@ macro_rules! cite_arena_test_publish_run_refuses_a_no_1 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 345, 345),
+                ("arena.hpp", 345, 345),
             ],
             &[
                 "Deviation",
@@ -45436,7 +45436,7 @@ macro_rules! cite_arena_test_publish_run_takes_its_ex_1 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 345, 345),
+                ("arena.hpp", 345, 345),
             ],
             &[
                 "must",
@@ -47291,7 +47291,7 @@ macro_rules! cite_arena_test_extent_below_the_run_add_1 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 1134, 1134),
+                ("arena.hpp", 1134, 1134),
             ],
             &[
                 "which",
@@ -47320,7 +47320,7 @@ macro_rules! cite_arena_test_extent_below_the_run_add_2 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 433, 458),
+                ("arena.hpp", 433, 458),
             ],
             &[
                 "not",
@@ -47347,7 +47347,7 @@ macro_rules! cite_arena_test_extent_below_the_run_add_3 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 586, 586),
+                ("arena.hpp", 586, 586),
             ],
             &[
                 "the",
@@ -47374,7 +47374,7 @@ macro_rules! cite_arena_test_extent_matches_a_publish_1 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 1325, 1332),
+                ("arena.hpp", 1325, 1332),
             ],
             &[
                 "purge",
@@ -48635,7 +48635,7 @@ macro_rules! cite_arena_test_cache_whole_refuses_tier_1 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 565, 565),
+                ("arena.rs", 565, 565),
             ],
             &[
                 "first",
@@ -48664,7 +48664,7 @@ macro_rules! cite_arena_test_cache_whole_refuses_tier_2 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 584, 584),
+                ("arena.rs", 584, 584),
             ],
             &[
                 "rather",
@@ -48732,7 +48732,7 @@ macro_rules! cite_arena_test_cache_whole_refuses_a_ra_1 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 565, 565),
+                ("arena.rs", 565, 565),
             ],
             &[
                 "second",
@@ -48759,7 +48759,7 @@ macro_rules! cite_arena_test_cache_whole_refuses_a_ra_2 {
     () => {
         (
             &[
-                ("fib_runs.hpp", 564, 564),
+                ("arena.rs", 564, 564),
             ],
             &[
                 "Deviation",
@@ -49566,7 +49566,7 @@ macro_rules! cite_arena_test_drop_direct_of_the_only__4 {
     () => {
         (
             &[
-                ("arena.hpp", 1774, 1774),
+                ("arena.rs", 1774, 1774),
             ],
             &[
                 "park_refuses_an_out_of_range_rank_without_touching_state",
@@ -51803,7 +51803,7 @@ macro_rules! cite_arena_test_boot_provisions_one_wind_2 {
     () => {
         (
             &[
-                ("config.rs", 939, 939),
+                ("arena.hpp", 939, 939),
             ],
             &[
                 "is",
@@ -51831,7 +51831,7 @@ macro_rules! cite_arena_test_allocate_refuses_zero_an_1 {
     () => {
         (
             &[
-                ("config.rs", 827, 830),
+                ("arena.hpp", 827, 830),
             ],
             &[
                 "The",
@@ -51857,8 +51857,8 @@ macro_rules! cite_arena_test_allocate_refuses_zero_an_2 {
     () => {
         (
             &[
-                ("config.rs", 828, 828),
-                ("config.rs", 830, 830),
+                ("arena.hpp", 828, 828),
+                ("arena.hpp", 830, 830),
             ],
             &[
                 "so",
@@ -51984,8 +51984,8 @@ macro_rules! cite_arena_test_allocate_tier_boundaries_1 {
     () => {
         (
             &[
-                ("harden.hpp", 834, 834),
-                ("harden.hpp", 836, 836),
+                ("arena.rs", 834, 834),
+                ("arena.rs", 836, 836),
             ],
             &[
                 "is",
@@ -54203,7 +54203,7 @@ macro_rules! cite_arena_test_total_usage_reads_the_ma_1 {
     () => {
         (
             &[
-                ("region.rs", 1165, 1165),
+                ("arena.rs", 1165, 1165),
                 ("arena.rs", 78, 78),
             ],
             &[
@@ -54331,7 +54331,7 @@ macro_rules! cite_arena_test_total_usage_of_class_mat_3 {
     () => {
         (
             &[
-                ("abcmalloc_realloc.cpp", 1185, 1216),
+                ("arena.rs", 1185, 1216),
             ],
             &[
                 "The",
@@ -54381,8 +54381,8 @@ macro_rules! cite_arena_test_total_usage_of_class_mat_5 {
     () => {
         (
             &[
-                ("config.rs", 1195, 1195),
-                ("config.rs", 1196, 1208),
+                ("arena.rs", 1195, 1195),
+                ("arena.rs", 1196, 1208),
             ],
             &[
                 "conjunct",
@@ -54502,7 +54502,7 @@ macro_rules! cite_arena_test_resize_null_with_zero_si_1 {
     () => {
         (
             &[
-                ("malloc.hpp", 1190, 1190),
+                ("arena.rs", 1190, 1190),
             ],
             &[
                 "old",
@@ -54529,7 +54529,7 @@ macro_rules! cite_arena_test_resize_null_with_zero_si_2 {
     () => {
         (
             &[
-                ("malloc.hpp", 1202, 1202),
+                ("arena.rs", 1202, 1202),
             ],
             &[
                 "alone",
@@ -54604,7 +54604,7 @@ macro_rules! cite_arena_test_resize_interior_pointer__1 {
     () => {
         (
             &[
-                ("malloc.hpp", 1191, 1194),
+                ("arena.rs", 1191, 1194),
             ],
             &[
                 "at",
@@ -54634,7 +54634,7 @@ macro_rules! cite_arena_test_resize_interior_pointer__2 {
     () => {
         (
             &[
-                ("malloc.hpp", 1192, 1192),
+                ("arena.rs", 1192, 1192),
             ],
             &[
                 "null",
@@ -54683,7 +54683,7 @@ macro_rules! cite_arena_test_resize_to_zero_frees_the_1 {
     () => {
         (
             &[
-                ("malloc.hpp", 1195, 1195),
+                ("arena.rs", 1195, 1195),
             ],
             &[
                 "old",
@@ -54712,7 +54712,7 @@ macro_rules! cite_arena_test_resize_to_zero_frees_the_2 {
     () => {
         (
             &[
-                ("malloc.hpp", 1209, 1209),
+                ("arena.rs", 1209, 1209),
             ],
             &[
                 "are",
@@ -54739,7 +54739,7 @@ macro_rules! cite_arena_test_resize_to_zero_frees_the_3 {
     () => {
         (
             &[
-                ("malloc.hpp", 1196, 1208),
+                ("arena.rs", 1196, 1208),
             ],
             &[
                 "size",
@@ -54787,7 +54787,7 @@ macro_rules! cite_arena_test_resize_shrink_is_in_plac_1 {
     () => {
         (
             &[
-                ("malloc.hpp", 1185, 1185),
+                ("arena.rs", 1185, 1185),
             ],
             &[
                 "The",
@@ -54815,7 +54815,7 @@ macro_rules! cite_arena_test_resize_shrink_with_defau_1 {
     () => {
         (
             &[
-                ("malloc.hpp", 1211, 1216),
+                ("arena.rs", 1211, 1216),
             ],
             &[
                 "old",
@@ -54843,7 +54843,7 @@ macro_rules! cite_arena_test_resize_shrink_with_defau_2 {
     () => {
         (
             &[
-                ("malloc.hpp", 1215, 1215),
+                ("arena.rs", 1215, 1215),
             ],
             &[
                 "dead",
@@ -54920,7 +54920,7 @@ macro_rules! cite_arena_test_resize_grow_past_the_dir_1 {
     () => {
         (
             &[
-                ("malloc.hpp", 1214, 1214),
+                ("arena.rs", 1214, 1214),
             ],
             &[
                 "keep",
@@ -54947,7 +54947,7 @@ macro_rules! cite_arena_test_resize_at_exact_old_take_1 {
     () => {
         (
             &[
-                ("malloc.hpp", 1190, 1190),
+                ("arena.rs", 1190, 1190),
             ],
             &[
                 "units",
@@ -55023,7 +55023,7 @@ macro_rules! cite_arena_test_resize_at_exact_old_take_3 {
     () => {
         (
             &[
-                ("harden.hpp", 1212, 1213),
+                ("arena.rs", 1212, 1213),
             ],
             &[
                 "refuses",
@@ -55050,7 +55050,7 @@ macro_rules! cite_arena_test_resize_at_exact_old_take_4 {
     () => {
         (
             &[
-                ("harden.hpp", 1214, 1214),
+                ("arena.rs", 1214, 1214),
             ],
             &[
                 "would",
@@ -55082,7 +55082,7 @@ macro_rules! cite_arena_test_resize_at_exact_old_take_5 {
     () => {
         (
             &[
-                ("harden.hpp", 7201, 7201),
+                ("arena.rs", 7201, 7201),
             ],
             &[
                 "each",
@@ -55108,7 +55108,7 @@ macro_rules! cite_arena_test_resize_grow_past_the_har_1 {
     () => {
         (
             &[
-                ("harden.hpp", 1212, 1212),
+                ("arena.rs", 1212, 1212),
             ],
             &[
                 "keep",
@@ -55156,7 +55156,7 @@ macro_rules! cite_arena_test_resize_grow_past_the_har_2 {
     () => {
         (
             &[
-                ("harden.hpp", 10684, 10684),
+                ("runs.hpp", 10684, 10684),
             ],
             &[
                 "resize_grow_with_default_keep_",
@@ -55178,7 +55178,7 @@ macro_rules! cite_arena_test_resize_grow_past_the_har_3 {
     () => {
         (
             &[
-                ("harden.hpp", 7201, 7201),
+                ("arena.rs", 7201, 7201),
             ],
             &[
                 "contract",
@@ -55237,7 +55237,7 @@ macro_rules! cite_arena_test_resize_grow_by_one_past__2 {
     () => {
         (
             &[
-                ("gate.rs", 7186, 7186),
+                ("arena.rs", 7186, 7186),
             ],
             &[
                 "verbatim",
@@ -55274,7 +55274,7 @@ macro_rules! cite_arena_test_resize_leaves_no_owner_o_1 {
     () => {
         (
             &[
-                ("gate.rs", 1188, 1188),
+                ("arena.rs", 1188, 1188),
             ],
             &[
                 "The",
@@ -55300,7 +55300,7 @@ macro_rules! cite_arena_test_resize_leaves_no_owner_o_2 {
     () => {
         (
             &[
-                ("gate.rs", 7219, 7219),
+                ("arena.rs", 7219, 7219),
             ],
             &[
                 "grow",
@@ -55329,8 +55329,8 @@ macro_rules! cite_arena_test_resize_leaves_no_owner_o_3 {
     () => {
         (
             &[
-                ("gate.rs", 7172, 7172),
-                ("gate.rs", 7152, 7152),
+                ("arena.rs", 7172, 7172),
+                ("arena.rs", 7152, 7152),
             ],
             &[
                 "In",
@@ -55384,7 +55384,7 @@ macro_rules! cite_arena_test_resize_leaves_no_owner_o_4 {
     () => {
         (
             &[
-                ("gate.rs", 1193, 1194),
+                ("arena.rs", 1193, 1194),
             ],
             &[
                 "The",
@@ -56902,7 +56902,7 @@ macro_rules! cite_config_top_43 {
             &[
                 ("config_fib.hpp", 77, 77),
                 ("config_fib.hpp", 116, 116),
-                ("config_fib.hpp", 134, 134),
+                ("fib_runs.hpp", 134, 134),
                 ("arena.hpp", 447, 447),
             ],
             &[
@@ -63143,8 +63143,8 @@ macro_rules! cite_region_fmt_7 {
         (
             &[
                 ("fib_region.hpp", 93, 93),
-                ("fib_region.hpp", 875, 875),
-                ("fib_region.hpp", 880, 880),
+                ("arena.hpp", 875, 875),
+                ("arena.hpp", 880, 880),
             ],
             &[
                 "arena",
@@ -63170,7 +63170,7 @@ macro_rules! cite_region_fmt_8 {
     () => {
         (
             &[
-                ("fib_region.hpp", 885, 885),
+                ("arena.hpp", 885, 885),
             ],
             &[
                 "unmap",
@@ -63618,7 +63618,7 @@ macro_rules! cite_runs_top_9 {
     () => {
         (
             &[
-                ("config_amd64.hpp", 620, 620),
+                ("arena.hpp", 620, 620),
             ],
             &[
                 "Which",
@@ -63649,8 +63649,8 @@ macro_rules! cite_runs_top_10 {
     () => {
         (
             &[
-                ("config_amd64.hpp", 1518, 1518),
-                ("config_amd64.hpp", 716, 716),
+                ("arena.hpp", 1518, 1518),
+                ("arena.hpp", 716, 716),
             ],
             &[
                 "__is_cached",
@@ -63678,9 +63678,9 @@ macro_rules! cite_runs_top_11 {
     () => {
         (
             &[
-                ("config_amd64.hpp", 725, 725),
-                ("config_amd64.hpp", 756, 756),
-                ("config_amd64.hpp", 719, 719),
+                ("arena.hpp", 725, 725),
+                ("arena.hpp", 756, 756),
+                ("arena.hpp", 719, 719),
             ],
             &[
                 "after",
@@ -63709,7 +63709,7 @@ macro_rules! cite_runs_top_12 {
     () => {
         (
             &[
-                ("config_amd64.hpp", 1335, 1335),
+                ("arena.hpp", 1335, 1335),
                 ("tapi.hpp", 249, 249),
             ],
             &[
@@ -63736,7 +63736,7 @@ macro_rules! cite_runs_top_13 {
     () => {
         (
             &[
-                ("tapi.hpp", 1048, 1048),
+                ("arena.hpp", 1048, 1048),
             ],
             &[
                 "cross",
@@ -63793,8 +63793,8 @@ macro_rules! cite_runs_top_15 {
     () => {
         (
             &[
-                ("malloc.hpp", 1134, 1134),
-                ("malloc.hpp", 1264, 1264),
+                ("arena.hpp", 1134, 1134),
+                ("arena.hpp", 1264, 1264),
             ],
             &[
                 "itself",
@@ -64074,7 +64074,7 @@ macro_rules! cite_runs_class_bytes_1 {
     () => {
         (
             &[
-                ("config_fib.hpp", 316, 320),
+                ("arena.hpp", 316, 320),
             ],
             &[
                 "__fib_tier",
@@ -64418,7 +64418,7 @@ macro_rules! cite_runs_has_1 {
     () => {
         (
             &[
-                ("config_amd64.hpp", 296, 306),
+                ("arena.hpp", 296, 306),
             ],
             &[
                 "set",
@@ -64765,7 +64765,7 @@ macro_rules! cite_runs_default_13 {
     () => {
         (
             &[
-                ("config_fib.hpp", 232, 282),
+                ("arena.hpp", 232, 282),
             ],
             &[
                 "The",
@@ -66613,7 +66613,7 @@ macro_rules! cite_tree_new_inventory_6 {
     () => {
         (
             &[
-                ("inspect.hpp", 153, 154),
+                ("docs-sam/fibmalloc-buddy-tree-and-runs-sam.md", 153, 154),
             ],
             &[
                 "Bit",
@@ -66664,7 +66664,7 @@ macro_rules! cite_tree_default_1 {
     () => {
         (
             &[
-                ("inspect.hpp", 215, 215),
+                ("docs-sam/fibmalloc-buddy-tree-and-runs-sam.md", 215, 215),
             ],
             &[
                 "zeroed",
@@ -66690,7 +66690,7 @@ macro_rules! cite_tree_new_1 {
     () => {
         (
             &[
-                ("inspect.hpp", 154, 154),
+                ("docs-sam/fibmalloc-buddy-tree-and-runs-sam.md", 154, 154),
             ],
             &[
                 "Bitmask",
@@ -66720,7 +66720,7 @@ macro_rules! cite_tree_link_1 {
     () => {
         (
             &[
-                ("inspect.hpp", 159, 159),
+                ("docs-sam/fibmalloc-buddy-tree-and-runs-sam.md", 159, 159),
             ],
             &[
                 "Whether",
@@ -66745,7 +66745,7 @@ macro_rules! cite_tree_free_count_1 {
     () => {
         (
             &[
-                ("inspect.hpp", 168, 180),
+                ("docs-sam/fibmalloc-buddy-tree-and-runs-sam.md", 168, 180),
             ],
             &[
                 "track",
