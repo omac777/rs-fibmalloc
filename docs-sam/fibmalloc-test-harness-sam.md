@@ -193,7 +193,7 @@ directory name, overridable with `OWNER=<name>`. It is advisory but load-bearing
 
 ## Crust and ABI test authoring (added 2026-12-23)
 
-Three integration binaries under `fibmalloc/tests` were written across `0797855`..`a77967c`, and ten things were
+Three integration binaries under `fibmalloc/tests` were written across `0797855`..`a77967c`, and eleven things were
 learned while doing it. Every line coordinate below was read back from the file in the session that wrote this section,
 and each cited line contains the expression it is offered as a witness for.
 
@@ -223,14 +223,14 @@ and each cited line contains the expression it is offered as a witness for.
 
 - **A zeroing test must dirty the extent it recycles, or it can pass for free.** Freshly mapped pages already read
   zero, so "every byte is 0" on a brand-new grant is vacuous; the first draft of one such test survived a mutation that
-  removed the zeroing entirely. The witnesses that hold do it in sequence: `fibmalloc/tests/abi_interpose_sam.rs:852`
-  writes `0xA5` across the block, the block is freed, `fibmalloc/tests/abi_interpose_sam.rs:854` re-requests the same
+  removed the zeroing entirely. The witnesses that hold do it in sequence: `fibmalloc/tests/abi_interpose_sam.rs:873`
+  writes `0xA5` across the block, the block is freed, `fibmalloc/tests/abi_interpose_sam.rs:875` re-requests the same
   shape, and the assert message reports whether the reuse actually happened. Keep the reuse in the message, because a
   later edit that stops recycling turns the test green-but-weak rather than red.
 
 - **`cfree` is not exported by this host's glibc.** `nm -D --defined-only /lib64/lp64d/libc.so.6` returns no match,
   so declaring it in the test's `unsafe extern "C"` block makes the *test binary* fail to link - which looks like a
-  defect in the ABI crate and is not. Resolving it by lookup instead (`fibmalloc/tests/abi_interpose_sam.rs:645`) is
+  defect in the ABI crate and is not. Resolving it by lookup instead (`fibmalloc/tests/abi_interpose_sam.rs:666`) is
   both buildable and a stronger claim: it shows the preloaded artifact answers a real symbol lookup.
 
 - **`LD_PRELOAD` does not interpose a direct call to a weak glibc symbol in the release profile.** This host's
@@ -241,8 +241,41 @@ and each cited line contains the expression it is offered as a witness for.
   calling `memalign(24, 48)` directly got a live glibc pointer where the artifact returns null, so the assertion
   that reads "the artifact refuses a non-power-of-two alignment" was testing glibc. `dlsym(RTLD_DEFAULT, name)`
   resolves through the global scope in load order and so does reach the preload, which is why the obsolete family
-  is resolved that way (`fibmalloc/tests/abi_interpose_sam.rs:676` onward) instead of declared. The test is only
-  honest in the profile the gate runs, so run it under `--release` before claiming interposition coverage.
+  is resolved that way (`fibmalloc/tests/abi_interpose_sam.rs:697` onward) instead of declared. The test is only
+  honest in the profile the gate runs, so run it under `--release` before claiming interposition coverage - and
+  check which artifact it loaded while you are there, because running it under `--release` turned out not to be
+  enough on its own, see the next bullet.
+
+- **A `--release` test can preload a debug artifact and still print green.** The harness had this defect until
+  `c9316e5`, and it could have masked both traps below without either showing up as a failure, because it is a bug
+  in the *test* rather than in the code under test:
+  `searched_dirs` appended `$CARGO_TARGET_DIR/debug` before `.../release` in a hardcoded `["debug", "release"]`
+  loop, and the nested fallback ran `cargo build -p fibmalloc-abi` with no `--release`, so a release test either
+  picked up a leftover debug cdylib or manufactured one. Every assertion still runs and still passes, and the only
+  thing lost is the profile the gate asked for, which is precisely a silent invalidation. The tell is not the test
+  output but the target dir: a release run that creates `debug/libfibmalloc_abi.so` and leaves `release/` without
+  one is lying. Fix is one predicate, `own_profile()` from `cfg!(debug_assertions)`, used both to filter the
+  searched directories and to add `--release` to the fallback build.
+
+  Two things this taught that are worth keeping separately. First, I added a second guard that re-checked the
+  chosen path against the profile and then deleted it: `FIBMALLOC_ABI_SO` returns before the search by design, and
+  every other candidate already came from a directory filtered by that same predicate, so the check could not fire.
+  A validation that is unreachable reads as defence and contributes nothing. Second, the substitution is not
+  detectable from a passing result, so the only honest evidence is the path and its mtime - record both when you
+  report a run. Do not talk yourself into thinking the two builds are equivalent: the ABI crate has no
+  `debug_assert` and no `cfg(debug_assertions)` of its own (measured: 0 occurrences in `fibmalloc-abi/src/lib.rs`),
+  but the cdylib statically links the facade and the core, and the shipped sources carry 92 (`arena.rs` 88,
+  `tree.rs` 4) plus 3 in the facade - `arena_test.rs`'s 67 do not count, being test-only and not linked in. The two
+  artifacts also differ in size, 4901800 bytes debug against 4702144 release. Whether any of that is observable
+  through these particular witnesses is a question I did not answer; it is not a licence to load whichever build the
+  search happens to find.
+
+  Consequence, stated because it affects claims already committed: any release run made through the harness before
+  `c9316e5` is unusable as release evidence about the artifact, because that harness could substitute a debug
+  cdylib without saying so and I recorded no artifact path for those runs. Whether `c945839`'s release-green
+  actually loaded a debug build is not something I can establish after the fact - I did not capture the path at the
+  time, which is the gap this bullet exists to close. The debug-profile findings in that commit stand on their own,
+  since the weak-symbol binding and the LLVM fold were each observed in the profile they are claimed for.
 
 - **LLVM folds an inline `.is_null()` on a direct allocator call in release, so the assertion is erased.** rustc
   gives a direct `extern "C" fn calloc` the allocator non-null contract, and at `-O` the comparison disappears
