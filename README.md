@@ -139,6 +139,45 @@ docs-sam/                  the analysis and the focused manuals listed above
 | `api-crust-*.md` | the API crystallisation reviews (Rust expert, RTM expert) |
 | `citation-runs-sam.md`, `fibmalloc-{usage,build,test-harness,implementation-status}-sam.md` | the focused manuals this README points at |
 
+## Citations and the register
+
+Upstream traceability is kept *out* of the shipped code. The core, facade, and ABI sources carry **no** citation
+coordinates and no inert citation tokens, so a reader of `arena.rs` sees allocator code and a build of it sees
+nothing about upstream at all. Two places hold the traceability instead:
+
+- `citation-register-sam/register-sam.md`, in the parent workspace, is the register: one entry per citing site, with
+  its key, its source file and line, its target coordinates **one per line**, and the tokens the prose quoted. It is
+  generated between two markers by `fib-register-sam`; edit coordinates, not structure.
+- `fibmalloc-core/src/citation_register_sam.rs` is the macro surface built from that register alone. It is tracked,
+  generated, inert (each entry is a tuple, never a reference the compiler resolves), free of backtick characters, and
+  attached under `cfg(test)` only. A debug or release build of the library therefore carries no citation state.
+
+Inside `docs-sam/` the old inline style is still used, because prose is where a coordinate is read. In source, a bare
+`file.hpp` mention is a ref, not a coordinate, and the register is what binds it to upstream lines.
+
+The register is rebuilt and audited with `fib-register-sam`, from the workspace root:
+
+```sh
+cargo build -p fibmalloc-sam-tools --bins
+./target/debug/fib-register-sam reset --force   # empty the register (drops macros and attach too)
+./target/debug/fib-register-sam migrate         # lift coordinates out of the sources into the register
+./target/debug/fib-register-sam build           # regenerate the macro surface from the register alone
+./target/debug/fib-register-sam attach          # ensure the cfg(test) module line is present
+./target/debug/fib-register-sam check           # audit: fatal coordinate errors, and the soft counts
+```
+
+`check` separates what it proved from what it could not. A coordinate is `verified` only when the target file was
+read and the line falls inside it; `unverified` means the target is absent from the three roots the tool searches
+(library, workspace, and the read-only vendored upstream tree), which is common for kernel-side headers that are not
+vendored; `unresolved` means a bare coordinate with no preceding file to attribute it to, and `anchor_miss` means the
+named file is too short but another file the same entry cites holds the number. Those three are printed as advisories
+so a count cannot drift unnoticed, and never fail the run. What does fail it: an out-of-range coordinate (a file that
+is present but shorter than the line claimed, which is the failure the register exists to prevent), a source left with
+an unmigrated coordinate, a macro surface out of sync with the register or missing its attach line, a backtick or a
+coordinate-shaped string in the generated file, a duplicate key, a missing API file, or a changed line count. Bare
+coordinates are attributed to the nearest preceding file name that can actually hold the number, so a continuation
+after a short header lands on the larger one the prose meant instead of inheriting whichever name was written last.
+
 ## License
 
 MIT, dual-copyright with upstream fibmalloc. See `LICENSE.md`. No C++ source from upstream is compiled here and
