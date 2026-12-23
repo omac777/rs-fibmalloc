@@ -562,17 +562,31 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
         fn realloc(p: *mut core::ffi::c_void, n: usize) -> *mut core::ffi::c_void;
         fn malloc_usable_size(p: *mut core::ffi::c_void) -> usize;
         fn aligned_alloc(alignment: usize, size: usize) -> *mut core::ffi::c_void;
-        fn memalign(alignment: usize, size: usize) -> *mut core::ffi::c_void;
-        fn valloc(size: usize) -> *mut core::ffi::c_void;
-        fn pvalloc(size: usize) -> *mut core::ffi::c_void;
+        // `memalign`, `valloc`, `pvalloc`, `malloc_trim`, and `mallopt` are deliberately NOT declared
+        // here. This host's glibc exports them WEAK, and in a release build the RISC-V linker relaxes a
+        // direct call to a statically-bound glibc reference (zero `R_RISCV_JUMP_SLOT` entries in the
+        // linked test binary), so `LD_PRELOAD` cannot override the call and the assertions below would
+        // exercise glibc instead of the artifact. A debug build *does* emit a jump slot for them, which
+        // is why a debug-only run is a false green. They are resolved through `dlsym` at their use sites
+        // instead; the full note is at `let memalign` below. `aligned_alloc` and `posix_memalign` are
+        // strong glibc exports and keep a jump slot in both profiles, so they stay as direct externs.
         fn posix_memalign(
             memptr: *mut *mut core::ffi::c_void,
             alignment: usize,
             size: usize,
         ) -> core::ffi::c_int;
-        fn malloc_trim(pad: usize) -> core::ffi::c_int;
-        fn mallopt(name: core::ffi::c_int, value: core::ffi::c_int) -> core::ffi::c_int;
-        fn calloc(n: usize, nmemb: usize) -> *mut core::ffi::c_void;
+        // `calloc` is deliberately NOT declared here even though it is a strong glibc export, for a reason
+        // measured on this build and distinct from the weak-symbol note above. rustc gives a direct `extern
+        // "C" fn calloc` the allocator non-null contract, so in a release build LLVM constant-folds an inline
+        // `calloc(..).is_null()` to `false` before it ever emits the call (verified: `--emit=llvm-ir` shows
+        // the whole probe body reduce to `ret i1 false`, no `call @calloc` at all). That makes an overflow
+        // assertion `assert!(calloc(...).is_null())` an unconditional release-profile panic and a
+        // `assert!(!calloc(...).is_null())` a vacuous `assert!(true)`. A debug build keeps the call, which is
+        // the second debug-green/release-red trap on this file. Resolving `calloc` to a function-pointer
+        // variable through the `dlsym` route below hides the callee name from LLVM, so the real comparison
+        // survives, and it is the same global-scope lookup the obsolete family uses. `malloc`, `realloc`,
+        // `free`, and `malloc_usable_size` stay direct because the assertions on them do not depend on an
+        // inline `.is_null()` surviving the fold in the cases below.
         fn dlsym(
             handle: *mut core::ffi::c_void,
             symbol: *const core::ffi::c_char,
@@ -643,6 +657,52 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
         "cfree returned without releasing a block we handed out"
     );
 
+    // 6b. The obsolete aligned/page family and the two informational tunables are resolved through
+    // `dlsym`, not declared in the `extern` block. This is the same route section 6 uses for `cfree`, and
+    // here it is load-bearing for a measured reason: this host's glibc exports `memalign`, `valloc`,
+    // `pvalloc`, `malloc_trim`, and `mallopt` as WEAK symbols. In a release build the RISC-V linker
+    // resolves a direct `extern "C"` call against that static weak definition, so the test binary carries
+    // zero `R_RISCV_JUMP_SLOT` relocations for them and `LD_PRELOAD` never gets a chance to override (a
+    // debug build does emit the jump slot, which is the whole debug-green/release-red trap this note
+    // exists to stop). A `dlsym(RTLD_DEFAULT, ...)` lookup runs at call time against the global scope in
+    // load order, and the preload is first, so it returns *our* export. That makes every assertion below
+    // exercise the artifact in both profiles. A null resolution would mean the artifact is not in the
+    // lookup scope at all, and a fall-through to glibc is caught downstream too (measured on this host:
+    // without the preload a `dlsym`-resolved `mallopt(1, 1)` returns glibc's 1, not our 0, and
+    // `memalign(24, 48)` returns a live pointer, not null), so these remain load-order checks.
+    let resolve = |name: *const core::ffi::c_char| -> *mut core::ffi::c_void {
+        unsafe { dlsym(rtld_default, name) }
+    };
+    let addr_memalign = resolve(c"memalign".as_ptr());
+    let addr_valloc = resolve(c"valloc".as_ptr());
+    let addr_pvalloc = resolve(c"pvalloc".as_ptr());
+    let addr_malloc_trim = resolve(c"malloc_trim".as_ptr());
+    let addr_mallopt = resolve(c"mallopt".as_ptr());
+    let addr_calloc = resolve(c"calloc".as_ptr());
+    assert!(
+        !addr_memalign.is_null()
+            && !addr_valloc.is_null()
+            && !addr_pvalloc.is_null()
+            && !addr_malloc_trim.is_null()
+            && !addr_mallopt.is_null()
+            && !addr_calloc.is_null(),
+        "a weak glibc symbol was absent from the lookup scope: the preload is not serving it"
+    );
+    let memalign: extern "C" fn(usize, usize) -> *mut core::ffi::c_void =
+        unsafe { core::mem::transmute(addr_memalign) };
+    let valloc: extern "C" fn(usize) -> *mut core::ffi::c_void =
+        unsafe { core::mem::transmute(addr_valloc) };
+    let pvalloc: extern "C" fn(usize) -> *mut core::ffi::c_void =
+        unsafe { core::mem::transmute(addr_pvalloc) };
+    let malloc_trim: extern "C" fn(usize) -> core::ffi::c_int =
+        unsafe { core::mem::transmute(addr_malloc_trim) };
+    let mallopt: extern "C" fn(core::ffi::c_int, core::ffi::c_int) -> core::ffi::c_int =
+        unsafe { core::mem::transmute(addr_mallopt) };
+    // calloc via the indirect pointer too: see the extern-block note. An indirect call has no callee name for
+    // LLVM to attach the allocator non-null attribute to, so `.is_null()` is not folded away in release.
+    let calloc: extern "C" fn(usize, usize) -> *mut core::ffi::c_void =
+        unsafe { core::mem::transmute(addr_calloc) };
+
     // 7. The aligned family, and the one rule that separates `aligned_alloc` from `memalign`. `aligned_alloc`
     // requires `size` to be a multiple of `alignment`; `memalign` is the older spelling and does not. The same
     // (64, 196) pair must therefore be refused by the first and served by the second, which is what pins that
@@ -654,7 +714,7 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     let a = unsafe { aligned_alloc(64, 192) };
     assert!(!a.is_null(), "aligned_alloc refused a conforming request");
     assert_eq!(a as usize % 64, 0, "aligned_alloc did not honour the alignment it accepted");
-    let m = unsafe { memalign(64, 196) };
+    let m = memalign(64, 196);
     assert!(!m.is_null(), "memalign refused a size only aligned_alloc restricts");
     assert_eq!(m as usize % 64, 0, "memalign did not align");
     unsafe { free(a) };
@@ -670,17 +730,14 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
         unsafe { aligned_alloc(24, 48) }.is_null(),
         "aligned_alloc accepted a non-power-of-two alignment"
     );
-    assert!(
-        unsafe { memalign(24, 48) }.is_null(),
-        "memalign accepted a non-power-of-two alignment"
-    );
-    assert!(unsafe { memalign(0, 48) }.is_null(), "a zero alignment was treated as no constraint");
+    assert!(memalign(24, 48).is_null(), "memalign accepted a non-power-of-two alignment");
+    assert!(memalign(0, 48).is_null(), "a zero alignment was treated as no constraint");
 
     // 8b. An alignment below the C floor is *raised*, not refused, which is a different policy from the one
     // above and currently unobserved. `memalign(4, 64)` is a legal C call: the contract asks for at least
     // 4-byte alignment, the implementation clamps to `C_ALIGN`, and delivering 16-byte alignment satisfies it.
     // A future edit that rejected sub-floor alignments instead of raising them would return null and fail here.
-    let sub = unsafe { memalign(4, 64) };
+    let sub = memalign(4, 64);
     assert!(!sub.is_null(), "an alignment below the C floor was refused instead of raised");
     assert!(
         sub as usize % 4 == 0,
@@ -698,12 +755,12 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     // reports 4096 usable and `pvalloc(1025)` reports 8192, so 1025 - one past a half page - is the input that
     // separates them. An assertion of "at least a page" would pass for both, which is why it is the strict
     // inequality that carries the claim.
-    let v = unsafe { valloc(1025) };
+    let v = valloc(1025);
     assert!(!v.is_null(), "valloc refused a small request");
     assert_eq!(v as usize % fibmalloc::config::PAGE_SIZE, 0, "valloc was not page aligned");
     let v_us = unsafe { malloc_usable_size(v) };
     assert!(v_us >= 1025, "valloc reported {v_us} bytes for a 1025 byte request");
-    let pv = unsafe { pvalloc(1025) };
+    let pv = pvalloc(1025);
     assert!(!pv.is_null(), "pvalloc refused a small request");
     assert_eq!(pv as usize % fibmalloc::config::PAGE_SIZE, 0, "pvalloc was not page aligned");
     let pv_us = unsafe { malloc_usable_size(pv) };
@@ -723,7 +780,7 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     // what separates an honest refusal from a silent 64-bit fold. Verified by mutation: replacing `checked_add`
     // with `wrapping_add` makes this assert fail, and no other assertion in the file fires.
     assert!(
-        unsafe { pvalloc(usize::MAX - 1) }.is_null(),
+        pvalloc(usize::MAX - 1).is_null(),
         "pvalloc served a size at the top of the address space instead of refusing it"
     );
 
@@ -773,24 +830,28 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     // - and the assertion passes vacuously. `2^32 * 2^32` wraps to exactly 0, which `size.max(1)` turns into a
     // live one-byte block, so that is the input that separates a checked multiply from any other arithmetic.
     // Verified: replacing `checked_mul` with `wrapping_mul` fails at the second assertion and not the first.
+    // Both calls go through the `calloc` function pointer resolved above, not a direct extern. That is not
+    // stylistic: a direct `calloc(..).is_null()` is constant-folded to `false` by LLVM in the release profile
+    // (see the extern-block note), so an inline overflow assertion would panic unconditionally and the
+    // `!seed.is_null()` reuse checks below would collapse to `assert!(true)`. Bound to a pointer the call is
+    // opaque, the comparison is real, and both profiles agree. Measured on this build: with the pointer form
+    // the release child passes both assertions; with the direct-extern form it panicked at the first one while
+    // an in-process `let stored = calloc(usize::MAX, 2)` on the very next line still reported `0x0`.
     assert!(
-        unsafe { calloc(usize::MAX, 2) }.is_null(),
+        calloc(usize::MAX, 2).is_null(),
         "calloc returned a block for a product that overflows"
     );
-    assert!(
-        unsafe { calloc(1 << 32, 1 << 32) }.is_null(),
-        "calloc wrapped a 2^64 product into an allocation"
-    );
+    assert!(calloc(1 << 32, 1 << 32).is_null(), "calloc wrapped a 2^64 product into an allocation");
     // Zero-fill is only evidence if the extent was reused, because a freshly mapped page is already zero. Same
     // trap recorded for the facade's `try_alloc_zeroed`: plant a pattern, free it, then ask `calloc` for the
     // identical shape and check every byte. Measured here rather than assumed - dropping `alloc_zeroed` for
     // `alloc` reports 4096 of 4096 bytes non-zero with `extent reused: true`, so the reuse did happen and the
     // assertion is not leaning on the OS handing back clean pages.
-    let seed = unsafe { calloc(64, 64) };
+    let seed = calloc(64, 64);
     assert!(!seed.is_null(), "calloc refused a 4096 byte request");
     unsafe { std::ptr::write_bytes(seed as *mut u8, 0xA5, 4096) };
     unsafe { free(seed) };
-    let cz = unsafe { calloc(64, 64) };
+    let cz = calloc(64, 64);
     assert!(!cz.is_null(), "the reused extent was refused by calloc");
     let bytes = unsafe { std::slice::from_raw_parts(cz as *const u8, 4096) };
     let nonzero = bytes.iter().filter(|b| **b != 0).count();
@@ -856,18 +917,10 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     // (the glibc "work was attempted" convention, and a caller that branches on 0 would take a failure path we
     // never signal) and `mallopt` rejects every option with 0, because the port has no runtime tunables. glibc
     // returns 1 for an option it knows, so this is also a load-order check rather than only a contract check.
+    assert_eq!(malloc_trim(0), 1, "malloc_trim did not report the documented convention");
+    assert_eq!(mallopt(1, 1), 0, "mallopt accepted an option; the port has no runtime tunables");
     assert_eq!(
-        unsafe { malloc_trim(0) },
-        1,
-        "malloc_trim did not report the documented convention"
-    );
-    assert_eq!(
-        unsafe { mallopt(1, 1) },
-        0,
-        "mallopt accepted an option; the port has no runtime tunables"
-    );
-    assert_eq!(
-        unsafe { mallopt(4, 8192) },
+        mallopt(4, 8192),
         0,
         "mallopt accepted M_MMAP_THRESHOLD, which the arena cannot honour"
     );
