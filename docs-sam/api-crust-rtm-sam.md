@@ -348,7 +348,7 @@ survive that check.
 | ARENA-16 public API callable by a non-owner | 4 tests, no cross-thread case | **PARTIAL** | `arena_test.rs:10181/:10216/:9540/:9579` verified. The routing half of the claim is unported |
 | ARENA-17 profile pinned at compile time | `:368` + const asserts | **TESTED** | `arena_test.rs:380-383` const block: `assert!(HOT_ENABLED, ...)`, `assert!(!SUBTREE_RECLAIM, ...)`, `assert!(!PERSISTENT_MODE, ...)`; `config.rs:401/402/459/465/468/469` const asserts, all verified |
 | ARENA-18 `hot_enabled` is a conjunction of twelve | `:381`, `:394` | **TESTED** | `arena_test.rs:381` and `:394`: `assert_eq!(WINDOW_LIMIT, 9);` |
-| ARENA-19 `run-batch` selects a type, so it is a feature | `:385-389` + gate stage | **TESTED** | `:385-388` compares `size_of::<Magazine>()` against the concrete `BatchMagazine`/`StackMagazine`; stage at `run-gates-sam.sh:317` |
+| ARENA-19 `run-batch` selects a type, so it is a feature | `:385-389` + gate stage | **TESTED** | `:385-388` compares `size_of::<Magazine>()` against the concrete `BatchMagazine`/`StackMagazine`; stage at `run-gates-sam.sh:327` |
 | ARENA-20 subtree reclaim off, whole-window reclaim | 4 `reclaim_for_*` + marker | **TESTED for the tests; marker MISSING** | `arena_test.rs:3456/:3503/:3612/:3464` verified |
 | ARENA-21 every unported body is marked | MISSING | **UNTESTED** | measured `grep -cE '1508\|1518\|1529\|1551' fibmalloc-core/src/arena.rs` = **0**. One comment plus one grep-test closes it |
 | ARENA-22 `no_std`, and `ts_pop` is owner-gated not TLS | `:9540/:9579` | **TESTED** | `:9594-9596` quoted in P2, plus `#![cfg_attr(not(test), no_std)]` |

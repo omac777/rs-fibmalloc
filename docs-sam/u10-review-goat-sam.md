@@ -40,7 +40,7 @@ Gate conventions, read from `scripts/run-gates-sam.sh` rather than assumed: ever
 deliberately cold clippy after `rm -rf` (`:134`-`:137`), `doc` (`:149`), and fmt (`:175`).
 Two consequences for how to read the numbers below. First, my runs used plain `cargo`, not `mitts`, so they
 are stage-*equivalent*, not stage-identical: a mitts run also records linker evidence I did not collect.
-Second, fmt is explicitly *not* a pass/fail gate here, `run-gates-sam.sh:172`-`:179` calls it "a drift
+Second, fmt is explicitly *not* a pass/fail gate here, `run-gates-sam.sh:182`-`:189` calls it "a drift
 check, so a reformat is a separate deliberate action", and reports drift as "not fatal".
 
 ## Q1 - safe `pub fn` plus `#[allow]` versus `pub unsafe fn` (the contested item)
@@ -277,7 +277,7 @@ rule as identifier-on-or-near the cited line with `ANCHOR_WINDOW = 1` (the tooli
 wrong claim: "is nowhere in config.rs, so the claim is wrong rather than the coordinate".
 
 Measured with the prebuilt binary (`rs-fibmalloc-wrkspc/target/release/fib-quote-sam`, `FIBMALLOC_REPO`
-pinned to the library root, `--full` as `run-gates-sam.sh:492` does):
+pinned to the library root, `--full` as `run-gates-sam.sh:502` does):
 
 - `fibmalloc-core/src/arena.rs` alone: **612 citations; out_of_range=0 unvendored=72 absent=0
   quote_spans=204 quote_mismatch=43** (`$JCODE_SCRATCH_DIR/u10-cite-arena.log`).
@@ -294,7 +294,7 @@ pinned to the library root, `--full` as `run-gates-sam.sh:492` does):
   - `arena.rs:7179 -> config.rs:401 [ABC_DOCTOR] absent_from_file`. Same artifact: `config.rs:401` really is
     `const _: () = assert!(!DOCTOR, ...)`, verified; the prose cites the assertion, not a symbol named
     `ABC_DOCTOR`.
-- **The gate will not stop any of this.** `run-gates-sam.sh:510`-`:514` treats mismatches as informational
+- **The gate will not stop any of this.** `run-gates-sam.sh:520`-`:533` treats mismatches as informational
   ("quotes -> N backticked identifier(s) not on or near the cited line (informational)") and only
   `OUT_OF_RANGE` (or a signal death, or a vacuous screen) sets `CITE_RC=1`. With 120 mismatches already on
   the tree, a reviewer relying on the gate to catch citation drift will see green. **This is the process
@@ -510,7 +510,7 @@ flagged, and `dromedary`'s landing changed none of them:
   right line, wrong identifier. `:6693` for "push deviation 2" is off by one (deviation 2 starts at `:6694`)
   and the tool does not flag it, which is the gate's blind spot, not a new defect.
 
-None of these can redden the gate: `scripts/run-gates-sam.sh:510`-`:514` makes `QUOTE_MISMATCH`
+None of these can redden the gate: `scripts/run-gates-sam.sh:520`-`:533` makes `QUOTE_MISMATCH`
 informational and only `OUT_OF_RANGE` sets `CITE_RC=1`. That is why they landed.
 
 ## A6. Corrections I owe, listed so they cannot be silently dropped

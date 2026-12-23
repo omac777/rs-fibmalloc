@@ -86,8 +86,8 @@ is costed. It also states what did not get better.
 * **Exit status as a type, not a string to interpret.** `fib-citation-sam.rs:16-21` documents `0` clean, `1`
   hard findings, `2` the audit did not run, and keeps the third case separate because "checked and clean" and
   "did not check" read identically at a terminal. A shell stage can only hand back an integer, so the runner
-  re-derives the rest from log text: `CITE_CHECKED` at `run-gates-sam.sh:507` is one of nine such scraping
-  passes. One inference was wrong, and the comment that fixes it says so: `run-gates-sam.sh:544-549` records that
+  re-derives the rest from log text: `CITE_CHECKED` at `run-gates-sam.sh:517` is one of nine such scraping
+  passes. One inference was wrong, and the comment that fixes it says so: `run-gates-sam.sh:563-568` records that
   a stage killed by a signal is not a stage that found violations, because the old `else` arm mapped every
   nonzero rc except 2 onto `OUT_OF_RANGE`, so a 137 from `SIGKILL` read as a citation failure and sent a lane
   hunting for violations the log did not contain. A signal death and a violation are different variants here, so

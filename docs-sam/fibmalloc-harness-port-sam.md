@@ -659,7 +659,7 @@ not the same as retiring the Python that works it.
 ### 4.6 A vacuity guard written as `grep -c ... || echo 0` cannot fire
 
 Found while adding the `gate_clippy` stage, and it applies to the pre-existing `clippy-cold` stage too. The
-file warns against exactly this at `run-gates-sam.sh:68`, and then both lint-unit counters were written that
+file warns against exactly this at `run-gates-sam.sh:78`, and then both lint-unit counters were written that
 way anyway:
 
     cold_linted=$(grep -cE "^ *Checking " "$COLD_LOG" || echo 0)
@@ -672,7 +672,7 @@ the one situation it exists for:
 
 A silent error makes `[` evaluate false, so "nothing was checked" was reported as checked-and-clean. This
 is the checked-nothing defect in its purest form: the guard, not the check, was the thing that never ran.
-The fix is what `run-gates-sam.sh:70` already does for the error and warning counts - `|| true` keeps the
+The fix is what `run-gates-sam.sh:80` already does for the error and warning counts - `|| true` keeps the
 number grep printed, and `${var:-0}` covers the case where nothing was printed at all:
 
     GCLIPPY_UNITS=$(grep -cE '^ *Checking ' "$GCLIPPY_LOG" 2>/dev/null || true)
@@ -686,7 +686,7 @@ be affected by the fix. Measured behaviour is otherwise unchanged.
 
 Only two sites had it, and one of them (`cold_linted`) predates G12. The pattern is easy to miss because it
 is not a syntax error and is not wrong most of the time: it fails only in the zero-match case, which is the
-rare branch. The `grep -c` quirk is already spelled out at `run-gates-sam.sh:68`, yet the two counters written
+rare branch. The `grep -c` quirk is already spelled out at `run-gates-sam.sh:78`, yet the two counters written
 after it, `cold_linted` and `GCLIPPY_UNITS`, ignored it, which is the case for running the lint rather than
 reading it.
 
@@ -846,8 +846,8 @@ were about the *shape* of the retirement rather than the port:
   the oracle-free placement and row-fidelity check it always mostly was, plus the `fixture_parity_sam`
   oracle on the retired script's selftest fixture and the port's own `fib-quote-sam --selftest` negative
   controls. The runner builds the port in a `quote-build`
-  stage, runs `fib-quote-sam --selftest` at `run-gates-sam.sh:460` and `fib-quote-sam --full` at
-  `run-gates-sam.sh:504`, and no citation checker is invoked from a shell anywhere in the harness.
+  stage, runs `fib-quote-sam --selftest` at `run-gates-sam.sh:470` and `fib-quote-sam --full` at
+  `run-gates-sam.sh:514`, and no citation checker is invoked from a shell anywhere in the harness.
 
   A coupling found during that rewiring appeared to block deleting `check-citations-sam.sh`, and an earlier
   revision of this section described it wrongly, so the correction is worth keeping. It was true that

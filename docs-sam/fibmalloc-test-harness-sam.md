@@ -117,7 +117,7 @@ explained it.
 real Rust APIs, so the checker is the same language as the code it audits and its own logic is testable
 rather than shell-quoted. This is a correctness rule, not a style preference: a checker in a second language
 is a second place for a defect to live, and these shell checkers have already produced one misreport that is
-documented in the runner itself - `run-gates-sam.sh:544-549` records that a checker killed by a signal
+documented in the runner itself - `run-gates-sam.sh:563-568` records that a checker killed by a signal
 returned rc=137, which the old `else` arm mapped onto "out-of-range citation(s)", sending a lane hunting for
 violations that did not exist in the log.
 

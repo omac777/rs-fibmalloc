@@ -37,9 +37,19 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/mnt/rust-ramdisk/target-fibmalloc-s
 # JOBS bounds cargo's parallelism. This board also runs the user's web server, so the default is 4 rather than
 # the 8 earlier revisions used. A definitive full pass is still `JOBS=8 scripts/run-gates-sam.sh`.
 JOBS=${JOBS:-4}
+# FIBMALLOC_CITATION_DEV switches the citation stages from fatal to reported. It is read by the screen binaries
+# themselves (`fibmalloc_sam_tools::citation_advisory`) and by the tooling crate's own drift assertions, so this
+# script does not re-derive the predicate: it only reads back what the tool chose to withhold. Set it for a coding
+# batch, unset it for a documentation or release pass. What the mode cannot forgive is every exit 2 (bad option,
+# undiscoverable repo, missing fixture, vacuous screen), so a broken checker still stops the pipeline: see the
+# ADVICE arms below, which never print `ok`.
 
 SCRATCH=${SCRATCH:-/home/fedora/.jcode/scratch}
 SUMMARY=$SCRATCH/fib-gates-sam.log
+# Where the tooling suite records citation assertions it declined to enforce. Separate from $SUMMARY because it is
+# written from inside libtest, and separate from $GATE_LOG because a passing test's output never reaches a log.
+CITE_DEV_LOG=$SCRATCH/fib-citation-advisory-sam.log
+: > "$CITE_DEV_LOG"
 : > "$SUMMARY"
 say() { echo "$@" | tee -a "$SUMMARY"; }
 
@@ -508,7 +518,16 @@ CITE_CHECKED=$(tail -1 "$CITE_LOG" | grep -oE '[0-9]+ citations' | grep -oE '[0-
 CITE_CHECKED=${CITE_CHECKED:-0}
 CITE_MISMATCH=$(tail -1 "$CITE_LOG" | grep -oE 'quote_mismatch=[0-9]+' | grep -oE '[0-9]+' || true)
 CITE_MISMATCH=${CITE_MISMATCH:-0}
-if [ "$CITE_RC" -eq 0 ]; then
+if [ "$CITE_RC" -eq 0 ] && grep -qF 'check-citations: ADVISORY' "$CITE_LOG" 2>/dev/null; then
+  # The stage is green because the dev switch forgave it, not because the tree is clean. Saying `ok` here would
+  # make an advisory run indistinguishable from a real pass in the one log a later reader trusts, which is the
+  # defect the citations_checked field exists to prevent, one level up. The findings are named instead.
+  say "    citations -> REPORTED (advisory), $(tail -1 "$CITE_LOG")"
+  say "      FIBMALLOC_CITATION_DEV is set, so the failure above was reported without failing the stage."
+  grep -E '^OUT_OF_RANGE' "$CITE_LOG" | head -10 | sed -e 's/^/      /'
+  grep -E '^QUOTE_MISMATCH' "$CITE_LOG" | head -12 | sed -e 's/^/      /'
+  printf '%s\n' "CITATIONS ADVISORY: FIBMALLOC_CITATION_DEV set, findings reported not enforced" >> "$SUMMARY"
+elif [ "$CITE_RC" -eq 0 ]; then
   say "    citations -> ok $(tail -1 "$CITE_LOG")"
   if [ "$CITE_MISMATCH" -ne 0 ]; then
     say "    quotes -> $CITE_MISMATCH backticked identifier(s) not on or near the cited line (informational)."
@@ -601,6 +620,12 @@ BARE_FILES=$(tail -1 "$BARE_LOG" | grep -oE '[0-9]+ file\(s\) scanned' | grep -o
 BARE_FILES=${BARE_FILES:-0}
 if [ "$BARE_AVAILABLE" -ne 1 ]; then
   : # already reported above: the skip left BARE_RC 0, a failed build left it 1
+elif [ "$BARE_RC" -eq 0 ] && grep -qF 'check-bare-citations: ADVISORY' "$BARE_LOG" 2>/dev/null; then
+  # Same rule as the citations stage: a forgiven verdict is reported as forgiven, never as ok.
+  say "    bare citations -> REPORTED (advisory), $(tail -1 "$BARE_LOG")"
+  say "      FIBMALLOC_CITATION_DEV is set, so the range findings above were reported without failing the stage."
+  grep -E '^RANGE_FAIL' "$BARE_LOG" | head -10 | sed -e 's/^/      /'
+  printf '%s\n' "BARE CITATIONS ADVISORY: FIBMALLOC_CITATION_DEV set, findings reported not enforced" >> "$SUMMARY"
 elif [ "$BARE_RC" -eq 0 ]; then
   say "    bare citations -> ok $(tail -1 "$BARE_LOG")"
 elif [ "$BARE_RC" -eq 2 ]; then
@@ -746,7 +771,11 @@ else
   # gate that validates an edit is to make the edit first. It is not a weak test: run it explicitly before
   # committing, where HEAD==tree makes it compare every coordinate rather than none.
   GATES_RAN=1
-  FIBMALLOC_REPO="$PROJECT_DIR" FIBMALLOC_RLIB="$RLIB_PATH" \
+  # Truncate before the run so a previous sweep's declines cannot be counted against this one, and hand the path to
+  # the suite through the environment: `citation_guard` appends each declined assertion there precisely because
+  # libtest swallows a passing test's stdout.
+  : > "$CITE_DEV_LOG"
+  FIBMALLOC_REPO="$PROJECT_DIR" FIBMALLOC_RLIB="$RLIB_PATH" FIBMALLOC_CITATION_DEV_LOG="$CITE_DEV_LOG" \
     cargo test --offline --release --no-fail-fast --manifest-path "$GATES_SRC/Cargo.toml" -j $JOBS \
       -- --skip gate_drift_against_head_sam > "$GATE_LOG" 2>&1
   GATES_RC=$?
@@ -789,6 +818,23 @@ else
     GATES_RC=1
   else
     say "    gate_tests -> ok, $GATE_PASSED passed, $GATE_FAILED failed, $GATE_BINS/7 binaries (drift-vs-HEAD excluded by design)"
+    # The suite can be green because `citation_guard` declined assertions rather than because they held. The dev
+    # flag is inherited into this cargo run on purpose, since that is what lets a lane edit prose without a stale
+    # coordinate failing its own test run, so a plain `ok` here would be the false-green this harness keeps
+    # relearning. The count comes from FIBMALLOC_CITATION_DEV_LOG, not from $GATE_LOG: libtest captures a passing
+    # test's stdout and replays it only for a failure, so grepping the cargo log finds nothing and reads as clean.
+    # The PIPELINE_COMPLETE field set is left alone, since it is parsed downstream and pinned byte for byte.
+    if [ -s "$CITE_DEV_LOG" ]; then
+      # Count records, not lines: an assert_eq! failure message is multi-line, so `wc -l` would report one declined
+      # assertion as several and the number would be wrong in the direction that looks worse rather than better.
+      GATE_ADVISORY=$(grep -c '^ADVISORY \[' "$CITE_DEV_LOG")
+      GATE_ADVISORY=${GATE_ADVISORY:-0}
+      say "      advisory: $GATE_ADVISORY citation assertion(s) were reported and not enforced (FIBMALLOC_CITATION_DEV)"
+      # One line per record, so a multi-line assert message cannot be shown truncated mid-count the way `head -8`
+      # over raw lines would do.
+      grep '^ADVISORY \[' "$CITE_DEV_LOG" | head -8 | sed -e 's/^/      /'
+      printf '%s\n' "GATE SUITES ADVISORY: $GATE_ADVISORY citation assertion(s) declined, not enforced" >> "$SUMMARY"
+    fi
   fi
 fi
 

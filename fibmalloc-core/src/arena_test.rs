@@ -373,7 +373,7 @@ fn profile_gates_this_unit_depends_on() {
     // while `:83` names the constant, so the equality is pinned or U2 cannot use the short form.
     //
     // Nothing here asserts `!RUN_BATCH`. `arena.hpp:78` is `__fib_magazine<__fib_run_batch> recent[...]`, so the
-    // batch form is a supported profile and the gate builds it (`run-gates-sam.sh:315`, `--all-features`); a
+    // batch form is a supported profile and the gate builds it (`run-gates-sam.sh:325`, `--all-features`); a
     // `const { assert!(!RUN_BATCH) }` made that stage fail to *compile*, which the coordinator's default-feature
     // measurements could not have surfaced. What this module actually depends on is the alias resolution, which
     // is checked against the concrete types below rather than against the same `cfg!` the alias used.
