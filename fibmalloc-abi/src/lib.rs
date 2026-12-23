@@ -407,6 +407,11 @@ pub const M_ARENA_MAX: c_int = -8;
 /// Written down in the artifact's own source, so `nm -D --defined-only` on the built `.so` has something to be
 /// compared against and the list has an owner. This crate has no test target, which is exactly why the surface
 /// needs to appear here as data as well as in the function definitions above.
+///
+/// The comparison is a test, not an intention: `fibmalloc/tests/abi_interpose_sam.rs`
+/// `published_c_surface_is_the_same_three_ways` reads this list, greps the definitions below, runs `nm` on the
+/// artifact, and fails if the three disagree. An entry added here without a `fn` behind it, or a `fn` renamed
+/// without editing this list, breaks that test.
 pub const EXPORTED: [&str; 13] = [
     "malloc",
     "calloc",

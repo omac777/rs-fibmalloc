@@ -16,6 +16,11 @@
 //! contract leaves both calls undefined for a pointer libc did not return, so either outcome is legal there and
 //! neither is ours). With `LD_PRELOAD` the child exits 0. A passing parent therefore proves our symbols won the
 //! lookup rather than that the checks were vacuous.
+//!
+//! The second test pins the published surface instead of its behaviour: the three descriptions of the entry
+//! points (the `fn` definitions, the crate's own `EXPORTED` const, and the dynamic symbol table of the built
+//! artifact) must agree. `EXPORTED` says it exists "so `nm -D` has something to be compared against", and until
+//! this test nothing read it, so that was a comment about a check rather than a check.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -60,11 +65,14 @@ fn searched_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// The ABI source whose timestamp defines "current". Absent if the checkout is laid out unexpectedly.
-fn abi_source() -> Option<PathBuf> {
-    let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().map(|p| p.to_path_buf())?;
+/// The ABI source, or the reason it cannot be read.
+fn abi_source() -> Result<PathBuf, String> {
+    let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(|p| p.to_path_buf())
+        .ok_or("manifest dir has no parent")?;
     let src = parent.join("fibmalloc-abi").join("src").join("lib.rs");
-    src.exists().then_some(src)
+    if src.exists() { Ok(src) } else { Err(format!("no ABI source at {}", src.display())) }
 }
 
 fn mtime(p: &Path) -> Option<std::time::SystemTime> {
@@ -90,7 +98,7 @@ fn artifact() -> Result<PathBuf, String> {
     if let Ok(explicit) = std::env::var("FIBMALLOC_ABI_SO") {
         return Ok(PathBuf::from(explicit));
     }
-    let src_time = abi_source().and_then(|p| mtime(&p));
+    let src_time = abi_source().ok().and_then(|p| mtime(&p));
     let found = || {
         searched_dirs()
             .into_iter()
@@ -119,6 +127,199 @@ fn artifact() -> Result<PathBuf, String> {
             searched_dirs().iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ")
         )
     })
+}
+
+/// Entry-point names taken from the definition lines of the ABI source.
+///
+/// Only a line that actually defines a `pub extern "C" fn` counts. The crate also carries an `unsafe extern "C"`
+/// block that *imports* `__errno_location`, and prose in the module docs quotes the phrase `pub extern "C"`, so a
+/// search for the words alone would add libc's error slot to the export list and report a symbol the artifact
+/// never defines. Comment lines are skipped for that second reason; the import block is excluded because an
+/// import is not `pub`.
+fn defined_in(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_start();
+        if line.starts_with("//") {
+            continue;
+        }
+        for marker in ["pub unsafe extern \"C\" fn ", "pub extern \"C\" fn "] {
+            if let Some(rest) = line.strip_prefix(marker) {
+                let name: String =
+                    rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                if !name.is_empty() {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names
+}
+
+/// The `EXPORTED` const, plus the array length its declaration claims.
+///
+/// The two halves come from different brackets: the type reads `[&str; 13]` and the value reads `["malloc", ...]`,
+/// so the split is taken at the `=` rather than at the first `[`. Getting that wrong is the obvious failure of
+/// this parser, and it fails *inward*: the length then parses to `None`, and a check that compares against
+/// `None` reports a mismatch on a file that is perfectly consistent.
+///
+/// The stated length is compared to the entries because the compiler only catches one direction. Twelve strings
+/// under `[&str; 13]` will not build; thirteen strings under a const that a later edit also lists somewhere else
+/// as the surface is a manifest that lies, and nothing but this comparison sees it.
+fn listed_in(text: &str) -> Result<(Vec<String>, Option<usize>), String> {
+    let start = text.find("pub const EXPORTED").ok_or("no EXPORTED const in the ABI source")?;
+    let decl = &text[start..];
+    let eq = decl.find('=').ok_or("EXPORTED has no value")?;
+    let ty_close = decl[..eq].find(']').ok_or("no type bracket before the value")?;
+    let claimed = decl[..ty_close]
+        .rsplit(';')
+        .next()
+        .map(str::trim)
+        .and_then(|len| len.parse::<usize>().ok());
+    let val = &decl[eq + 1..];
+    let body_open = val.find('[').ok_or("EXPORTED value is not an array")?;
+    let body_close = val.find(']').ok_or("EXPORTED value bracket is unclosed")?;
+    let names = val[body_open + 1..body_close]
+        .split([',', '\n'])
+        .filter_map(|entry| {
+            let entry = entry.trim();
+            (entry.starts_with('"') && entry.ends_with('"') && entry.len() > 1)
+                .then(|| entry.trim_matches('"').to_string())
+        })
+        .collect();
+    Ok((names, claimed))
+}
+
+/// Defined dynamic symbols of the artifact, via binutils.
+///
+/// `nm` is a hard requirement, not a soft one. The repository's own test-inventory doc already specifies
+/// `nm -D --defined-only` as the oracle for the C surface, and a fallback that skipped when binutils was absent
+/// would make the whole check conditional on the machine rather than on the code.
+fn exported_by_artifact(so: &Path) -> Result<Vec<String>, String> {
+    let out = Command::new("nm")
+        .args(["-D", "--defined-only"])
+        .arg(so)
+        .output()
+        .map_err(|e| format!("could not run `nm`: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "`nm -D --defined-only {}` failed with {}: {}",
+            so.display(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    Ok(nm_defined(&text))
+}
+
+/// Names of global text symbols from `nm -D --defined-only` output.
+///
+/// Split out from the process call so the parsing is reachable from a unit test: `nm` prints an address column,
+/// a one-letter type, and the name, and it is the type letter that distinguishes an exported definition (`T`)
+/// from a data symbol (`D`, `B`, `R`) or an import (`U`, absent under `--defined-only`).
+fn nm_defined(nm_output: &str) -> Vec<String> {
+    nm_output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let (Some(addr), Some(kind), Some(name), None) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                return None;
+            };
+            (kind == "T" && !addr.is_empty()).then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// The published C surface must be one thing, described three ways.
+///
+/// The definitions, the `EXPORTED` list, and the artifact's dynamic symbol table are edited by different people
+/// at different times: a renamed `fn` changes the artifact and nothing else, a stale `EXPORTED` changes the docs
+/// and nothing else. The design doc also records that these symbols are *strong* where the C++ reference emits
+/// weak ones, which is decision 4, so the type letter is part of the contract and not an implementation detail:
+/// an interposing allocator needs `T`, and a `W` would let libc win.
+#[test]
+fn published_c_surface_is_the_same_three_ways() {
+    let src = abi_source().expect("the ABI source to be where the manifest says it is");
+    let text = std::fs::read_to_string(&src).expect("read the ABI source");
+    let so = artifact().expect("a cdylib current with the ABI source, built if necessary");
+
+    let defined = defined_in(&text);
+    let (listed, claimed) = listed_in(&text).expect("parse EXPORTED");
+    let dynamic = exported_by_artifact(&so).expect("read the artifact's symbol table");
+
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v.dedup();
+        v
+    };
+    let (defined, listed, dynamic) = (sorted(defined), sorted(listed), sorted(dynamic));
+
+    assert!(
+        !defined.is_empty(),
+        "found no `pub extern \"C\" fn` definitions in {}, so the parser is the thing that broke",
+        src.display()
+    );
+    assert!(
+        !listed.is_empty(),
+        "EXPORTED parsed to no entries, so the parser is the thing that broke"
+    );
+    assert!(
+        !dynamic.is_empty(),
+        "{SO_NAME} exports nothing, so the artifact or the `nm` parse is the thing that broke"
+    );
+    // The empty-list guards above exist because three matching empty vectors would pass every equality below
+    // while proving nothing, which is the failure mode a consistency check is most likely to have.
+    assert_eq!(
+        claimed,
+        Some(listed.len()),
+        "EXPORTED declares its own length as {claimed:?} but holds {} entries",
+        listed.len()
+    );
+    // Not a drift detector: a const typed `[&str; 13]` cannot hold a different number of entries without failing
+    // to compile, so a real edit to either half moves the other. This assertion exists to catch *this parser*
+    // misreading the declaration, which is the failure that would otherwise show up as a mismatch in the
+    // comparisons below and get blamed on the ABI instead of on the check.
+    assert_eq!(
+        defined, listed,
+        "the ABI source defines different symbols than its own EXPORTED list names"
+    );
+    assert_eq!(
+        listed, dynamic,
+        "the built {} does not export the surface the source declares",
+        SO_NAME
+    );
+}
+
+/// The source parser and the `nm` parser, checked against text rather than against a build.
+///
+/// Both are regex-free by choice (the facade crate carries no dependencies beyond the core), so the cases that
+/// would make them wrong are worth pinning directly: an import must not count as an export, prose must not count
+/// as a definition, and a symbol that is not `T` must not be reported as interposed.
+#[test]
+fn surface_parsers_reject_the_near_misses() {
+    let sample = "\
+//! prose quoting `pub extern \"C\" fn` is not a definition
+unsafe extern \"C\" {
+    fn __errno_location() -> *mut c_int;
+}
+pub unsafe extern \"C\" fn malloc(size: usize) -> *mut c_void {
+    unimplemented!()
+}
+pub extern \"C\" fn not_mangled() {}
+";
+    assert_eq!(defined_in(sample), ["malloc", "not_mangled"]);
+
+    let nm = "\
+0000000000012340 T malloc
+0000000000012400 W weak_malloc
+0000000000020000 D some_data
+         U free
+0000000000012340 t local_text
+";
+    assert_eq!(nm_defined(nm), ["malloc"], "only a global text symbol interposes");
 }
 
 /// Ask the dynamic loader to put our artifact ahead of libc, then re-run this binary's child body.
