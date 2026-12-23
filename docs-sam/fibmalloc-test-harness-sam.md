@@ -193,7 +193,7 @@ directory name, overridable with `OWNER=<name>`. It is advisory but load-bearing
 
 ## Crust and ABI test authoring (added 2026-12-23)
 
-Three integration binaries under `fibmalloc/tests` were written across `0797855`..`a77967c`, and eight things were
+Three integration binaries under `fibmalloc/tests` were written across `0797855`..`a77967c`, and ten things were
 learned while doing it. Every line coordinate below was read back from the file in the session that wrote this section,
 and each cited line contains the expression it is offered as a witness for.
 
@@ -223,15 +223,38 @@ and each cited line contains the expression it is offered as a witness for.
 
 - **A zeroing test must dirty the extent it recycles, or it can pass for free.** Freshly mapped pages already read
   zero, so "every byte is 0" on a brand-new grant is vacuous; the first draft of one such test survived a mutation that
-  removed the zeroing entirely. The witnesses that hold do it in sequence: `fibmalloc/tests/abi_interpose_sam.rs:791`
-  writes `0xA5` across the block, the block is freed, `fibmalloc/tests/abi_interpose_sam.rs:793` re-requests the same
+  removed the zeroing entirely. The witnesses that hold do it in sequence: `fibmalloc/tests/abi_interpose_sam.rs:852`
+  writes `0xA5` across the block, the block is freed, `fibmalloc/tests/abi_interpose_sam.rs:854` re-requests the same
   shape, and the assert message reports whether the reuse actually happened. Keep the reuse in the message, because a
   later edit that stops recycling turns the test green-but-weak rather than red.
 
 - **`cfree` is not exported by this host's glibc.** `nm -D --defined-only /lib64/lp64d/libc.so.6` returns no match,
   so declaring it in the test's `unsafe extern "C"` block makes the *test binary* fail to link - which looks like a
-  defect in the ABI crate and is not. Resolving it by lookup instead (`fibmalloc/tests/abi_interpose_sam.rs:631`) is
+  defect in the ABI crate and is not. Resolving it by lookup instead (`fibmalloc/tests/abi_interpose_sam.rs:645`) is
   both buildable and a stronger claim: it shows the preloaded artifact answers a real symbol lookup.
+
+- **`LD_PRELOAD` does not interpose a direct call to a weak glibc symbol in the release profile.** This host's
+  `libc.so.6` exports `memalign`, `valloc`, `pvalloc`, `malloc_trim` and `mallopt` as WEAK, and in a release build
+  the RISC-V linker statically binds a direct `extern "C"` call to that definition, so the linked test binary
+  carries zero `R_RISCV_JUMP_SLOT` relocations for them and the preload never sees the call. A debug build does
+  emit the jump slot, which is the whole debug-green/release-red trap: measured on this host, a release child
+  calling `memalign(24, 48)` directly got a live glibc pointer where the artifact returns null, so the assertion
+  that reads "the artifact refuses a non-power-of-two alignment" was testing glibc. `dlsym(RTLD_DEFAULT, name)`
+  resolves through the global scope in load order and so does reach the preload, which is why the obsolete family
+  is resolved that way (`fibmalloc/tests/abi_interpose_sam.rs:676` onward) instead of declared. The test is only
+  honest in the profile the gate runs, so run it under `--release` before claiming interposition coverage.
+
+- **LLVM folds an inline `.is_null()` on a direct allocator call in release, so the assertion is erased.** rustc
+  gives a direct `extern "C" fn calloc` the allocator non-null contract, and at `-O` the comparison disappears
+  before the call is emitted: `--emit=llvm-ir` reduces a probe body of `calloc(usize::MAX, 2).is_null()` to a bare
+  `ret i1 false` with no `call @calloc` at all. The overflow assertion therefore became an unconditional release
+  panic while a debug build kept the real call, and the same fold turned the `!seed.is_null()` reuse checks into
+  `assert!(true)`. Caught by an in-process contradiction rather than by reading: the child printed
+  `calloc(MAX,2) -> 0x0` on one line and panicked on the next, which is only possible if the two spellings
+  compiled differently. Binding the result to a `let` also defeats it; resolving through a function-pointer
+  variable does both that and the weak-symbol problem above, which is why `calloc` goes through `dlsym` here even
+  though it is a strong export. `aligned_alloc` and `posix_memalign` are not affected: the IR keeps a real
+  comparison for them (`dereferenceable_or_null`), measured in the same probe run.
 
 - **The ABI crate cannot be unit-tested in place.** `fibmalloc-abi/Cargo.toml:16` declares
   `crate-type = ["staticlib", "cdylib"]` and `:20` sets `test = false`, and the comment between them gives the reason:
@@ -244,7 +267,10 @@ and each cited line contains the expression it is offered as a witness for.
   the mtime ordering against `fibmalloc-abi/src/lib.rs` before reading a survivor as an equivalence - a stale
   `.so` made a killed mutant look alive in this lane. Build into a scratch `CARGO_TARGET_DIR` so another lane's timing
   run is not moved, and restore the source in the same command that reads the result, confirming the md5 against a
-  saved copy and that `git status` is clean for that path.
+  saved copy and that `git status` is clean for that path. One trap inside that trap: a scratch target directory
+  carries two copies of the artifact, `debug/deps/libfibmalloc_abi.so` and `release/libfibmalloc_abi.so`, and they
+  are not the same build - so verify the *exact path* `LD_PRELOAD` receives, and when a result contradicts a mutation
+  you can see in the source, suspect a second `cargo build` you did not intend to run before you suspect the test.
 
 - **Discriminating inputs are chosen by what the arithmetic folds to, not by what looks extreme.** Three from this
   cycle. `calloc(usize::MAX, 2)` passes vacuously against a wrapping multiply, because `MAX - 1` is still far too large
@@ -263,3 +289,20 @@ third arm in `posix_memalign`, the multiple-of-pointer-size test at `fibmalloc-a
 equivalent, since a layout of alignment 4 is well-formed: its witness is the `rc == 22` assertion a few lines after the
 sub-pointer call in the child body, and it was verified by deleting that arm and observing both the child's panic and
 the parent test's FAILED status.
+
+A third equivalence sits in `realloc`, and it is the kind a doc-only claim would have missed. The explicit
+zero-size arm in the ABI wrapper (`fibmalloc-abi/src/lib.rs:200`, which calls `free` at `:204` and returns null at
+`:205`) is removable with every assertion in `fibmalloc/tests/abi_interpose_sam.rs` still passing, measured in the
+release profile by replacing its condition with `false`. A mutant that removes it does not stop at the refusal: the
+wrapper falls through to a layout built at `fibmalloc-abi/src/lib.rs:207` and hands the work to the facade at
+`fibmalloc-abi/src/lib.rs:215`.
+
+The facade does the same thing on its own. `realloc_from_ptr` is declared at `fibmalloc/src/lib.rs:437`, tests
+`new.size() == 0` at `:441`, calls `dealloc_in` at `:443`, and returns null at `:444`, and `Allocator::realloc_ptr`
+delegates to it at `:590`. So the wrapper arm is a short-circuit, not the mechanism, and the child's `realloc(b, 0)`
+witness still saw release semantics with the arm deleted: the assertion that appears to pin the wrapper actually
+pins the facade. That is a survivable mutant, not a blind test, because the facade states the same contract in its
+own comment at `fibmalloc/src/lib.rs:364` ("A zero `new.size()` frees and returns a dangling pointer"), so the
+behaviour is specified rather than accidental. The lesson is the order of work: a survivor is only an equivalence
+once the code below it has been read, and reading it here was the difference between "this guard is untested" and
+"this guard is redundant with a documented one".
