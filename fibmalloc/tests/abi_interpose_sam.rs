@@ -17,10 +17,22 @@
 //! neither is ours). With `LD_PRELOAD` the child exits 0. A passing parent therefore proves our symbols won the
 //! lookup rather than that the checks were vacuous.
 //!
-//! The second test pins the published surface instead of its behaviour: the three descriptions of the entry
-//! points (the `fn` definitions, the crate's own `EXPORTED` const, and the dynamic symbol table of the built
-//! artifact) must agree. `EXPORTED` says it exists "so `nm -D` has something to be compared against", and until
-//! this test nothing read it, so that was a comment about a check rather than a check.
+//! Three checks, one per claim the ABI makes about itself.
+//!
+//! 1. `interposed_symbols_serve_a_real_process` asks the loader to put the cdylib ahead of libc and runs the rest
+//!    of these assertions inside that process.
+//! 2. `published_c_surface_is_the_same_three_ways` compares the three descriptions of the entry points: the `fn`
+//!    definitions, the crate's own `EXPORTED` const, and the dynamic symbol table of the built artifact. That
+//!    const says it exists "so `nm -D` has something to be compared against", and nothing read it before this
+//!    test existed, so it was a comment about a check rather than a check.
+//! 3. `static_archive_supplies_each_entry_point_exactly_once` covers the other deployment the crate documents,
+//!    linking the `.a`, by asserting the preconditions that make it work: one strong definition per entry point,
+//!    coming from this crate's own object.
+//!
+//! Every assertion here was tested by breaking the thing it watches, because a consistency check that has never
+//! failed is not yet evidence: renaming a `fn`, adding an entry to `EXPORTED` with no `fn` behind it, running
+//! against an artifact built from different source, and injecting both a weak and a duplicate-strong `malloc`
+//! into the archive all make the relevant test fail, each naming the offender.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -32,6 +44,8 @@ const CHILD_TEST: &str = "abi_child_body_refuses_what_it_cannot_prove";
 
 /// The cdylib name, which is what `crate-type = ["cdylib"]` produces on this platform.
 const SO_NAME: &str = "libfibmalloc_abi.so";
+/// The static archive, from the other half of the same `crate-type` list. Both land in the profile dir.
+const A_NAME: &str = "libfibmalloc_abi.a";
 
 /// Directories to search, in preference order.
 ///
@@ -88,26 +102,30 @@ fn current(so: &Path, src_time: Option<std::time::SystemTime>) -> bool {
     }
 }
 
-/// Find a usable cdylib, building it if nothing current is present.
+/// Find a usable ABI artifact of the requested name, building it if nothing current is present.
 ///
 /// The build is a nested `cargo` invocation, which is safe here: cargo releases the package lock before it runs
 /// tests, verified by running exactly this call from inside a test and seeing it finish rather than block. The
-/// explicit `FIBMALLOC_ABI_SO` override is taken on trust, staleness included, because a caller that names an
-/// artifact means that artifact and silently overriding it would make the escape hatch untrustworthy.
-fn artifact() -> Result<PathBuf, String> {
-    if let Ok(explicit) = std::env::var("FIBMALLOC_ABI_SO") {
+/// explicit `FIBMALLOC_ABI_SO` override applies to the cdylib only, and is taken on trust, staleness included,
+/// because a caller that names an artifact means that artifact and silently overriding it would make the escape
+/// hatch untrustworthy. The archive is deliberately not overridable: the point of reading it is to learn
+/// something about *this* build, and a hand-supplied `.a` would be a different experiment.
+fn artifact(name: &str) -> Result<PathBuf, String> {
+    if name == SO_NAME
+        && let Ok(explicit) = std::env::var("FIBMALLOC_ABI_SO")
+    {
         return Ok(PathBuf::from(explicit));
     }
     let src_time = abi_source().ok().and_then(|p| mtime(&p));
     let found = || {
         searched_dirs()
             .into_iter()
-            .map(|d| d.join(SO_NAME))
+            .map(|d| d.join(name))
             .filter(|p| p.exists())
             .find(|p| current(p, src_time))
     };
-    if let Some(so) = found() {
-        return Ok(so);
+    if let Some(hit) = found() {
+        return Ok(hit);
     }
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(&cargo)
@@ -123,7 +141,7 @@ fn artifact() -> Result<PathBuf, String> {
     }
     found().ok_or_else(|| {
         format!(
-            "the build succeeded but no current {SO_NAME} appeared in the searched paths: {}",
+            "the build succeeded but no current {name} appeared in the searched paths: {}",
             searched_dirs().iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ")
         )
     })
@@ -243,8 +261,8 @@ fn nm_defined(nm_output: &str) -> Vec<String> {
 #[test]
 fn published_c_surface_is_the_same_three_ways() {
     let src = abi_source().expect("the ABI source to be where the manifest says it is");
+    let so = artifact(SO_NAME).expect("a cdylib current with the ABI source, built if necessary");
     let text = std::fs::read_to_string(&src).expect("read the ABI source");
-    let so = artifact().expect("a cdylib current with the ABI source, built if necessary");
 
     let defined = defined_in(&text);
     let (listed, claimed) = listed_in(&text).expect("parse EXPORTED");
@@ -293,6 +311,148 @@ fn published_c_surface_is_the_same_three_ways() {
     );
 }
 
+/// What `nm` reports for an archive: a member name, a binding letter, and a symbol.
+///
+/// `nm` on a `.a` is not the same shape as on a `.so`. It prints a header line naming the member before each
+/// group, and an *undefined* reference has no address column, so it is two fields (`U malloc`) where a
+/// definition is three (`0000000000000000 T malloc`). Reading both with the same field offsets silently drops
+/// every import, which is exactly the mistake this function exists not to make.
+#[derive(Debug, PartialEq, Eq)]
+struct Symbol {
+    member: String,
+    kind: String,
+    name: String,
+}
+
+/// Parse `nm` output for an archive into (member, kind, name) triples.
+fn nm_archive(nm_output: &str) -> Vec<Symbol> {
+    let mut member = String::new();
+    let mut out = Vec::new();
+    for line in nm_output.lines() {
+        let line = line.trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        // A member header is a bare token ending in a colon; symbol lines never look like that.
+        if !line.starts_with(' ') && line.ends_with(':') && !line.contains(' ') {
+            member = line.trim_end_matches(':').to_string();
+            continue;
+        }
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let (kind, name) = match fields.as_slice() {
+            [kind, name] => (*kind, *name),
+            [_addr, kind, name] => (*kind, *name),
+            _ => continue,
+        };
+        out.push(Symbol { member: member.clone(), kind: kind.to_string(), name: name.to_string() });
+    }
+    out
+}
+
+/// The static archive's own view of the C surface, which is what makes the second deployment work.
+///
+/// The crate doc says a consumer may link the `.a` and that this "replaces libc's malloc outright". Hand-checked
+/// on riscv64: a C program built against the archive gets a `<malloc>` that branches into
+/// `fibmalloc_abi::c_layout`, and the *same* program built without it aborts with 134 on a `realloc` of a stack
+/// address where ours returns null. What the linker needs for that to hold, and what this asserts, is one strong
+/// definition per entry point, supplied by this crate's own object rather than by a bundled one.
+///
+/// The archive also carries `std` and `core` objects, and `std` *imports* five of the thirteen (`malloc`, `free`,
+/// `realloc`, `calloc`, `posix_memalign`, all from one member). Those imports are why replacement is observable
+/// from Rust code that links the artifact, so they are expected. What must not happen is either of two things:
+/// a second definition, which makes the link fail rather than pick a winner; or one of our own objects importing
+/// an entry point, which is recursion through the allocator being built.
+///
+/// The entry-point list is read from the source rather than repeated here on purpose: `defined_in` is already
+/// pinned to `EXPORTED` and to the cdylib by the test above, so restating thirteen names would add a second
+/// place to edit and a third way to be inconsistent.
+#[test]
+fn static_archive_supplies_each_entry_point_exactly_once() {
+    let src = abi_source().expect("the ABI source to be where the manifest says it is");
+    let text = std::fs::read_to_string(&src).expect("read the ABI source");
+    let archive =
+        artifact(A_NAME).expect("a static archive current with the ABI source, built if necessary");
+
+    let out = Command::new("nm")
+        .arg(&archive)
+        .output()
+        .expect("run `nm` on the archive; the cdylib test already requires binutils");
+    assert!(out.status.success(), "`nm {}` failed: {}", archive.display(), out.status);
+    let listing = String::from_utf8_lossy(&out.stdout).into_owned();
+    let symbols = nm_archive(&listing);
+
+    let entry_points = defined_in(&text);
+    assert!(
+        !entry_points.is_empty(),
+        "found no entry points in {}, so the source parser is the thing that broke",
+        src.display()
+    );
+
+    // Member headers are what attach a symbol to its object. If none were seen, every assertion below would
+    // still pass against an empty member name while telling us nothing about which object defines what.
+    let listed = Command::new("ar")
+        .args(["t"])
+        .arg(&archive)
+        .output()
+        .expect("run `ar t` on the archive; it comes from the same binutils package as `nm`");
+    assert!(listed.status.success(), "`ar t {}` failed", archive.display());
+    let members = String::from_utf8_lossy(&listed.stdout).lines().filter(|l| !l.is_empty()).count();
+    let seen_headers = nm_archive_headers(&listing);
+    assert_eq!(
+        seen_headers, members,
+        "the parser saw {seen_headers} member headers but `ar t` lists {members} members, so the grouping below \
+         is void"
+    );
+
+    for name in &entry_points {
+        let defs: Vec<&Symbol> =
+            symbols.iter().filter(|s| &s.name == name && s.kind == "T").collect();
+        assert_eq!(defs.len(), 1, "{name}: expected one strong definition, found {defs:?}");
+        // A weak definition anywhere else in the archive would let libc's win at static link, which is the
+        // opposite of what the crate doc promises. `nm` spells weak-ness `W`/`w`, distinct from `T`/`t`.
+        let weak: Vec<&Symbol> = symbols
+            .iter()
+            .filter(|s| &s.name == name && (s.kind == "W" || s.kind == "w"))
+            .collect();
+        assert!(
+            weak.is_empty(),
+            "{name} has a weak definition {weak:?}, so libc could win the link"
+        );
+        let def = defs[0];
+        assert!(
+            def.member.starts_with("fibmalloc_abi"),
+            "{name} is defined by {} rather than by this crate's own object, so the artifact is not what \
+             supplies the symbol",
+            def.member
+        );
+    }
+
+    // Self-recursion, stated over the whole archive rather than per symbol, because the per-symbol version is
+    // unreachable: the equality above already proves exactly one entry exists for each name, and that entry is
+    // `T`, not `U`.
+    let recursive: Vec<&Symbol> = symbols
+        .iter()
+        .filter(|s| {
+            s.kind == "U" && entry_points.contains(&s.name) && s.member.starts_with("fibmalloc_abi")
+        })
+        .collect();
+    assert!(
+        recursive.is_empty(),
+        "an ABI object imports an entry point it also defines: {recursive:?}"
+    );
+}
+
+/// Count the member headers `nm` printed for an archive.
+fn nm_archive_headers(nm_output: &str) -> usize {
+    nm_output
+        .lines()
+        .filter(|l| {
+            let l = l.trim_end();
+            !l.is_empty() && !l.starts_with(' ') && l.ends_with(':') && !l.contains(' ')
+        })
+        .count()
+}
+
 /// The source parser and the `nm` parser, checked against text rather than against a build.
 ///
 /// Both are regex-free by choice (the facade crate carries no dependencies beyond the core), so the cases that
@@ -320,12 +480,35 @@ pub extern \"C\" fn not_mangled() {}
 0000000000012340 t local_text
 ";
     assert_eq!(nm_defined(nm), ["malloc"], "only a global text symbol interposes");
+
+    // The archive form, which is the one that broke first when I read it with cdylib field offsets: an
+    // undefined reference carries no address, so `U malloc` is two fields and a three-field reader drops it.
+    let archive = "\
+mycrate-abcd.o:
+0000000000000000 T malloc
+                 U free
+std-ef01.o:
+                 U malloc
+0000000000000010 W weak_free
+";
+    let parsed = nm_archive(archive);
+    assert_eq!(
+        parsed,
+        [
+            Symbol { member: "mycrate-abcd.o".into(), kind: "T".into(), name: "malloc".into() },
+            Symbol { member: "mycrate-abcd.o".into(), kind: "U".into(), name: "free".into() },
+            Symbol { member: "std-ef01.o".into(), kind: "U".into(), name: "malloc".into() },
+            Symbol { member: "std-ef01.o".into(), kind: "W".into(), name: "weak_free".into() },
+        ],
+        "an import must parse, and must stay attached to the member that owns it"
+    );
+    assert_eq!(nm_archive_headers(archive), 2);
 }
 
 /// Ask the dynamic loader to put our artifact ahead of libc, then re-run this binary's child body.
 #[test]
 fn interposed_symbols_serve_a_real_process() {
-    let so = artifact().expect("a cdylib current with the ABI source, built if necessary");
+    let so = artifact(SO_NAME).expect("a cdylib current with the ABI source, built if necessary");
     let out = Command::new(std::env::current_exe().expect("this test binary"))
         .arg("--exact")
         .arg(CHILD_TEST)
