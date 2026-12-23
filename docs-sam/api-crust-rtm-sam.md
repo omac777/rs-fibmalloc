@@ -148,7 +148,7 @@ module cites here read `fibmalloc-core/src/arena_test.rs` and out-of-tree files 
 The `(upstream)` mark is **not** a substitute for that, and I earlier wrote here that it was. The mark is real -
 `../fibmalloc-sam-tools/src/citation.rs:181`-`:193` documents `provenance` as "read off a `(upstream)` or
 `(local)` note written immediately after the cluster" - but `grep -n provenance ../fibmalloc-sam-tools/src/quote.rs`
-returns **nothing**, so content comparison never consults it: `../fibmalloc-sam-tools/src/quote.rs:1284` selects a
+returns **nothing**, so content comparison never consults it: `../fibmalloc-sam-tools/src/quote.rs:1814-1816` selects a
 target with `preferred_target`, a collation over the candidate list. Since `--show README.md` reports
 "2 candidate(s), ambiguous", a bare `README.md:214` upstream cite
 is screened silently against the 149-line port README. Two ways that goes wrong, and I hit the louder one: a
