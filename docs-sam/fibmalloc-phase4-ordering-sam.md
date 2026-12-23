@@ -837,8 +837,8 @@ modal at 1, the only 4+ commits being the ones called sweeping), with a quoted-r
 history. Refusal happens at release, not as an acquire-time warning, and the claim is *retained*, so a lane
 cannot drain its own collision by landing the wayward commit - it has to split it first. Verified against
 the real code path in a throwaway repo: a 5-file commit is refused and the claim survives, a 3-file commit
-lands, an override lands and records the reason. *(The ceiling is `LAND_MAX_FILES`, default 10 and overridable
-to 100, since lesson 31: the distribution it was measured from still holds, but 3 was splitting units that
+lands, an override lands and records the reason. *(The ceiling is `LAND_MAX_FILES`, default 1000 and capped at
+the same 1000, since lesson 31: the distribution it was measured from still holds, but 3 was splitting units that
 should not be split. Retention on refusal is unchanged and still verified.)*
 
 ## Lesson 27: the ball is singular, and the workers share one directory
@@ -871,7 +871,7 @@ one actor at a time there is no merge to resolve and nothing to rebase.
 
 *(Two of those changed on 2026-12-22, in the same spirit. "One outstanding claim per lane" became "one lane holds
 the ball, and may extend it to a set", because a single holder already excludes every other lane and the per-file
-cap only added turns. The 3-file ceiling became `LAND_MAX_FILES`, default 10. The exclusion of other lanes, the
+cap only added turns. The 3-file ceiling became `LAND_MAX_FILES`, default 1000. The exclusion of other lanes, the
 dirty detection, the lease and the mutex are untouched: see lesson 31.)*
 
 **"Only one person at a time can actively change work"**, and I broke that rule myself within the hour. Chicken
@@ -1217,8 +1217,8 @@ exists to catch, caused by the register. The rule was producing the failure it w
 
 **The new rule, which is what the tool already measured and only now encodes.** One lane holds the ball; that lane
 may extend it to a set. `acquire` denies any other lane while the ball is held, so serialisation did not weaken,
-it moved from per-file to per-lane. `SET_MAX` (default 10) stops a lane squatting on files, and `land` still
-refuses a commit over `LAND_MAX_FILES` (default 10, override to 100) without a `--sweep` reason that goes into
+it moved from per-file to per-lane. `SET_MAX` (default 1000) stops a lane squatting on files, and `land` still
+refuses a commit over `LAND_MAX_FILES` (default 1000, capped at 1000) without a `--sweep` reason that goes into
 history. The ceiling was 3, derived honestly from this repo's commit-size distribution, and it had done its job
 until the unit of work grew past it. What is worth keeping from it is the *stated reason*, not the number.
 
