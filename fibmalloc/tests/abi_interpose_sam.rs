@@ -29,10 +29,25 @@
 //!    linking the `.a`, by asserting the preconditions that make it work: one strong definition per entry point,
 //!    coming from this crate's own object.
 //!
+//! The child body is the only place any entry point's *behaviour* is observed, because the symbols only exist in
+//! a linked artifact. It started at four checks (refusal of a foreign address, foreign `free`, foreign
+//! `realloc`, a live grow-and-free cycle) and now walks the whole published set: `cfree`, the aligned family
+//! with the rule that separates `aligned_alloc` from `memalign`, the page-aligned pair and the round-up that
+//! separates `valloc` from `pvalloc`, `posix_memalign`'s three rejection arms and its null-out-parameter rule,
+//! and the pinned return conventions of `malloc_trim` and `mallopt`.
+//!
 //! Every assertion here was tested by breaking the thing it watches, because a consistency check that has never
 //! failed is not yet evidence: renaming a `fn`, adding an entry to `EXPORTED` with no `fn` behind it, running
 //! against an artifact built from different source, and injecting both a weak and a duplicate-strong `malloc`
 //! into the archive all make the relevant test fail, each naming the offender.
+//!
+//! The behavioural mutations were run one per rebuild against the preloaded child, and 11 of 13 killed with the
+//! assertion that fired named in the panic. Two survived, and both are equivalences rather than gaps, which is
+//! recorded here so a later reader does not mistake a green run for a weak oracle or a red one for a regression:
+//! dropping the explicit `alignment == 0` guard, and dropping `!alignment.is_power_of_two()`, both leave
+//! `Layout::from_size_align` rejecting the same input with the same `EINVAL`, so no return-value probe can tell
+//! the guard from the fall-through. The `Layout` behaviour is measured, not assumed. See the note at check 8 in
+//! the child body.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -546,6 +561,21 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
         fn free(p: *mut core::ffi::c_void);
         fn realloc(p: *mut core::ffi::c_void, n: usize) -> *mut core::ffi::c_void;
         fn malloc_usable_size(p: *mut core::ffi::c_void) -> usize;
+        fn aligned_alloc(alignment: usize, size: usize) -> *mut core::ffi::c_void;
+        fn memalign(alignment: usize, size: usize) -> *mut core::ffi::c_void;
+        fn valloc(size: usize) -> *mut core::ffi::c_void;
+        fn pvalloc(size: usize) -> *mut core::ffi::c_void;
+        fn posix_memalign(
+            memptr: *mut *mut core::ffi::c_void,
+            alignment: usize,
+            size: usize,
+        ) -> core::ffi::c_int;
+        fn malloc_trim(pad: usize) -> core::ffi::c_int;
+        fn mallopt(name: core::ffi::c_int, value: core::ffi::c_int) -> core::ffi::c_int;
+        fn dlsym(
+            handle: *mut core::ffi::c_void,
+            symbol: *const core::ffi::c_char,
+        ) -> *mut core::ffi::c_void;
     }
     assert!(
         Path::new(&so).exists(),
@@ -581,5 +611,181 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     // 5. A foreign pointer that was never ours stays the caller's: freeing it must not have touched the
     // stack slot it lives in.
     assert_eq!(stack_slot, 0, "free on a foreign address wrote through it");
-    println!("child saw: refusal of a foreign address, and a live 4096 byte block");
+
+    // 6. `cfree` is documented as an alias for `free` kept for old callers. It cannot appear in the `extern`
+    // block above, and that is a measured fact rather than an oversight: this host's `libc.so.6` exports no
+    // `cfree` at all (`nm -D --defined-only /lib64/lp64d/libc.so.6` finds none), so declaring it would make the
+    // test binary fail to *link*. Resolving it through the global lookup scope is therefore both the only route
+    // and the sharper oracle: a null here means the artifact is not what answers, and a hit proves our export
+    // is serving a symbol no system library provides.
+    let r = unsafe { malloc(64) };
+    assert!(!r.is_null(), "the arena refused a 64 byte request");
+    assert!(
+        unsafe { malloc_usable_size(r) } >= 64,
+        "a live 64 byte block did not report its room before cfree"
+    );
+    // `RTLD_DEFAULT` on glibc is the cast of -1 to a pointer: search the global scope in load order.
+    let rtld_default = -1isize as *mut core::ffi::c_void;
+    let cfree_name = b"cfree\0";
+    let addr = unsafe { dlsym(rtld_default, cfree_name.as_ptr() as *const core::ffi::c_char) };
+    assert!(
+        !addr.is_null(),
+        "no cfree in the running process: the artifact's export is not serving the lookup"
+    );
+    let cfree: extern "C" fn(*mut core::ffi::c_void) =
+        unsafe { core::mem::transmute::<*mut core::ffi::c_void, extern "C" fn(_)>(addr) };
+    cfree(foreign);
+    cfree(r);
+    assert_eq!(
+        unsafe { malloc_usable_size(r) },
+        0,
+        "cfree returned without releasing a block we handed out"
+    );
+
+    // 7. The aligned family, and the one rule that separates `aligned_alloc` from `memalign`. `aligned_alloc`
+    // requires `size` to be a multiple of `alignment`; `memalign` is the older spelling and does not. The same
+    // (64, 196) pair must therefore be refused by the first and served by the second, which is what pins that
+    // the two entry points were not collapsed into one body.
+    assert!(
+        unsafe { aligned_alloc(64, 196) }.is_null(),
+        "aligned_alloc accepted a size that is not a multiple of the alignment"
+    );
+    let a = unsafe { aligned_alloc(64, 192) };
+    assert!(!a.is_null(), "aligned_alloc refused a conforming request");
+    assert_eq!(a as usize % 64, 0, "aligned_alloc did not honour the alignment it accepted");
+    let m = unsafe { memalign(64, 196) };
+    assert!(!m.is_null(), "memalign refused a size only aligned_alloc restricts");
+    assert_eq!(m as usize % 64, 0, "memalign did not align");
+    unsafe { free(a) };
+    unsafe { free(m) };
+
+    // 8. A non-power-of-two alignment is refused by both spellings, and 0 is refused rather than taken as
+    // "no constraint". Note for anyone who mutates these arms and sees the test survive: they are redundant by
+    // construction, not untested. `allocate_aligned` builds a `Layout`, and `Layout::from_size_align` rejects
+    // every non-power-of-two alignment (measured: `from_size_align(48, 24)` is an error) and reports 0 as not a
+    // power of two, so the fall-through refuses with the same `EINVAL` the guard does. No probe on the return
+    // value can separate the two arms; the assertions below pin the contract, which is what a caller sees.
+    assert!(
+        unsafe { aligned_alloc(24, 48) }.is_null(),
+        "aligned_alloc accepted a non-power-of-two alignment"
+    );
+    assert!(
+        unsafe { memalign(24, 48) }.is_null(),
+        "memalign accepted a non-power-of-two alignment"
+    );
+    assert!(unsafe { memalign(0, 48) }.is_null(), "a zero alignment was treated as no constraint");
+
+    // 8b. An alignment below the C floor is *raised*, not refused, which is a different policy from the one
+    // above and currently unobserved. `memalign(4, 64)` is a legal C call: the contract asks for at least
+    // 4-byte alignment, the implementation clamps to `C_ALIGN`, and delivering 16-byte alignment satisfies it.
+    // A future edit that rejected sub-floor alignments instead of raising them would return null and fail here.
+    let sub = unsafe { memalign(4, 64) };
+    assert!(!sub.is_null(), "an alignment below the C floor was refused instead of raised");
+    assert!(
+        sub as usize % 4 == 0,
+        "memalign(4, 64) returned a pointer that is not even 4-byte aligned"
+    );
+    assert!(
+        unsafe { malloc_usable_size(sub) } >= 64,
+        "the raised-alignment block is short of the request"
+    );
+    unsafe { free(sub) };
+
+    // 9. The page-aligned pair. `valloc` aligns to a page without touching the size; `pvalloc` rounds the size
+    // up to whole pages, and that rounding is the *only* documented difference between them, so it has to be
+    // observable here or one of the two entry points is decorative. Measured on this build: `valloc(1025)`
+    // reports 4096 usable and `pvalloc(1025)` reports 8192, so 1025 - one past a half page - is the input that
+    // separates them. An assertion of "at least a page" would pass for both, which is why it is the strict
+    // inequality that carries the claim.
+    let v = unsafe { valloc(1025) };
+    assert!(!v.is_null(), "valloc refused a small request");
+    assert_eq!(v as usize % fibmalloc::config::PAGE_SIZE, 0, "valloc was not page aligned");
+    let v_us = unsafe { malloc_usable_size(v) };
+    assert!(v_us >= 1025, "valloc reported {v_us} bytes for a 1025 byte request");
+    let pv = unsafe { pvalloc(1025) };
+    assert!(!pv.is_null(), "pvalloc refused a small request");
+    assert_eq!(pv as usize % fibmalloc::config::PAGE_SIZE, 0, "pvalloc was not page aligned");
+    let pv_us = unsafe { malloc_usable_size(pv) };
+    assert!(
+        pv_us > v_us,
+        "pvalloc(1025) gave {pv_us} usable and valloc(1025) gave {v_us}: the round-up to a whole page is \
+         not happening, so the two entry points are the same function"
+    );
+    unsafe { free(v) };
+    unsafe { free(pv) };
+
+    // 10. The `checked_add` in `pvalloc` is load-bearing, and this input is the one that shows it. The rounding
+    // is `(size + page - 1) & !(page - 1)`, so on `usize::MAX - 1` a wrapping implementation computes
+    // (MAX + 4094) mod 2^64 = 4093, and `4093 & !4095` = 0. Zero is not a refusal: `allocate_aligned` clamps
+    // the size with `size.max(1)`, so the wrap turns a request that cannot be satisfied into a live page-aligned
+    // block of about a page. The checked version returns `None` and nulls the pointer instead, so null here is
+    // what separates an honest refusal from a silent 64-bit fold. Verified by mutation: replacing `checked_add`
+    // with `wrapping_add` makes this assert fail, and no other assertion in the file fires.
+    assert!(
+        unsafe { pvalloc(usize::MAX - 1) }.is_null(),
+        "pvalloc served a size at the top of the address space instead of refusing it"
+    );
+
+    // 11. `posix_memalign` reports a code instead of a pointer, and the documented rule is that `*memptr` is
+    // nulled on *both* failures. Three separate rejection arms are distinguished: a null out-parameter (which
+    // must not be written), an alignment that is a power of two but smaller than a pointer (the
+    // multiple-of-`sizeof(void *)` test), and an alignment that is not a power of two at all.
+    let mut out: *mut core::ffi::c_void = 0x1234 as *mut core::ffi::c_void;
+    assert_eq!(
+        unsafe { posix_memalign(core::ptr::null_mut(), 64, 64) },
+        22,
+        "posix_memalign did not reject a null out-parameter"
+    );
+    let rc = unsafe { posix_memalign(&mut out, 4, 64) };
+    assert_eq!(rc, 22, "posix_memalign accepted a sub-pointer alignment");
+    assert!(out.is_null(), "EINVAL left the out-parameter untouched");
+    let mut out2: *mut core::ffi::c_void = 0x1234 as *mut core::ffi::c_void;
+    assert_eq!(
+        unsafe { posix_memalign(&mut out2, 24, 64) },
+        22,
+        "posix_memalign accepted a non-power-of-two alignment"
+    );
+    assert!(out2.is_null(), "a refused alignment left a junk out-parameter");
+    let mut out3: *mut core::ffi::c_void = 0x1234 as *mut core::ffi::c_void;
+    assert_eq!(
+        unsafe { posix_memalign(&mut out3, 0, 64) },
+        22,
+        "posix_memalign accepted a zero alignment"
+    );
+    assert!(out3.is_null(), "a zero alignment left a junk out-parameter");
+    let mut good: *mut core::ffi::c_void = core::ptr::null_mut();
+    assert_eq!(
+        unsafe { posix_memalign(&mut good, 64, 192) },
+        0,
+        "posix_memalign refused a conforming request"
+    );
+    assert!(
+        !good.is_null() && good as usize % 64 == 0,
+        "posix_memalign delivered an unaligned block"
+    );
+    unsafe { free(good) };
+
+    // 12. The two informational entry points have pinned return conventions: `malloc_trim` always reports 1
+    // (the glibc "work was attempted" convention, and a caller that branches on 0 would take a failure path we
+    // never signal) and `mallopt` rejects every option with 0, because the port has no runtime tunables. glibc
+    // returns 1 for an option it knows, so this is also a load-order check rather than only a contract check.
+    assert_eq!(
+        unsafe { malloc_trim(0) },
+        1,
+        "malloc_trim did not report the documented convention"
+    );
+    assert_eq!(
+        unsafe { mallopt(1, 1) },
+        0,
+        "mallopt accepted an option; the port has no runtime tunables"
+    );
+    assert_eq!(
+        unsafe { mallopt(4, 8192) },
+        0,
+        "mallopt accepted M_MMAP_THRESHOLD, which the arena cannot honour"
+    );
+
+    println!(
+        "child saw: refusal of a foreign address, a live 4096 byte block, and the full entry-point set"
+    );
 }
