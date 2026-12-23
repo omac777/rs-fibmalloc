@@ -1,0 +1,31 @@
+[package]
+name = "fibmalloc-abi"
+description = "C ABI for the fibmalloc Rust port: extern \"C\" malloc symbols in a separate artifact, so depending on the library never hijacks a process allocator."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+# `staticlib` and `cdylib`, not `rlib`. This is the whole reason the ABI has a crate of its own: the strong
+# `malloc` definitions must land in an artifact a consumer chooses to link, never in one a `cargo build` pulls
+# in transitively. An rlib here would put `#[no_mangle]` symbols on every dependent's link line, which is
+# exactly the surprising API decision 4 of the design doc rules out.
+crate-type = ["staticlib", "cdylib"]
+# No test harness for this target, and not an omission: building the lib source as a test binary would define
+# strong `malloc`/`free` inside the process that runs the suite, replacing the system allocator for the harness
+# itself. The symbols are the artifact, so they are exercised by linking the artifact, not by a unit test here.
+test = false
+
+[dependencies]
+fibmalloc = { path = "../fibmalloc" }
+# No `libc` dependency, and the distinction is worth spelling out. This crate declares one external symbol, and
+# no libc symbol other than that one: `nm --undefined-only` on this crate's own object file lists exactly
+# `__errno_location` plus Rust-internal names. `libc` *is* still in the link graph, through `fibmalloc-core`,
+# which needs `mmap`, `mprotect`, and `munmap`; nothing here reaches it by name.
+#
+# The reason for declaring rather than binding: an interposing allocator that pulls libc as a crate can reach
+# libc's own allocation paths through its initialisers, and that recursion would run through the allocator being
+# built. One raw declaration cannot do that.

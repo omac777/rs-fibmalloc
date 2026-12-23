@@ -26,15 +26,30 @@ Deliberate constraints, enforced by the gate runner rather than by convention:
 There are **two Cargo workspaces on purpose**, and the directory you run from changes what `-p` sees:
 
 ```
-rs-fibmalloc-wrkspc/            the PARENT repo: members = ["fibmalloc-sam-tools", "rs-fibmalloc/fibmalloc-core"]
+rs-fibmalloc-wrkspc/            the PARENT repo
   fibmalloc-sam-tools/          the gate tools (regex/nom/walkdir live here, never in the allocator)
-  rs-fibmalloc/                 the LIBRARY repo (a git submodule): members = ["fibmalloc-core"]
+  rs-fibmalloc/                 the LIBRARY repo (a git submodule)
 ```
 
-From `rs-fibmalloc-wrkspc/` you can drive both crates (`-p fibmalloc-core`, `-p fibmalloc-sam-tools`); from
-`rs-fibmalloc/` you get the library only. Gates must be run from the library directory so the runner's
-`PROJECT_DIR` (`scripts/run-gates-sam.sh:35`) resolves correctly; it walks up to find the tools crate, or take
-`FIB_TOOLS`.
+Each workspace lists the same three library crates, and the lists are written out rather than globbed:
+
+```toml
+# rs-fibmalloc-wrkspc/Cargo.toml
+members = ["fibmalloc-sam-tools", "rs-fibmalloc/fibmalloc-core", "rs-fibmalloc/fibmalloc", "rs-fibmalloc/fibmalloc-abi"]
+# rs-fibmalloc/Cargo.toml
+members = ["fibmalloc-core", "fibmalloc", "fibmalloc-abi"]
+```
+
+`fibmalloc-core` is the allocator, `fibmalloc` is the Rust surface (`GlobalAlloc` plus re-exports), and
+`fibmalloc-abi` is the `staticlib`/`cdylib` that defines the C symbols. The core is listed in the parent even
+though it is the root package of its own nested workspace, and that is what makes `-p fibmalloc-core` work from
+either directory; the other two are listed for the same reason, so one command line drives the library tests,
+the allocator surface, and the gates.
+
+From `rs-fibmalloc-wrkspc/` you can drive every crate (`-p fibmalloc-core`, `-p fibmalloc`,
+`-p fibmalloc-abi`, `-p fibmalloc-sam-tools`); from `rs-fibmalloc/` you get the library only. Gates must be run
+from the library directory so the runner's `PROJECT_DIR` (`scripts/run-gates-sam.sh:35`) resolves correctly; it
+walks up to find the tools crate, or take `FIB_TOOLS`.
 
 ## The commands
 

@@ -1,0 +1,19 @@
+[package]
+name = "fibmalloc"
+description = "User-facing surface for the fibmalloc Rust port: a GlobalAlloc, plus re-exports so consumers never name fibmalloc-core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+# Path, not `workspace = true`. The shared `[workspace.dependencies]` table is deliberately empty: an entry that
+# only restates a path pin adds a table to keep in step without adding a constraint, and cargo warns
+# `unused workspace dependency` for any entry that has no consumer. The two crates that consume the core do so
+# by path, from here and from `fibmalloc-abi`.
+fibmalloc-core = { path = "../fibmalloc-core", default-features = false }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fibmalloc_inspect)'] }

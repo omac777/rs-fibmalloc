@@ -1,6 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["fibmalloc-core"]
+# Three crates, and the split is the design: `fibmalloc-core` is the allocator with no C symbols, `fibmalloc`
+# is the Rust surface (`GlobalAlloc` plus re-exports), `fibmalloc-abi` is the artifact that defines `malloc`.
+# The last one is a `staticlib`/`cdylib` precisely so that depending on the library cannot install a process
+# allocator as a side effect.
+members = ["fibmalloc-core", "fibmalloc", "fibmalloc-abi"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,10 +19,11 @@ repository = "https://github.com/omac777/rs-fibmalloc"
 authors = ["David Marceau", "Sam (Jcode + Qwen)"]
 
 [workspace.dependencies]
-# No entries yet on purpose. When `fibmalloc-abi` lands (Phase 5) it will want
-# `fibmalloc-core = { workspace = true }`, and this table is where that shared version pin goes. Declaring the
-# member here before any crate consumes it makes cargo emit `unused workspace dependency`, and a gate that
-# tolerates a warning is a gate that will tolerate the next one, so the entry is added with its consumer.
+# Empty, and that is deliberate rather than unfinished. The three library crates pin each other by path, which is
+# the only thing a workspace entry could express here, and a `fibmalloc-core = { workspace = true }` indirection
+# would add a table to keep in step without adding a constraint. Cargo also warns `unused workspace dependency`
+# for an entry with no consumer, and a build that tolerates a warning is a build that will tolerate the next one.
+# Add an entry together with the crate that consumes it, which is what `fibmalloc` and `fibmalloc-abi` now are.
 
 [profile.release]
 debug = "line-tables-only"
