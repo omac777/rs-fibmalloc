@@ -25,9 +25,13 @@
 //!
 //! # Not supported
 //!
-//! Foreign pointers. Freeing a pointer this allocator did not return is undefined, and the header read below it
-//! is where the fault lands; the same is true of glibc. Mixed ownership is unsupported in both directions, so a
-//! program that must free memory from another allocator cannot link this ABI.
+//! Foreign pointers are not tracked. Freeing a pointer this allocator did not return is still a bug in the
+//! caller, and the block is leaked rather than returned to anyone, but it is no longer a fault: the header word
+//! is read only after the region directory confirms the address is inside our own mappings, so a wild `free`
+//! is ignored and a wild `realloc` reports null. That is *stricter* than the C contract, which leaves both
+//! calls undefined behaviour rather than promising a heap survives them, but it is not a supported mode:
+//! mixed ownership still gives wrong answers, because a pointer that happens to sit one word past one of our
+//! live grants reads as ours.
 //!
 //! Nothing here calls a libc function that could allocate. The only libc symbol used is the thread's `errno`
 //! slot, which touches no allocator and no lock. The crate links `std` for one lang item, the panic handler, and
@@ -184,7 +188,9 @@ pub unsafe extern "C" fn calloc(n: usize, nmemb: usize) -> *mut c_void {
 /// why that differs from glibc.
 ///
 /// # Safety
-/// `p` must be null or a live block this ABI returned. The header read below it is the fault site otherwise.
+/// `p` must be null or a live block this ABI returned. A pointer from elsewhere is refused with a null return
+/// and left owned by the caller, so the failure mode is a leak rather than a fault; `realloc` cannot copy a
+/// payload it cannot bound, which is why the old extent has to come from our own metadata.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn realloc(p: *mut c_void, size: usize) -> *mut c_void {
     if p.is_null() {
@@ -192,9 +198,10 @@ pub unsafe extern "C" fn realloc(p: *mut c_void, size: usize) -> *mut c_void {
         return unsafe { malloc(size) };
     }
     if size == 0 {
+        // The free succeeds and there is nothing to report, so `errno` is left alone: a caller that checks it
+        // after a null `realloc` cannot tell this path from an exhaustion without a stale value in the way.
         // SAFETY: `p` is non-null here, which is all `free` requires of a pointer it returned.
         unsafe { free(p) };
-        set_errno(ENOMEM);
         return core::ptr::null_mut();
     }
     let Some(layout) = Layout::from_size_align(size, preserved_align(p.cast::<u8>())).ok() else {
@@ -203,8 +210,8 @@ pub unsafe extern "C" fn realloc(p: *mut c_void, size: usize) -> *mut c_void {
     };
     // The old extent comes from the arena, because a C caller has no old layout to supply. One lock covers the
     // read and the move, so no other thread can grow the block between them.
-    // SAFETY: `p` is a live block of this allocator, which is the contract stated above and what the facade
-    // entry point requires.
+    // SAFETY: `p` is non-null and, per this function's contract, a live block this ABI returned and the caller
+    // still owns, which is what `realloc_ptr` asks for.
     let out = unsafe { Allocator::realloc_ptr(p.cast::<u8>(), layout) }.cast::<c_void>();
     if out.is_null() {
         set_errno(ENOMEM);
@@ -214,14 +221,20 @@ pub unsafe extern "C" fn realloc(p: *mut c_void, size: usize) -> *mut c_void {
 
 /// `free(p)`.
 ///
-/// Null is a no-op. A pointer from elsewhere is undefined behaviour, as it is under every allocator.
+/// Null is a no-op. A pointer this allocator never handed out is also a no-op: the facade reads the header
+/// only after the region directory vouches for the address, so a foreign or double `free` is refused instead
+/// of corrupting a live run. Refusing is not the same as accepting: the block is not returned to anyone and
+/// the caller leaks. What the caller does get is that the call cannot fault on an unmapped address, which is
+/// more than the C contract requires of `free` for a pointer it did not return.
 ///
 /// # Safety
-/// `p` must be null or a live block this ABI returned.
+/// `p` must be null or a pointer this ABI returned, and not previously freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn free(p: *mut c_void) {
     if !p.is_null() {
-        // SAFETY: `p` is non-null and, per the contract, a block whose header word is mapped.
+        // SAFETY: `p` is non-null and, per this function's contract, a block this ABI returned that the caller
+        // still owns. Ownership is the part the facade cannot check for itself; what the guard buys is that a
+        // violation cannot fault or corrupt a run the pointer is not part of.
         unsafe { Allocator::dealloc(p.cast::<u8>()) };
     }
 }
@@ -330,19 +343,21 @@ pub unsafe extern "C" fn posix_memalign(
 
 /// `malloc_usable_size(p)`: bytes available through `p`, header excluded.
 ///
-/// Null and unrecognised pointers both report 0. glibc exports this weakly, which is how a strong definition
-/// here wins at link time without a duplicate-symbol error.
+/// Null and unrecognised pointers both report 0, and neither case reads memory through `p`, so the entry
+/// point is total. glibc exports this weakly, which is how a strong definition here wins at link time without
+/// a duplicate-symbol error.
 ///
 /// # Safety
-/// `p` must be null or at least one word into a mapped region: the size is read from the header below it.
+/// `p` must be null or a pointer this ABI returned. A wild value is refused rather than measured, but a
+/// pointer into our own memory whose preceding word happens to name a live grant can still read as ours.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn malloc_usable_size(p: *const c_void) -> usize {
     if p.is_null() {
         return 0;
     }
-    // SAFETY: `p` is non-null and, per the contract, has a readable word below it. A pointer this allocator
-    // never handed out is rejected by the facade's extent and offset checks rather than trusted.
-    unsafe { Allocator::usable_size(p.cast::<u8>()) }
+    // A pointer this allocator never handed out is rejected by the facade's region-directory check, which
+    // reads no memory through `p`, so the answer is 0 rather than a fault.
+    Allocator::usable_size(p.cast::<u8>())
 }
 
 /// `malloc_trim(pad)`: hand reclaimable pages back to the operating system.

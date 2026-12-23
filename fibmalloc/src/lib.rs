@@ -149,15 +149,64 @@ fn tag(base: *mut u8, layout: Layout) -> *mut u8 {
     aligned as *mut u8
 }
 
-/// The grant start for a pointer this facade handed out.
+/// The grant start recorded below `p`, or null when no word below `p` can be read at all.
 ///
-/// Does not validate, so use [`is_ours`] to ask whether the answer means anything. Reading the word below a
-/// pointer is what every header-based allocator does in `free`, so a caller that passes a pointer it did not
-/// obtain from here is already out of contract.
-fn grant_of(p: *mut u8) -> *mut u8 {
-    // SAFETY: `p` is at least `TAG_SIZE` past a live grant when it came from `tag`, which is the contract on
-    // every caller in this crate and in the ABI crate.
-    unsafe { core::ptr::read((p as usize - TAG_SIZE) as *const usize) as *mut u8 }
+/// The region directory is consulted *before* the read, because the alternative order is a fault on a value this
+/// crate hands out itself: a zero-size layout returns a dangling pointer built from an alignment alone, and
+/// `dealloc` for such a block would read the word below address 8. `GlobalAlloc::dealloc` permits exactly that
+/// call, since it requires only that `ptr` came from `alloc` with the same layout and a zero-size allocation is
+/// one, so the check cannot be deferred to the caller's contract. Whether std's own `Vec` makes it is a
+/// separate question: `RawVec` skips the free when the capacity is zero, so this is reached by other callers
+/// rather than by an empty vector drop.
+///
+/// `lookup` is total on any bit pattern and only dereferences a region it found, so the address tested here is
+/// never dereferenced. Two further conditions have to hold before the read, neither of which `lookup` decides:
+/// `p` must be far enough into the region for a whole word to sit below it, and the read address must be
+/// aligned, since an unaligned `usize` load is undefined whatever the mapping looks like.
+fn tag_word(p: *const u8) -> *mut u8 {
+    if p.is_null() || !(p as usize).is_multiple_of(TAG_SIZE) {
+        return core::ptr::null_mut();
+    }
+    let region = region::lookup(p);
+    if region.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: non-null means a published region, and the borrow is scoped to copying out one scalar so no
+    // `&Region` survives to alias a later mutable reach, the narrowing `Arena::release` documents for its own
+    // `lookup` result.
+    let region_base = unsafe { (*region).base as usize };
+    // `lookup` already proved `p - region_base < region.bytes`, so this cannot underflow and the usable
+    // pointer is inside the region's accessible bytes.
+    let offset = (p as usize).wrapping_sub(region_base);
+    if offset < TAG_SIZE {
+        // A block at the very first byte of a region has no room for its own header, so `p` is not a usable
+        // pointer this crate produced. Reading below it would reach outside the mapping.
+        return core::ptr::null_mut();
+    }
+    // SAFETY: `p` is `TAG_SIZE`-aligned and `offset >= TAG_SIZE`, so `[p - TAG_SIZE, p)` is a whole aligned
+    // word. It is inside the region's accessible bytes because the offset bound above puts `p` below the end
+    // and the word ends at `p`. `back` makes those bytes writable before publishing the region.
+    (unsafe { core::ptr::read((p as usize - TAG_SIZE) as *const usize) }) as *mut u8
+}
+
+/// The grant start and extent of the live block `p` points into, or `None` for anything else.
+///
+/// This is the one place the two halves of the test are combined: [`tag_word`] decides whether the header can
+/// be read, and `size_of_alloc` decides whether what it names is a block of *this* arena. A header that is
+/// stale, zeroed, or somebody else's payload answers `None` here rather than naming a foreign grant, and no
+/// path through it dereferences an address the arena has not vouched for.
+fn grant_extent(state: &ArenaState, p: *const u8) -> Option<(*mut u8, usize)> {
+    let base = tag_word(p);
+    if base.is_null() {
+        return None;
+    }
+    // SAFETY: `size_of_alloc` looks `base` up in the directory and reports 0 for anything it does not own, so
+    // a header holding an arbitrary value is a refusal rather than a dereference.
+    let extent = state.size_of_alloc(base as *const u8);
+    if extent == 0 {
+        return None;
+    }
+    Some((base, extent))
 }
 
 /// The header offset of a usable pointer within its grant, or `None` when the arithmetic does not describe a
@@ -173,34 +222,29 @@ fn header_of(p: *const u8, base: *const u8, extent: usize) -> Option<usize> {
     Some(offset)
 }
 
-/// The grant start behind a usable pointer.
+/// The grant start behind a usable pointer, or null when `p` is not one this facade handed out.
 ///
 /// Public because the C ABI needs it for `free` and for `malloc_usable_size`, and duplicating the arithmetic
-/// there would mean duplicating the bug if it is ever wrong.
-///
-/// # Safety
-/// `p` must be at least `TAG_SIZE` bytes into a mapped region. This reads the word immediately below `p`, so a
-/// pointer near the bottom of a mapping, or one that is not a pointer at all, is a fault rather than a refusal.
+/// there would mean duplicating the bug if it is ever wrong. Safe on any pointer value: the region directory
+/// decides whether the header word can be read before anything reads it.
 #[must_use]
-pub unsafe fn pointer_to_grant(p: *mut u8) -> *mut u8 {
-    grant_of(p)
+pub fn pointer_to_grant(p: *const u8) -> *mut u8 {
+    tag_word(p)
 }
 
-/// Whether `state` recognises `p` as a block this facade handed out.
+/// Whether `state` recognises `p` as a block this facade handed out and has not yet freed.
 ///
 /// The test runs on the decoded start, not on `p`: a grant start is a whole-run slot boundary or a direct
-/// region base, and `size_of_alloc` reports 0 for anything else, including an interior pointer. So a pointer
-/// from another allocator decodes to a word that is very unlikely to name a live block of this arena, and a
-/// double free decodes to a start whose extent is now 0 because the block was handed back. The check is a
-/// heuristic against a wild pointer, not a proof: reading the word below an arbitrary address is undefined for
-/// an address that is not mapped, exactly as it is in glibc's `free`.
+/// region base, and `size_of_alloc` reports 0 for anything else, including an interior pointer. A double free
+/// therefore reports false, because the start it decodes to no longer names a live block.
 ///
-/// # Safety
-/// `p` must be at least `TAG_SIZE` bytes into a mapped region, as for [`pointer_to_grant`].
+/// The check is a heuristic against a wild pointer, not a proof of ownership. The one case it can get wrong is
+/// a pointer whose preceding word happens to name a live grant of this arena, which needs the caller to have
+/// passed an address inside our own memory in the first place. Reading that word is always safe, and that is
+/// the property a bare `free` actually needs.
 #[must_use]
-pub unsafe fn is_ours(state: &ArenaState, p: *const u8) -> bool {
-    // SAFETY: same requirement on `p`, which the caller already gave this function.
-    unsafe { usable_size(state, p) != 0 }
+pub fn is_ours(state: &ArenaState, p: *const u8) -> bool {
+    usable_size(state, p) != 0
 }
 
 /// Usable bytes behind a usable pointer, or 0 when the arena does not recognise it.
@@ -208,22 +252,14 @@ pub unsafe fn is_ours(state: &ArenaState, p: *const u8) -> bool {
 /// This is what `malloc_usable_size` reports, and it is deliberately the usable payload rather than the grant
 /// extent: the header and the alignment slack above the start belong to the facade, not to the caller.
 ///
-/// # Safety
-/// `p` must be at least `TAG_SIZE` bytes into a mapped region, as for [`pointer_to_grant`]. A pointer this
-/// facade never handed out is allowed and returns 0 provided the read itself is safe.
+/// Safe on any pointer value, including a dangling one from a zero-size layout, which reports 0 rather than
+/// faulting. No such pointer is ever writable, so 0 is also the true answer for it.
 #[must_use]
-pub unsafe fn usable_size(state: &ArenaState, p: *const u8) -> usize {
-    if p.is_null() {
+pub fn usable_size(state: &ArenaState, p: *const u8) -> usize {
+    let Some((base, extent)) = grant_extent(state, p) else {
         return 0;
-    }
-    // The decoded start is only meaningful when `p` came from `tag`, which is the contract stated on the public
-    // entry points; `grant_of` is the internal read and carries no `unsafe` of its own.
-    let base = grant_of(p as *mut u8) as *const u8;
-    let extent = state.size_of_alloc(base);
-    if extent == 0 {
-        return 0;
-    }
-    match header_of(p, base, extent) {
+    };
+    match header_of(p, base as *const u8, extent) {
         Some(offset) => extent - offset,
         None => 0,
     }
@@ -276,22 +312,22 @@ pub fn alloc_in(arena: &mut Arena, layout: Layout) -> *mut u8 {
 /// The extent comes from the arena's own metadata rather than the caller's word for it, which is the
 /// bare-pointer form upstream's `pop(byte *)` uses and the only form available to a pointer-only `free`.
 ///
-/// A pointer the arena does not recognise is dropped without touching the bookkeeping. That is a refusal of a
-/// wild or already-freed pointer, which is undefined behaviour in C and in Rust both; the check exists so the
-/// undefined behaviour stays confined to reading one word instead of extending to corrupting a live run.
-///
 /// # Safety
-/// `p` must be null or at least `TAG_SIZE` bytes into a mapped region, because the grant start is read from the
-/// word below it.
+/// `p` must be null, or a block of `arena` that is live and owned by the caller. No input can make this touch
+/// an unmapped address, because the region directory is consulted before the header is read. The ownership half
+/// still has to be asserted, because the recognition test is a heuristic: a pointer into our own memory whose
+/// preceding word happens to store a live grant start reads as ours, and freeing it would hand back a block
+/// somebody else still holds.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "mirrors the C free(ptr) shape the ABI calls this with"
+)]
 pub unsafe fn dealloc_in(arena: &mut Arena, p: *mut u8) {
-    if p.is_null() {
+    // SAFETY: `grant_extent` reads only within a region the directory vouches for, which needs nothing of the
+    // caller; the contract above is about the `pop` this may go on to perform.
+    let Some((base, _extent)) = grant_extent(&arena.state, p as *const u8) else {
         return;
-    }
-    // SAFETY: upheld by the contract above.
-    let base = grant_of(p);
-    if arena.state.size_of_alloc(base) == 0 {
-        return;
-    }
+    };
     let _accepted = arena.pop(base, 0);
 }
 
@@ -316,11 +352,9 @@ pub unsafe fn copy_into(arena: &mut Arena, src: *mut u8, old: Layout, new: Layou
         // bytes, and the two blocks are distinct as argued above.
         unsafe { core::ptr::copy_nonoverlapping(src, fresh, keep) };
     }
-    if old.size() != 0 {
-        // SAFETY: `src` is a tagged block of this facade, so the word below it is readable, and this is the
-        // same contract the caller gave `copy_into`.
-        unsafe { dealloc_in(arena, src) };
-    }
+    // SAFETY: `src` is a live block of this arena per `copy_into`'s own contract, which is the same one
+    // `dealloc_in` asks for.
+    unsafe { dealloc_in(arena, src) };
     fresh
 }
 
@@ -334,12 +368,16 @@ pub unsafe fn copy_into(arena: &mut Arena, src: *mut u8, old: Layout, new: Layou
 /// Every other case goes through [`copy_into`], for the reason given in the module docs: `Arena::resize`
 /// memcpys from grant start to grant start and would carry the old header into the payload.
 ///
+/// A moving copy is bounded by the grant's real usable length, so a caller that over-states `old.size()` reads
+/// no further than the block actually extends. It cannot make the copy *larger* than `old` claims.
+///
 /// # Safety
 /// `p` must be null, or a live tagged block of `arena` whose usable extent is at least `old.size()`.
 #[must_use]
 pub unsafe fn realloc_in(arena: &mut Arena, p: *mut u8, old: Layout, new: Layout) -> *mut u8 {
     if new.size() == 0 {
-        // SAFETY: `p` satisfies this function's contract, which is what `dealloc_in` asks for.
+        // SAFETY: `p` is a live block of `arena` per this function's contract, which is what `dealloc_in`
+        // asks; a null `p` is accepted there without being read.
         unsafe { dealloc_in(arena, p) };
         return dangling(new);
     }
@@ -349,24 +387,34 @@ pub unsafe fn realloc_in(arena: &mut Arena, p: *mut u8, old: Layout, new: Layout
     if p.is_null() {
         return alloc_in(arena, new);
     }
-    // SAFETY: `p` is a live tagged block, per the contract above.
-    let base = grant_of(p);
-    let extent = arena.state.size_of_alloc(base);
     let Some(need) = grant_bytes(new.size(), new.align()) else {
         return core::ptr::null_mut();
     };
-    let in_place = extent != 0
-        && need <= extent
-        && new.align() == old.align()
-        && header_of(p, base, extent).is_some();
-    if in_place {
+    // A pointer this arena does not own is refused rather than copied from: `copy_into` reads `old.size()`
+    // bytes on the caller's word that the block is live, and that word is not evidence for an address that is
+    // not ours. The extent and header offset are read once here and reused for the copy bound below.
+    let Some((base, extent)) = grant_extent(&arena.state, p as *const u8) else {
+        return core::ptr::null_mut();
+    };
+    let Some(offset) = header_of(p as *const u8, base as *const u8, extent) else {
+        return core::ptr::null_mut();
+    };
+    if need <= extent && new.align() == old.align() {
         // Same start, same alignment, so `tag` would recompute the very pointer we were given and the payload
         // needs no move. Returning `p` keeps the header word correct as written, too.
         return p;
     }
-    // SAFETY: `p` is a live tagged block with at least `old.size()` usable bytes, which is `copy_into`'s
-    // contract and the one this function was given.
-    unsafe { copy_into(arena, p, old, new) }
+    // A move. Bind the copy to what the grant actually holds rather than to the caller's `old.size()`, which
+    // may over-claim; `copy_into`'s own contract still requires `src` to be live for `old`, and this is the
+    // narrower, checked form of that read.
+    let Ok(claimed) = Layout::from_size_align(old.size().min(extent - offset), old.align()) else {
+        // Reachable only if the grant itself is larger than `isize::MAX`, which `allocate` refuses. Report
+        // failure rather than move a payload we cannot name a length for.
+        return core::ptr::null_mut();
+    };
+    // SAFETY: `p` is a live block of this arena - `grant_extent` just proved it - with `extent - offset` usable
+    // bytes, and `claimed.size()` is at most that, which is what `copy_into` requires of `src`.
+    unsafe { copy_into(arena, p, claimed, new) }
 }
 
 /// Resize against `arena` when the caller has a pointer and a *new* layout but no old layout.
@@ -377,26 +425,29 @@ pub unsafe fn realloc_in(arena: &mut Arena, p: *mut u8, old: Layout, new: Layout
 /// enough to decide whether the existing grant can be kept.
 ///
 /// Returns null on failure, including for a pointer the arena does not recognise, and leaves `p` owned by the
-/// caller in every failure case.
+/// caller in every failure case. A wild pointer is refused rather than followed: the directory read that
+/// decides recognition cannot fault, and the copy below is bounded by the extent the arena reports rather than
+/// by any length the caller asserts.
 ///
 /// # Safety
-/// `p` must be null or at least `TAG_SIZE` bytes into a mapped region. A pointer the arena does not know is
-/// handled, but the read that decides so has to be safe.
+/// `p` must be null, or a live block of `arena` owned by the caller. As for [`dealloc_in`], the address is
+/// always safe to classify, so the remaining obligation is ownership: a growing `realloc` on an interior
+/// pointer would move and free a block the caller does not own.
 #[must_use]
 pub unsafe fn realloc_from_ptr(arena: &mut Arena, p: *mut u8, new: Layout) -> *mut u8 {
     if p.is_null() {
         return alloc_in(arena, new);
     }
     if new.size() == 0 {
-        // SAFETY: `p` meets the read requirement above, which is what `dealloc_in` needs.
+        // SAFETY: `p` satisfies this function's contract, which is what `dealloc_in` requires.
         unsafe { dealloc_in(arena, p) };
         return core::ptr::null_mut();
     }
-    // SAFETY: `p` is at least `TAG_SIZE` into a mapped region, per the contract above.
-    let base = grant_of(p);
-    let extent = arena.state.size_of_alloc(base);
-    let Some(offset) = header_of(p as *const u8, base as *const u8, extent) else {
+    let Some((base, extent)) = grant_extent(&arena.state, p as *const u8) else {
         // Not ours, or ours but with no room for the payload the header claims. Refuse without touching it.
+        return core::ptr::null_mut();
+    };
+    let Some(offset) = header_of(p as *const u8, base as *const u8, extent) else {
         return core::ptr::null_mut();
     };
     let Some(need) = grant_bytes(new.size(), new.align()) else {
@@ -419,7 +470,8 @@ pub unsafe fn realloc_from_ptr(arena: &mut Arena, p: *mut u8, new: Layout) -> *m
     // SAFETY: `p` has `extent - offset` readable bytes and `fresh` has `new.size() >= keep` writable bytes, so
     // a copy of `keep` bytes stays inside both. The blocks differ because `p` is still outstanding.
     unsafe { core::ptr::copy_nonoverlapping(p, fresh, keep) };
-    // SAFETY: `p` is a block this facade handed out, so the word below it is readable.
+    // SAFETY: `grant_extent` accepted `p` as a live block of this arena above, and nothing between here and
+    // there released it.
     unsafe { dealloc_in(arena, p) };
     fresh
 }
@@ -512,10 +564,17 @@ impl Allocator {
 
     /// Free a block obtained from the process arena.
     ///
+    /// A pointer this allocator did not hand out - null, already freed, or the dangling address behind a
+    /// zero-size layout - is ignored rather than followed. The last of those is not a caller error:
+    /// `GlobalAlloc::dealloc` accepts a pointer `alloc` returned for a zero-size layout, so the entry point has
+    /// to survive it.
+    ///
     /// # Safety
-    /// `ptr` must be null or a live block handed out by this allocator, and not previously freed.
+    /// `ptr` must be null, or a live block of this allocator that the caller owns and has not freed. The
+    /// recognition test cannot establish ownership, only that the address is one of ours, so passing a pointer
+    /// into our own memory that belongs to another live block frees memory the caller does not own.
     pub unsafe fn dealloc(ptr: *mut u8) {
-        // SAFETY: `dealloc_in` reads the tag word below `ptr`, which is mapped because `ptr` is a live block.
+        // SAFETY: forwarded unchanged, with the same obligation on `ptr`.
         Self::with_arena(|arena| unsafe { dealloc_in(arena, ptr) });
     }
 
@@ -525,8 +584,7 @@ impl Allocator {
     /// [`realloc_from_ptr`] for what it can and cannot promise about alignment.
     ///
     /// # Safety
-    /// `ptr` must be null or at least `TAG_SIZE` bytes into a mapped region. A pointer this allocator never
-    /// handed out is refused with a null return, but the read that decides so must be safe.
+    /// `ptr` must be null, or a live block of this allocator that the caller owns.
     #[must_use]
     pub unsafe fn realloc_ptr(ptr: *mut u8, new: Layout) -> *mut u8 {
         // SAFETY: the requirement on `ptr` is the one `realloc_from_ptr` states.
@@ -572,23 +630,15 @@ impl Allocator {
     }
 
     /// Usable bytes behind a usable pointer, or 0 when the arena does not recognise it.
-    ///
-    /// # Safety
-    /// `ptr` must be null or at least `TAG_SIZE` bytes into a mapped region.
     #[must_use]
-    pub unsafe fn usable_size(ptr: *const u8) -> usize {
-        // SAFETY: same requirement as this function states, forwarded to the crate-level helper.
-        Self::with_arena(|arena| unsafe { usable_size(&arena.state, ptr) })
+    pub fn usable_size(ptr: *const u8) -> usize {
+        Self::with_arena(|arena| usable_size(&arena.state, ptr))
     }
 
-    /// Whether the process arena recognises `ptr` as one of its blocks.
-    ///
-    /// # Safety
-    /// `ptr` must be null or at least `TAG_SIZE` bytes into a mapped region.
+    /// Whether the process arena recognises `ptr` as one of its live blocks.
     #[must_use]
-    pub unsafe fn owns(ptr: *const u8) -> bool {
-        // SAFETY: `usable_size` needs what this function was already given.
-        unsafe { Self::usable_size(ptr) != 0 }
+    pub fn owns(ptr: *const u8) -> bool {
+        Self::usable_size(ptr) != 0
     }
 
     /// Bytes committed by the process arena. Zero before the first allocation, because nothing is mapped then.
@@ -618,8 +668,10 @@ unsafe impl GlobalAlloc for Allocator {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
-        // SAFETY: `GlobalAlloc`'s contract is that `ptr` came from `alloc` and is not yet freed, which is what
-        // the inherent method asks for.
+        // SAFETY: `GlobalAlloc`'s contract is that `ptr` came from `alloc` for this layout and is not yet
+        // freed, which is exactly the ownership obligation the inherent method states. No input can make the
+        // classification read fault, so a caller that breaks that contract corrupts nothing outside its own
+        // grant.
         unsafe { Allocator::dealloc(ptr) };
     }
 
@@ -691,10 +743,13 @@ impl Heap {
 
     /// Free a block this heap granted.
     ///
+    /// A pointer this heap does not own is ignored, so passing back the dangling address of a zero-size
+    /// allocation is not an error and cannot fault.
+    ///
     /// # Safety
-    /// `ptr` must be a live block of this heap, not previously freed.
+    /// `ptr` must be a live block of this heap that the caller owns and has not freed.
     pub unsafe fn dealloc(&mut self, ptr: NonNull<u8>) {
-        // SAFETY: the contract above is exactly what `dealloc_in` requires.
+        // SAFETY: the contract above is the one `dealloc_in` states.
         unsafe { dealloc_in(&mut self.arena, ptr.as_ptr()) };
     }
 
@@ -729,36 +784,25 @@ impl Heap {
     }
 
     /// Usable bytes behind `ptr`, or 0 when this heap does not recognise it.
-    ///
-    /// # Safety
-    /// `ptr` must be null or at least `TAG_SIZE` bytes into a mapped region.
     #[must_use]
-    pub unsafe fn usable_size(&self, ptr: *const u8) -> usize {
-        // SAFETY: same requirement, forwarded to the crate-level helper.
-        unsafe { usable_size(&self.arena.state, ptr) }
+    pub fn usable_size(&self, ptr: *const u8) -> usize {
+        usable_size(&self.arena.state, ptr)
     }
 
     /// Whether `ptr` is a live block of this heap.
-    ///
-    /// # Safety
-    /// `ptr` must be null or at least `TAG_SIZE` bytes into a mapped region.
     #[must_use]
-    pub unsafe fn owns(&self, ptr: *const u8) -> bool {
-        // SAFETY: `usable_size` needs what this function was already given.
-        unsafe { self.usable_size(ptr) != 0 }
+    pub fn owns(&self, ptr: *const u8) -> bool {
+        self.usable_size(ptr) != 0
     }
 
     /// The grant extent behind `ptr`, which is the raw capacity the arena committed for the block. Zero means
     /// the pointer is not one of this heap's blocks.
-    ///
-    /// # Safety
-    /// `ptr` must be at least `TAG_SIZE` bytes into a mapped region, because the grant start is read from the
-    /// word below it.
     #[must_use]
-    pub unsafe fn size_of_alloc(&self, ptr: *const u8) -> usize {
-        // The read itself is internal; the contract that makes it sound is stated above.
-        let base = grant_of(ptr as *mut u8);
-        self.arena.state.size_of_alloc(base as *const u8)
+    pub fn size_of_alloc(&self, ptr: *const u8) -> usize {
+        match grant_extent(&self.arena.state, ptr) {
+            Some((_base, extent)) => extent,
+            None => 0,
+        }
     }
 
     /// Bytes committed by this heap.
@@ -782,5 +826,389 @@ impl Heap {
 impl Default for Heap {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The layout used by most of the round-trip tests: a small, ordinary request.
+    fn small() -> Layout {
+        Layout::from_size_align(24, 8).unwrap()
+    }
+
+    /// Write a recognisable pattern across `len` bytes at `p`.
+    ///
+    /// # Safety
+    /// As for a raw write: `p` must have `len` writable bytes.
+    unsafe fn fill(p: *mut u8, len: usize) {
+        for (i, byte) in unsafe { core::slice::from_raw_parts_mut(p, len) }.iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(7).wrapping_add(1);
+        }
+    }
+
+    /// Whether `p` holds the pattern `fill` writes, for `len` bytes.
+    ///
+    /// # Safety
+    /// `p` must have `len` readable bytes.
+    unsafe fn matches(p: *const u8, len: usize) -> bool {
+        unsafe { core::slice::from_raw_parts(p, len) }
+            .iter()
+            .enumerate()
+            .all(|(i, &byte)| byte == (i as u8).wrapping_mul(7).wrapping_add(1))
+    }
+
+    #[test]
+    fn alloc_writes_reads_and_frees() {
+        let layout = small();
+        let p = Allocator::alloc(layout);
+        assert!(!p.is_null());
+        assert_eq!(unsafe { *p }, unsafe { *p }, "the block is readable");
+        unsafe { fill(p, layout.size()) };
+        assert!(unsafe { matches(p, layout.size()) });
+        // A second block must not overlap the first, which is the property a run's slot table is for.
+        let q = Allocator::alloc(layout);
+        assert!(!q.is_null() && q != p);
+        assert!(unsafe { matches(p, layout.size()) }, "the second grant clobbered the first");
+        unsafe {
+            Allocator::dealloc(p);
+            Allocator::dealloc(q);
+        };
+    }
+
+    #[test]
+    fn alloc_zeroed_arrives_zeroed() {
+        let layout = Layout::from_size_align(200, 8).unwrap();
+        let p = Allocator::alloc_zeroed(layout);
+        assert!(!p.is_null());
+        let bytes = unsafe { core::slice::from_raw_parts(p, layout.size()) };
+        assert!(bytes.iter().all(|&b| b == 0));
+        unsafe { Allocator::dealloc(p) };
+    }
+
+    /// The regression test for the header read: a zero-size block returns a pointer that is not a real address,
+    /// and `GlobalAlloc` permits, arguably even expects, handing that pointer back to `dealloc`. Before the
+    /// region directory guarded the read this dereferenced the word below an alignment constant.
+    #[test]
+    fn zero_size_block_round_trips_without_touching_memory() {
+        for align in [1usize, 8, 32, 4096] {
+            let layout = Layout::from_size_align(0, align).unwrap();
+            let p = Allocator::alloc(layout);
+            assert!(!p.is_null(), "a zero-size alloc must not report failure");
+            assert_eq!(p as usize % align, 0, "dangling pointer must honour the alignment");
+            // The reads first: both decode the header, so both are the fault site if unguarded.
+            assert_eq!(Allocator::usable_size(p), 0, "nothing is usable behind a dangling pointer");
+            assert!(!Allocator::owns(p));
+            assert!(pointer_to_grant(p).is_null());
+            unsafe { Allocator::dealloc(p) };
+        }
+    }
+
+    #[test]
+    fn realloc_grows_and_keeps_the_payload() {
+        let old = Layout::from_size_align(32, 8).unwrap();
+        let new = Layout::from_size_align(4096, 8).unwrap();
+        let p = Allocator::alloc(old);
+        unsafe { fill(p, old.size()) };
+        let q = unsafe { Allocator::realloc(p, old, new) };
+        assert!(!q.is_null());
+        assert!(unsafe { matches(q, old.size()) }, "growth lost the payload");
+        // The tail is writable, which is the point of growing. Written across the whole block rather than
+        // byte-for-byte continued from the prefix, because `fill` restarts its counter where it is told to.
+        unsafe { fill(q, new.size()) };
+        assert!(unsafe { matches(q, new.size()) });
+        unsafe { Allocator::dealloc(q) };
+    }
+
+    #[test]
+    fn realloc_shrinks_and_keeps_the_prefix() {
+        let big = Layout::from_size_align(4096, 8).unwrap();
+        let tiny = Layout::from_size_align(16, 8).unwrap();
+        let p = Allocator::alloc(big);
+        unsafe { fill(p, big.size()) };
+        let q = unsafe { Allocator::realloc(p, big, tiny) };
+        assert!(!q.is_null());
+        assert!(unsafe { matches(q, tiny.size()) }, "shrink lost the bytes that should survive");
+        unsafe { Allocator::dealloc(q) };
+    }
+
+    #[test]
+    fn realloc_to_zero_frees_and_the_result_is_releasable() {
+        let old = Layout::from_size_align(64, 8).unwrap();
+        let zero = Layout::from_size_align(0, 8).unwrap();
+        let p = Allocator::alloc(old);
+        let q = unsafe { Allocator::realloc(p, old, zero) };
+        assert!(!q.is_null() && q as usize % 8 == 0);
+        assert!(!Allocator::owns(p), "the old block was not released");
+        // `GlobalAlloc::realloc` promises the result is freeable with the new layout, and that layout has size
+        // zero, so this hands a dangling pointer straight back to `dealloc`.
+        unsafe { Allocator::dealloc(q) };
+    }
+
+    #[test]
+    fn realloc_ptr_needs_no_old_layout() {
+        let layout = Layout::from_size_align(64, 8).unwrap();
+        let grow = Layout::from_size_align(5000, 8).unwrap();
+        let p = Allocator::alloc(layout);
+        unsafe { fill(p, layout.size()) };
+        let q = unsafe { Allocator::realloc_ptr(p, grow) };
+        assert!(!q.is_null());
+        assert!(unsafe { matches(q, layout.size()) }, "pointer-only realloc lost the payload");
+        // Growing through the header offset must keep the payload aligned for the request it now satisfies.
+        assert_eq!(q as usize % 8, 0);
+        unsafe { Allocator::dealloc(q) };
+    }
+
+    #[test]
+    fn realloc_ptr_grows_within_the_grant_without_moving() {
+        // The grant is larger than the request, so a modest grow fits inside it and returns the same address.
+        // The bound is `new_size + TAG_SIZE + align <= extent`, and `usable_size` reports `extent - offset`, so
+        // the largest in-place request is `usable_size - align` for a block whose header offset is `align`.
+        // Asserting on that derived slack rather than on a guessed bin boundary is what keeps this a check on
+        // the in-place arm and not on the class table; correctness never depends on the address staying put.
+        let layout = Layout::from_size_align(64, 8).unwrap();
+        let p = Allocator::alloc(layout);
+        let room = Allocator::usable_size(p);
+        assert!(room >= layout.size() + 8, "the grant gave no slack to grow into: {room}");
+        let q = unsafe { Allocator::realloc_ptr(p, Layout::from_size_align(room - 8, 8).unwrap()) };
+        assert_eq!(p, q, "a request inside the existing grant should not move");
+        unsafe { Allocator::dealloc(q) };
+    }
+
+    #[test]
+    fn grant_alignment_matches_the_layout() {
+        for align in [1usize, 2, 4, 8, 16, 32, 64, 256, 4096, 65536] {
+            let layout = Layout::from_size_align(40, align).unwrap();
+            let p = Allocator::alloc(layout);
+            assert!(!p.is_null(), "align {align} was refused");
+            assert_eq!(p as usize % align, 0, "align {align} not satisfied");
+            assert!(
+                Allocator::usable_size(p) >= layout.size(),
+                "usable {} is short of the {} requested",
+                Allocator::usable_size(p),
+                layout.size()
+            );
+            unsafe { fill(p, layout.size()) };
+            assert!(
+                unsafe { matches(p, layout.size()) },
+                "align {align} payload overlaps its header"
+            );
+            unsafe { Allocator::dealloc(p) };
+        }
+    }
+
+    #[test]
+    fn owns_tracks_the_lifetime_of_a_block() {
+        let layout = small();
+        let p = Allocator::alloc(layout);
+        assert!(Allocator::owns(p));
+        assert!(Allocator::usable_size(p) >= layout.size());
+        unsafe { Allocator::dealloc(p) };
+        // After the free the same address must stop resolving to a live grant. If the block is recycled by a
+        // later allocation this could read true again, so nothing allocates between the two assertions.
+        assert!(!Allocator::owns(p), "a freed block still reads as live");
+        assert_eq!(Allocator::usable_size(p), 0);
+    }
+
+    #[test]
+    fn null_and_foreign_pointers_are_refused() {
+        assert_eq!(Allocator::usable_size(core::ptr::null()), 0);
+        assert!(!Allocator::owns(core::ptr::null()));
+        assert!(pointer_to_grant(core::ptr::null()).is_null());
+        // A live stack address is foreign, and the address below it is foreign too, so the directory answers
+        // "not ours" without dereferencing anything.
+        let local = 0u64;
+        let p = core::ptr::from_ref(&local).cast::<u8>();
+        assert_eq!(Allocator::usable_size(p), 0, "a stack address read as ours");
+        assert!(!Allocator::owns(p));
+        assert!(pointer_to_grant(p).is_null());
+        // `realloc_ptr` on such a pointer must refuse rather than move it.
+        assert!(unsafe { Allocator::realloc_ptr(p.cast_mut(), small()) }.is_null());
+        // And a free must be ignored instead of corrupting anything.
+        unsafe { Allocator::dealloc(p.cast_mut()) };
+    }
+
+    #[test]
+    fn interior_pointers_are_not_blocks() {
+        let layout = Layout::from_size_align(128, 8).unwrap();
+        let p = Allocator::alloc(layout);
+        // Zero the payload so a decoded start cannot accidentally name a real grant: what is under test is the
+        // slot-boundary rule, not whether a stale pointer value happens to look valid.
+        unsafe { core::ptr::write_bytes(p.add(TAG_SIZE), 0, layout.size() - TAG_SIZE) };
+        for shift in [1usize, 8, 16, 33] {
+            let interior = unsafe { p.add(shift) };
+            assert!(!Allocator::owns(interior), "offset {shift} inside a grant read as a block");
+            assert_eq!(Allocator::usable_size(interior), 0);
+        }
+        unsafe { Allocator::dealloc(p) };
+    }
+
+    #[test]
+    fn grant_round_trips_through_pointer_to_grant() {
+        let mut heap = Heap::new();
+        let layout = Layout::from_size_align(96, 32).unwrap();
+        let p = heap.alloc(layout).unwrap().as_ptr();
+        let base = pointer_to_grant(p);
+        assert!(!base.is_null());
+        assert!((base as usize) < (p as usize), "the header sits below the payload");
+        // `align == 32 == GRANT_ALIGN`, so the usable pointer is one grid step past a start that is already on
+        // the grid: `round_up(base + 8, 32)` is `base + 32`.
+        assert_eq!((p as usize) - (base as usize), 32, "grant start must be on the 32-byte grid");
+        assert_eq!(base as usize % GRANT_ALIGN, 0);
+        // The grant has to cover the header and the whole payload, and the reported extent is the arena's own
+        // number for it rather than something the facade computed.
+        assert!(
+            heap.size_of_alloc(p) >= layout.size() + 32,
+            "the arena's extent {} cannot hold a {} byte block with a 32 byte header",
+            heap.size_of_alloc(p),
+            layout.size()
+        );
+        // A second block decodes to a *different* start, so the tags name real distinct grants.
+        let q = heap.alloc(layout).unwrap().as_ptr();
+        assert_ne!(pointer_to_grant(q), base);
+        unsafe { heap.dealloc(NonNull::new(q).unwrap()) };
+        unsafe { heap.dealloc(NonNull::new(p).unwrap()) };
+        assert_eq!(heap.size_of_alloc(p), 0, "extent survived the free");
+    }
+
+    #[test]
+    fn large_request_takes_the_direct_path() {
+        // Well past any run size, so this exercises the direct-grant arm of `release` rather than a slot.
+        let layout = Layout::from_size_align(1 << 20, 4096).unwrap();
+        let before = Allocator::total_usage();
+        let p = Allocator::alloc(layout);
+        assert!(!p.is_null());
+        assert!(Allocator::usable_size(p) >= layout.size());
+        assert!(
+            Allocator::total_usage() >= before,
+            "a megabyte grant did not show up in total_usage"
+        );
+        unsafe { fill(p, 4096) };
+        assert!(unsafe { matches(p, 4096) });
+        unsafe { Allocator::dealloc(p) };
+        assert!(!Allocator::owns(p), "the direct grant was not released");
+    }
+
+    #[test]
+    fn exhaustion_reports_the_layout_and_is_retryable() {
+        // `allocate` refuses `n > usize::MAX >> 1` (`arena.rs:6566`) on its second line, before provisioning
+        // and before boot, and the facade asks for `size + TAG_SIZE + align` = `size + 16` here. A `Layout` with
+        // align 8 is valid up to `isize::MAX - 7`, so the sizes that are a legal *layout* and an illegal
+        // *grant* run from `isize::MAX - 15` through `isize::MAX - 7`. `isize::MAX - 12` is in the middle of
+        // that window. Picking the refusal this way makes it a property of the function rather than of how much
+        // memory the machine has: the ceiling is checked before the arena is touched, so no mmap is attempted.
+        let layout = Layout::from_size_align(isize::MAX as usize - 12, 8).unwrap();
+        let err = Allocator::try_alloc(layout).expect_err("an impossible size was granted");
+        assert_eq!(err.layout, layout, "the error lost the refused layout");
+        assert!(err.is_oom());
+        assert_eq!(
+            alloc_err_to_string(&err),
+            format!("fibmalloc: no room for {} bytes aligned to 8", layout.size())
+        );
+        assert!(Allocator::alloc(layout).is_null());
+        // A zero-size refusal would not be worth retrying, which is the distinction `is_oom` documents.
+        assert!(!AllocationError::new(Layout::from_size_align(0, 8).unwrap()).is_oom());
+    }
+
+    /// `AllocationError` is `Display`, which the no_std crate cannot exercise without a formatter helper.
+    fn alloc_err_to_string(err: &AllocationError) -> String {
+        use core::fmt::Write as _;
+        let mut s = String::new();
+        write!(&mut s, "{err}").unwrap();
+        s
+    }
+
+    #[test]
+    fn zero_size_try_alloc_succeeds() {
+        // `is_oom` is documented as the difference between "retry after freeing" and "never satisfiable", and a
+        // zero-size request is granted, so it must not be reported as an OOM if it ever is refused.
+        let layout = Layout::from_size_align(0, 8).unwrap();
+        let np = Allocator::try_alloc(layout).expect("a zero-size request was refused");
+        assert_eq!(Allocator::usable_size(np.as_ptr()), 0);
+        unsafe { Allocator::dealloc(np.as_ptr()) };
+    }
+
+    #[test]
+    fn heap_is_independent_of_the_process_arena() {
+        let mut heap = Heap::new();
+        let layout = Layout::from_size_align(64, 8).unwrap();
+        let p = heap.alloc(layout).expect("heap alloc refused");
+        unsafe { fill(p.as_ptr(), layout.size()) };
+        assert!(unsafe { matches(p.as_ptr(), layout.size()) });
+        assert!(heap.owns(p.as_ptr()));
+        assert!(heap.usable_size(p.as_ptr()) >= layout.size());
+        // The process arena must not recognise another arena's block: this is the ownership test that makes
+        // several heaps in one program safe.
+        assert!(!Allocator::owns(p.as_ptr()), "two arenas agreed on one block");
+        let grown = unsafe { heap.realloc(p, layout, Layout::from_size_align(300, 8).unwrap()) }
+            .expect("heap realloc refused");
+        assert!(unsafe { matches(grown.as_ptr(), layout.size()) }, "heap realloc lost the payload");
+        unsafe { heap.dealloc(grown) };
+        assert!(!heap.owns(grown.as_ptr()));
+        assert!(heap.available_buffer() > 0 || heap.total_usage() > 0, "the heap mapped nothing");
+    }
+
+    #[test]
+    fn heap_realloc_copy_always_moves_the_payload() {
+        let mut heap = Heap::new();
+        let old = Layout::from_size_align(48, 8).unwrap();
+        let new = Layout::from_size_align(48, 8).unwrap();
+        let p = heap.alloc(old).unwrap();
+        unsafe { fill(p.as_ptr(), old.size()) };
+        let q = unsafe { heap.realloc_copy(p, old, new) }.expect("copy realloc refused");
+        assert!(unsafe { matches(q.as_ptr(), new.size()) });
+        assert!(!heap.owns(p.as_ptr()), "the copy left the original live");
+        unsafe { heap.dealloc(q) };
+    }
+
+    #[test]
+    fn heap_release_spare_leaves_live_blocks_alone() {
+        let mut heap = Heap::new();
+        let layout = Layout::from_size_align(64, 8).unwrap();
+        let keep = heap.alloc(layout).unwrap();
+        unsafe { fill(keep.as_ptr(), layout.size()) };
+        let transient = heap.alloc(layout).unwrap();
+        unsafe { heap.dealloc(transient) };
+        heap.release_spare();
+        assert!(heap.owns(keep.as_ptr()), "release_spare reclaimed a live block");
+        assert!(unsafe { matches(keep.as_ptr(), layout.size()) }, "payload lost across a trim");
+        unsafe { heap.dealloc(keep) };
+    }
+
+    #[test]
+    fn many_blocks_survive_a_churn_cycle() {
+        // Fifo reuse: allocate a batch, free every other one, then reallocate. Nothing handed out in the second
+        // pass may alias a block still held from the first.
+        let layout = Layout::from_size_align(40, 8).unwrap();
+        let mut held = [core::ptr::null_mut::<u8>(); 64];
+        for slot in &mut held {
+            let p = Allocator::alloc(layout);
+            assert!(!p.is_null());
+            unsafe { fill(p, layout.size()) };
+            *slot = p;
+        }
+        for (i, slot) in held.iter_mut().enumerate() {
+            if i % 2 == 0 {
+                unsafe { Allocator::dealloc(*slot) };
+                *slot = core::ptr::null_mut();
+            }
+        }
+        for slot in held.iter_mut() {
+            if slot.is_null() {
+                *slot = Allocator::alloc(layout);
+                unsafe { fill(*slot, layout.size()) };
+            }
+        }
+        for (i, &p) in held.iter().enumerate() {
+            assert!(!p.is_null(), "slot {i} lost its block");
+            assert!(
+                unsafe { matches(p, layout.size()) },
+                "slot {i} was handed out twice or overwritten"
+            );
+        }
+        for &p in &held {
+            unsafe { Allocator::dealloc(p) };
+        }
     }
 }
