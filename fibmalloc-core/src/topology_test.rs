@@ -85,7 +85,7 @@ fn sizes_is_the_shifted_fibonacci_sequence() {
 #[test]
 fn subtree_node_identity_matches_the_real_id_spacing() {
     // N(r) = 2*sizes[r] - 1, checked two ways: against the recurrence, and against the ids the tree
-    // actually occupies. The right-child offset is 2*sizes[r-1] (fib_tree.hpp:71), so a rank-r subtree must
+    // actually occupies. The right-child offset is 2*sizes[r-1] ([topology_test-subtree-node-identity-ma-1]), so a rank-r subtree must
     // really be [self][left subtree][right subtree] with no gaps and no overlap.
     for rank in 0..=MAX_RANK {
         let total = subtree_nodes(&TOPOLOGY.sizes, rank);
@@ -155,7 +155,7 @@ fn yields_rows_match_subtree_node_counts() {
     for (r, row) in YIELDS[..RANK_COUNT].iter().enumerate() {
         assert_eq!(row[0], TOPOLOGY.sizes[r], "yields[{r}][0] must equal sizes[{r}]");
     }
-    // Diagonal is 1: an untouched rank-r block trivially yields itself (fib_tree.hpp:140).
+    // Diagonal is 1: an untouched rank-r block trivially yields itself ([topology_test-yields-rows-match-subtre-1]).
     for (r, row) in YIELDS[..RANK_COUNT].iter().enumerate() {
         assert_eq!(row[r], 1, "yields[{r}][{r}] must be 1");
     }
@@ -178,7 +178,7 @@ fn yields_rows_match_subtree_node_counts() {
     }
 }
 
-/// The exact `__fib_ranks` recurrence (`fib_tree.hpp:282-292`), reimplemented here on purpose.
+/// The exact `__fib_ranks` recurrence ([topology_test-yields-rows-match-subtre-2]), reimplemented here on purpose.
 ///
 /// Upstream advances `rank` with a single `if` per step rather than a `while`, which is equivalent because
 /// consecutive Fibonacci sizes differ by more than one, so `n` can cross at most one boundary per
@@ -357,7 +357,7 @@ fn layout_roots_tile_the_window_in_ascending_order() {
 
 #[test]
 fn tiny_and_oversized_requests_clamp_into_the_window() {
-    // `:110` clamps up to 2*page_size and down to SHEET_ALIGN, so a 1-byte request still yields a usable
+    // [topology_test-tiny-and-oversized-reque-1] clamps up to 2*page_size and down to SHEET_ALIGN, so a 1-byte request still yields a usable
     // shape and a 1 GiB request cannot exceed the window.
     // floor is 2 pages = 8192; subtracting the 4096-byte guard leaves exactly ONE usable unit, so a
     // 1-byte request is the minimum-size shape, not the 64 KiB shape (which has 15 units).
@@ -386,7 +386,7 @@ fn tiny_and_oversized_requests_clamp_into_the_window() {
 
 #[test]
 fn node_and_layout_sizes_are_pinned() {
-    // __fib_node is 10 bytes upstream (fib_tree.hpp:21-24): four u16 plus a u8, tail-padded to 2-byte
+    // __fib_node is 10 bytes upstream ([topology_test-node-and-layout-sizes-ar-1]): four u16 plus a u8, tail-padded to 2-byte
     // alignment. repr(C) reproduces that exactly. Pinned so a reordered or widened field is a deliberate
     // edit here rather than a silent change the inspect descriptor picks up.
     assert_eq!(size_of::<FibNode>(), 10, "u16 x4 + u8 padded to 2-byte alignment");
@@ -398,7 +398,7 @@ fn node_and_layout_sizes_are_pinned() {
     assert_eq!(offset_of!(FibNode, rank), 8);
 
     // __fib_layout IS byte-compatible here, including upstream's odd packing where `mask` shares the tail of
-    // the roots declaration (`fib_tree.hpp:89`): roots@0..29, mask@30..31, heads@32..63, count@64, pages@66,
+    // the roots declaration ([topology_test-node-and-layout-sizes-ar-2]): roots@0..29, mask@30..31, heads@32..63, count@64, pages@66
     // max_rank@68, sizeof 70, alignof 2. Keeping the u16 mask reproduces the fixed stride the inspector needs:
     // sizeof(__fib_layouts) == 4 * 70 == 280, which the `fib-topology-sam` footprint gate confirms is the
     // byte size of the single emitted LAYOUTS section. A reordered or widened field would break that stride
@@ -421,11 +421,11 @@ fn shape_size_is_dominated_by_the_node_table() {
     // be copied into every use site. Whether one copy or many is a linker property that a unit test cannot
     // observe, so the `fib-topology-sam` footprint gate reads the rlib section map of every codegen object
     // and asserts exactly one .rodata section per table, at these sizes.
-    // __fib_shape is byte-compatible with the C++ (`fib_tree.hpp:26-31`): u16 sizes[16] @0, u16 roots[16]
+    // __fib_shape is byte-compatible with the C++ ([topology_test-shape-size-is-dominated-1]): u16 sizes[16] @0, u16 roots[16] [topology_test-shape-size-is-dominated--1]
     // @32, __fib_node nodes[1023] @64, u16 count @10294, u16 root_count @10296, u8 max_rank @10298, total
     // 10300 with alignof 2. root_count is deliberately u16 rather than u8 to preserve this, so the inspect
     // phase can publish offsets straight from offset_of! and they match the values recorded in
-    // docs-sam/fibmalloc-buddy-tree-and-runs-sam.md:80-81.
+    // [topology_test-shape-size-is-dominated-2]. [topology_test-shape-size-is-dominated--2]
     assert_eq!(align_of::<FibShape>(), 2);
     assert_eq!(offset_of!(FibShape, sizes), 0);
     assert_eq!(offset_of!(FibShape, roots), 32);

@@ -1,21 +1,21 @@
 //! The compile-time Fibonacci topology: shapes, yields, rank lookup, and window layouts.
 //!
-//! Port of `fib_tree.hpp:15-145`. This module is entirely `const` and contains no `unsafe`, by design:
+//! Port of [topology-top-1]. This module is entirely `const` and contains no `unsafe`, by design:
 //! everything downstream indexes into fixed-size arrays using values derived from these tables, so the
 //! tables are where the bounds facts get established once, at compile time. The C++ `static_assert`s at
-//! `fib_tree.hpp:62`, `:63`, `:74-83` and `:120-132` become the `const` blocks near the end of this file,
+//! [topology-top-2], [topology-top-2], [topology-top-2] and [topology-top-2] become the `const` blocks near the end of this file
 //! so a violation is a compile error rather than a runtime check on a hot path.
 //!
 //! # Why the construction is iterative rather than recursive
 //!
-//! `build` (`fib_tree.hpp:33-46`) is recursive in the C++. It flattens here because node ids are assigned
-//! in pre-order: a parent always gets a lower id than its children (`:36`), and a rank-`r` subtree holds
+//! `build` ([topology-top-3]) is recursive in the C++. It flattens here because node ids are assigned
+//! in pre-order: a parent always gets a lower id than its children ([topology-top-4]), and a rank-`r` subtree holds
 //! `2*sizes[r] - 1` nodes. So a child's id is pure arithmetic from its parent's:
 //!
 //! - left child of `id` is `id + 1`, rank `r - 1`
 //! - right child of `id` is `id + 2*sizes[r-1]`, rank `r == 1 ? 0 : r - 2`
 //!
-//! which is the same identity the C++ itself depends on for `__fib_right` (`:71`). Walking ids in
+//! which is the same identity the C++ itself depends on for `__fib_right` ([topology-top-5]). Walking ids in
 //! ascending order therefore visits every node after its parent, with no recursion limit. The subtree size
 //! identity and the `child == id + 1` consequence are both asserted below rather than assumed, since the
 //! whole flattening rests on them.
@@ -36,7 +36,7 @@ use crate::config::{
 
 /// A node of the Fibonacci forest: one pre-order id, and the span it represents.
 ///
-/// `fib_tree.hpp:21-24`. Field order is preserved so a future `inspect` descriptor can publish real
+/// [topology-top-6]. Field order is preserved so a future `inspect` descriptor can publish real
 /// offsets from this type instead of transcribed numbers. A node has no stored self-id; its identity is its
 /// index in [`FibShape::nodes`], exactly as in the C++.
 #[repr(C)]
@@ -46,10 +46,10 @@ pub struct FibNode {
     pub start: u16,
     /// Enclosing node, or [`FIB_NIL`] for a forest root. `release` walks these to coalesce.
     pub parent: u16,
-    /// [`FIB_NIL`] exactly for rank-0 leaves (`:41` assigns a child only when `rank != 0`).
+    /// [`FIB_NIL`] exactly for rank-0 leaves ([topology-top-7] assigns a child only when `rank != 0`).
     pub child: u16,
-    /// The other child of this node's parent, mutual between siblings (`:42-43`). Stays [`FIB_NIL`] for
-    /// forest roots (`:37`), and that nil is what stops coalescing at the top of `release`.
+    /// The other child of this node's parent, mutual between siblings ([topology-top-8]). Stays [`FIB_NIL`] for
+    /// forest roots ([topology-top-9]), and that nil is what stops coalescing at the top of `release`.
     pub sibling: u16,
     /// Fibonacci rank: this node spans `TOPOLOGY.sizes[rank]` units, bounded by `MAX_RANK_LIMIT`.
     pub rank: u8,
@@ -61,10 +61,10 @@ impl FibNode {
         Self { start: 0, parent: FIB_NIL, child: FIB_NIL, sibling: FIB_NIL, rank: 0 };
 }
 
-/// How many Fibonacci sizes are tracked. The C++ uses 16 (`:27`); only 13 become reachable ranks here.
+/// How many Fibonacci sizes are tracked. The C++ uses 16 ([topology-top-10]); only 13 become reachable ranks here.
 const SIZES_LEN: usize = 16;
 
-/// `__fib_shape::sizes` (`:27-29`): `sizes[i]` is the unit span of a rank-`i` block.
+/// `__fib_shape::sizes` ([topology-top-11]): `sizes[i]` is the unit span of a rank-`i` block.
 ///
 /// Seeded `{1, 2}` and completed by `sizes[i] = sizes[i-1] + sizes[i-2]`, so this is the Fibonacci
 /// sequence shifted by one from the usual `0, 1, 1, 2` start: `1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144,
@@ -83,7 +83,7 @@ const fn sizes() -> [u16; SIZES_LEN] {
 
 /// Nodes in the subtree rooted at a rank-`r` node: `2*sizes[r] - 1`.
 ///
-/// From the recurrence `build` encodes (`:38-44`): `N(r) = 1 + N(r-1) + N(r-2)` with `N(0) = 1`, which
+/// From the recurrence `build` encodes ([topology-sizes-1]): `N(r) = 1 + N(r-1) + N(r-2)` with `N(0) = 1`, which
 /// resolves to `sizes[r+2] - 1`, and because `sizes` here is the shifted sequence that equals
 /// `2*sizes[r] - 1`. Re-checked against the built table below, because the ascending-id flattening is only
 /// sound if it holds.
@@ -93,9 +93,9 @@ const fn subtree_nodes(sizes: &[u16; SIZES_LEN], rank: u8) -> usize {
 
 /// The greedy Zeckendorf-style partition of a window into Fibonacci roots.
 ///
-/// Mirrors `__fib_shape` (`:26-58`). A rank-`r` node splits into ranks `(r-1, r-2)`, not into halves, and
+/// Mirrors `__fib_shape` ([topology-subtree-nodes-1]). A rank-`r` node splits into ranks `(r-1, r-2)`, not into halves
 /// `sizes[r-1] + sizes[r-2] == sizes[r]` keeps the address span exact. Rank 1 is the one exception that
-/// yields two equal rank-0 children, because `sizes[-1]` does not exist (`rank == 1 ? 0 : rank - 2`, `:40`).
+/// yields two equal rank-0 children, because `sizes[-1]` does not exist (`rank == 1 ? 0 : rank - 2`, [topology-subtree-nodes-2]).
 #[repr(C)]
 #[derive(Debug)]
 pub struct FibShape {
@@ -108,7 +108,7 @@ pub struct FibShape {
     pub nodes: [FibNode; NODE_COUNT],
     /// Last id assigned, i.e. the number of live nodes. 1017 on this profile, of a capacity of 1022.
     pub count: u16,
-    /// How many forest roots the greedy partition produced. `u16`, matching `fib_tree.hpp:30`
+    /// How many forest roots the greedy partition produced. `u16`, matching [topology-subtree-nodes-3]
     /// (`u16 count{}, root_count{};`) rather than the narrower type a Rust port might pick, so this struct
     /// stays byte-identical to `__fib_shape` and the inspect phase can publish offsets from `offset_of!`.
     pub root_count: u16,
@@ -139,7 +139,7 @@ const fn build_subtree(
             id += 1;
             continue;
         }
-        // `:39` the left child inherits the parent's start; `:40` the right child begins one left-span
+        // [topology-build-subtree-1] the left child inherits the parent's start; [topology-build-subtree-1] the right child begins one left-span
         // later, so the two spans sum to the parent's exactly.
         let left = id + 1;
         let right = id + 2 * sizes[(r - 1) as usize] as usize;
@@ -160,7 +160,7 @@ const fn build_subtree(
             sibling: FIB_NIL,
             rank: if r == 1 { 0 } else { r - 2 },
         };
-        // `:41-43` the child pointer and the mutual sibling link.
+        // [topology-build-subtree-2] the child pointer and the mutual sibling link.
         nodes[id].child = left as u16;
         nodes[left].sibling = right as u16;
         nodes[right].sibling = left as u16;
@@ -168,7 +168,7 @@ const fn build_subtree(
     }
 }
 
-/// `__fib_topology` (`:61`): descending first-fit over Fibonacci sizes, filling exactly 511 units.
+/// `__fib_topology` ([topology-build-subtree-3]): descending first-fit over Fibonacci sizes, filling exactly 511 units.
 const fn build_shape() -> FibShape {
     let sizes = sizes();
     let mut shape = FibShape {
@@ -189,7 +189,7 @@ const fn build_shape() -> FibShape {
         if sizes[i] as usize > FIB_UNITS - at {
             continue;
         }
-        // `:54` set only on the first accepted root. Because the scan descends, first is largest, so
+        // [topology-build-shape-1] set only on the first accepted root. Because the scan descends, first is largest, so
         // "rank of the first root" and "maximum rank" coincide here; the assertion on MAX_RANK is what
         // actually pins that.
         if shape.root_count == 0 {
@@ -214,10 +214,10 @@ pub const MAX_RANK: u8 = MAX_RANK_COMPUTED;
 /// Computed rather than hardcoded, so a shape change moves it and the range assertions follow.
 const MAX_RANK_COMPUTED: u8 = build_shape().max_rank;
 
-/// Rank count, `:64`: `max_rank + 1` = 13 reachable ranks `0..=12`.
+/// Rank count, [topology-build-shape-2]: `max_rank + 1` = 13 reachable ranks `0..=12`.
 pub const RANK_COUNT: usize = MAX_RANK as usize + 1;
 
-/// Right-child id, `__fib_right` (`fib_tree.hpp:69-73`): `id + 2 * sizes[rank - 1]`.
+/// Right-child id, `__fib_right` ([topology-build-shape-3]): `id + 2 * sizes[rank - 1]`.
 ///
 /// Pre-order makes this pure arithmetic: the left subtree of a rank-`r` node is a rank-`r-1` subtree holding
 /// `2 * sizes[r-1] - 1` nodes, so it occupies `id+1 ..= id + 2*sizes[r-1] - 1` and the right child lands on the
@@ -233,11 +233,11 @@ pub const fn fib_right(id: u16, rank: usize, sizes: &[u16; SIZES_LEN]) -> u16 {
 
 /// `entries[r][t]`: how many rank-`t` blocks come out of one untouched rank-`r` block.
 ///
-/// `:134-145`. Row-major. Diagonal is 1 (`:140`); the recurrence mirrors the `(r-1, r-2)` split (`:142`),
+/// [topology-fib-right-1]. Row-major. Diagonal is 1 ([topology-fib-right-1]); the recurrence mirrors the `(r-1, r-2)` split ([topology-fib-right-1])
 /// with the same `r == 1` clamp as the tree builder. Column 0 is therefore the Fibonacci sequence, which is
 /// checked by test rather than trusted.
 ///
-/// This is only a supply estimate for prefetch pacing (`arena.hpp:357`). `take` walks the real tree and
+/// This is only a supply estimate for prefetch pacing ([topology-fib-right-2]). `take` walks the real tree
 /// never consults it, so an error here costs pacing quality, not correctness.
 pub static YIELDS: [[u16; 13]; 13] = build_yields();
 
@@ -261,11 +261,11 @@ const fn build_yields() -> [[u16; 13]; 13] {
 
 /// `entries[n]`: smallest rank whose block covers `n` units, for `n` in `0..=511`.
 ///
-/// `:282-292`. Monotone non-decreasing; `entries[0]` is unused and zero.
+/// [topology-build-yields-1]. Monotone non-decreasing; `entries[0]` is unused and zero.
 ///
-/// **Intentional divergence from the C++.** The C++ advances `rank` with no bound check (`:288`), so
+/// **Intentional divergence from the C++.** The C++ advances `rank` with no bound check ([topology-build-yields-2]), so
 /// entries above 377 units come out as 13, which would index one past `heads[13]`. Upstream avoids the
-/// overrun purely by clamping at four separate call sites (`arena.hpp:438`, `:692`, `:837`, `:981`). That is
+/// overrun purely by clamping at four separate call sites ([topology-build-yields-3], [topology-build-yields-3], [topology-build-yields-3], [topology-build-yields-3]). That is
 /// caller discipline, not a property of the table, and a port that transcribes it inherits a latent
 /// out-of-range index. So the clamp lives *here*, and [`rank_for_units`] reports the oversize case as `None`
 /// instead of handing back an unusable rank.
@@ -306,14 +306,14 @@ pub fn rank_for_units(n: usize) -> Option<u8> {
 
 /// Per-shape free-list prefix: which subtree roots tile a window of a given requested size.
 ///
-/// `:85-116`.
+/// [topology-rank-for-units-1].
 ///
 /// **`mask` is `u16`, keeping this byte-identical to the C++.** Upstream declares
 /// `u16 roots[15]{}, mask{}, heads[16]{}, count{}, pages{}; u8 max_rank{};`. One type specifier covers
 /// `mask`, so it is a `u16`, and it lands in what would otherwise be the unused tail of `roots[15]`: offset
 /// 30, giving `sizeof == 70` with `alignof == 2`. That packing exists so the external inspector can walk
 /// `__fib_layouts` at a fixed stride, and it is safe to keep because `mask` needs one bit per rank while
-/// `fib_tree.hpp:63` bounds ranks to 12, so 13 of the 16 bits are reachable and no shift can truncate. The
+/// [topology-rank-for-units-2] bounds ranks to 12, so 13 of the 16 bits are reachable and no shift can truncate. The
 /// bound is re-asserted beside `popcount()` rather than inherited from a comment.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -348,13 +348,13 @@ impl FibLayout {
 /// overflow check is a `const` assert, so if this is ever wrong it is a compile error.
 const COVER_STACK: usize = 256;
 
-/// `cover` (`:92-106`): descend until a node is fully inside the prefix, record it, and skip its subtree.
+/// `cover` ([topology-rank-for-units-3]): descend until a node is fully inside the prefix, record it, and skip its subtree.
 ///
 /// Recursive in the C++; an explicit stack here. The visited set is *not* pre-order-contiguous the way
 /// [`build_subtree`] is, because covering a node prunes everything below it, so ids arrive out of order and
 /// the arithmetic flattening used for the tree does not apply.
 ///
-/// Children are pushed right-then-left so the left subtree is visited first, matching `:104-105`. That order
+/// Children are pushed right-then-left so the left subtree is visited first, matching [topology-rank-for-units-4]. That order
 /// is load-bearing: it is what makes `roots[0..count]` come out in ascending `start` order, which the
 /// gap-free tiling assertion depends on.
 const fn cover(
@@ -376,7 +376,7 @@ const fn cover(
         }
         let span = sizes[node.rank as usize] as usize;
         if node.start as usize + span <= layout.pages as usize {
-            // `:98-101` fully inside: record it as an initial free-list head.
+            // [topology-cover-1] fully inside: record it as an initial free-list head.
             layout.roots[layout.count as usize] = cur as u16;
             layout.count += 1;
             layout.heads[node.rank as usize] = cur as u16;
@@ -399,18 +399,18 @@ const fn cover(
     }
 }
 
-/// `__fib_layout(bytes)` (`:108-113`).
+/// `__fib_layout(bytes)` ([topology-cover-2]).
 const fn build_layout(request_bytes: usize) -> FibLayout {
     let shape = build_shape();
     let mut layout = FibLayout::EMPTY;
-    // `:110` clamp into `[2 * page_size, SHEET_ALIGN]`. The floor guarantees at least one usable unit after
+    // [topology-build-layout-1] clamp into `[2 * page_size, SHEET_ALIGN]`. The floor guarantees at least one usable unit after
     // the guard even for a pathological tiny request.
     let floor = PAGE_SIZE * 2;
     let mut native = if request_bytes > floor { request_bytes } else { floor };
     if native > SHEET_ALIGN {
         native = SHEET_ALIGN;
     }
-    // `:111` guard-stripped usable units.
+    // [topology-build-layout-2] guard-stripped usable units.
     layout.pages = ((native - FIB_GUARD) / FIB_UNIT) as u16;
 
     let mut i = 0;
@@ -421,7 +421,7 @@ const fn build_layout(request_bytes: usize) -> FibLayout {
     layout
 }
 
-/// The four window shapes, `:116`: requests of 64 KiB, 256 KiB, 1 MiB, and the full window.
+/// The four window shapes, [topology-build-layout-3]: requests of 64 KiB, 256 KiB, 1 MiB, and the full window.
 pub static LAYOUTS: [FibLayout; 4] = [
     build_layout(LAYOUT_REQUEST_BYTES[0]),
     build_layout(LAYOUT_REQUEST_BYTES[1]),
@@ -438,7 +438,7 @@ const fn popcount(mut v: u16) -> u16 {
     n
 }
 
-/// Why `FibLayout::mask` can stay a `u16`: one bit per rank, and `fib_tree.hpp:63` bounds ranks to 12, so
+/// Why `FibLayout::mask` can stay a `u16`: one bit per rank, and [topology-popcount-1] bounds ranks to 12, so
 /// bit 12 is the highest ever set and no shift can truncate. Without that bound the narrower field would be
 /// a bug rather than a faithful reproduction of upstream's packing.
 const _: () = assert!(MAX_RANK_LIMIT < 16, "mask is u16 and must hold one bit per reachable rank");
@@ -449,8 +449,8 @@ const _: () = assert!(MAX_RANK_LIMIT < 16, "mask is u16 and must hold one bit pe
 // evaluation cannot read the statics above.
 // ---------------------------------------------------------------------------
 
-/// `:62` `count == 2 * __fib_units - root_count`, plus `:63` `max_rank <= 12`, plus the structural
-/// identities of `:74-83` verified for every node.
+/// [topology-popcount-2] `count == 2 * __fib_units - root_count`, plus [topology-popcount-2] `max_rank <= 12`, plus the structural
+/// identities of [topology-popcount-3] verified for every node.
 ///
 /// Those identities are what license the unchecked indexing downstream, so they are checked rather than
 /// assumed. Verifying them here also validates the flattening in [`build_subtree`], the one part of this
@@ -463,9 +463,9 @@ const _: () = {
     // root_count, and the greedy partition makes sum(sizes) == FIB_UNITS exactly.
     assert!(
         t.count as usize == 2 * FIB_UNITS - t.root_count as usize,
-        "node count identity (fib_tree.hpp:62)"
+        "node count identity ([c316])"
     );
-    assert!(t.max_rank <= MAX_RANK_LIMIT, "max rank bound (fib_tree.hpp:63)");
+    assert!(t.max_rank <= MAX_RANK_LIMIT, "max rank bound ([c317])");
     assert!(t.root_count as usize <= SIZES_LEN, "root array too small");
     assert!((t.count as usize) < NODE_COUNT, "node ids must fit, leaving index 0 for nil");
 
@@ -558,7 +558,7 @@ const _: () = {
     assert!(root_units == FIB_UNITS, "roots must cover the window exactly");
 };
 
-/// `:120-132` for all four layouts: exactly one head per rank, and the recorded roots tile the prefix with
+/// [topology-popcount-4] for all four layouts: exactly one head per rank, and the recorded roots tile the prefix
 /// no gap, ending exactly at `pages`.
 ///
 /// The strongest assertion here. It is what lets `init` leave the link array zeroed, because a

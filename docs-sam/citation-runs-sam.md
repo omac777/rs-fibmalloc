@@ -301,3 +301,98 @@ files that live under `fibmalloc-core/tests/` (`gate_test.rs`, `mpsc_test.rs`). 
 not caused by the dashboard work, and the fix is a convention decision rather than a line edit: either spell
 those paths qualified from the repository root, or have the engine accept a documented list of parent-workspace
 names. The screen prints 5 by default, so this summary comes from reading the full output rather than the tail.
+
+## The citation register: coordinates out of the sources (owner directive, 23 Dec 2026)
+
+Everything above this section describes the convention where a source comment carries the coordinate itself, as
+`` `arena.hpp:236` ``, and the screens read it in place. That convention is retired for the library's API surface.
+The owner directive that replaced it is short and was given in parts:
+
+* core, facade, and ABI sources carry **no citations and no inert citation tokens**;
+* every coordinate lives in `citation-register-sam/register-sam.md`, one coordinate per line;
+* the inert tokens live in exactly one generated file, `fibmalloc-core/src/citation_register_sam.rs`, as one
+  macro per register entry;
+* that file is **tracked** (deliberately not gitignored), committed, and pushed with the sources it describes;
+* the macros are attached **only under `cfg(test)`**, so no coordinate and no inert token reaches a debug or
+  release build of the library;
+* **no backticks** anywhere in the register or in the generated macros.
+
+### What a migrated source line looks like
+
+The source keeps a ref, not a coordinate. Two key forms exist in one register, and which one you see depends on
+how the entry was made:
+
+```text
+/// [arena-top-50] confirms it exactly: ...       <- readable key, file-derived plus an ordinal
+// [c1] - mix in the window address ...          <- compact key, for a coordinate that has no prose home
+```
+
+Measured on this tree, not from a memory of the scheme: 2443 readable entries and 317 compact ones, 2760 total,
+covering 3378 coordinates. The readable keys are the register's own section headings; the compact `cN` keys exist
+because a readable name is not always worth minting for an inline coordinate, and the register stays one flat
+namespace either way. A source ref resolves to its entry by key, so renaming a coordinate is a register edit and
+touches no source line.
+
+The gate that keeps this honest is `fib-register-sam check`, and the state this tree is certified at is:
+
+```text
+check: files_read=20 missing_files=0 entries=2760 coords=3378 violations=0 left=0
+       macro_in_sync=true attached=true backticks=0 coordinate_lines=0
+```
+
+`violations` and `left` are hard. The `coord_*` annotations it also prints (`anchor_miss` 245, `unresolved` 5,
+`unverified` 1272) are advisory: `unverified` mostly means the upstream C++ header is not vendored at that path,
+which is the same informational debt the quote screen's `ABSENT` rows carry.
+
+### The workflow, and the one way it can lose work
+
+```sh
+./target/debug/fib-register-sam reset --force   # only against coordinate-bearing sources
+./target/debug/fib-register-sam migrate         # rewrite sources to refs, keep line counts
+./target/debug/fib-register-sam build           # regenerate the macro file
+./target/debug/fib-register-sam attach          # ensure the cfg(test) mod line in lib.rs
+./target/debug/fib-register-sam check           # the certification above
+```
+
+`reset --force` empties the register so it can be rebuilt from the sources. That is correct **only** when the
+sources still carry coordinates; the register is the sole place the mapping exists, so resetting against an already
+migrated tree destroys the only copy of it. Recovery from that is still deterministic - restore the sources from
+HEAD, then run the cycle above - but only because the register and macro file were committed. This lane learned it
+the hard way: a `git archive | tar -x` aimed at the wrong parent overwrote the library worktree with HEAD content,
+and 15 migrated files reverted. The register survived, so `reset --force; migrate; build; attach; check` reproduced
+the certified counts exactly, including all three soft annotations.
+
+### Generated macros and rustfmt, which disagree on purpose
+
+Each macro carries its own `#[rustfmt::skip]`. The file-level inner form is not available: a custom inner attribute
+is `E0658` on this toolchain, so it would need a feature gate to write it once instead of 2760 times.
+
+The same conflict is why `cargo fmt` reports drift on the migrated sources and why that drift is accepted rather
+than repaired. Migration preserves every file's line count, because docs across the corpus cite source lines as
+`file.rs:NNNN`; a ref token is wider or narrower than the coordinate it replaced, so rustfmt prefers a different
+shape for some lines and reformats them by joining or splitting, which moves every number below the change. That
+breaks the anchors the register exists to protect. So: after any *deliberate* reformat, the fix is to re-derive the
+register (`reset --force`, then `migrate`), never to `cargo fmt` over a migrated tree to make a gate quiet. The
+runner treats core `fmt` as non-fatal drift for exactly this reason.
+
+`fibmalloc-sam-tools` is formatted normally, and has its own reason for that: it carries no `rustfmt.toml` and none
+above it, while `rs-fibmalloc` has one (`use_small_heuristics = "Max"`), so the two crates disagree by default and
+a root-level config would reformat `fibmalloc-core` as a side effect (see AGENTS.md section 10).
+
+### Two screens had to learn the new rule, not fight it
+
+* **Quote screen.** With core backticks gone by policy, `fibmalloc-core/src` contributes 0 spans where it once
+  contributed 294; the doc corpus is byte-identical at 262 on both trees, so `quote_spans` moves 556 to 262 for a
+  reason that is the policy working. `min_spans()` therefore reads a stamped post-migration baseline at
+  `../fibmalloc-sam-tools/tests/data/quote-floor-sam.md` instead of the frozen shell capture, and the derivation is
+  re-checked by the gate rather than trusted from prose. The companion assertion
+  `core_facade_and_abi_sources_add_no_spans` pins the policy side directly, so a screen going blind cannot hide
+  behind a lowered floor: run against pre-migration content it fails with `left: 295, right: 0`.
+* **Generator inputs.** `probes-sam/mutate-u3a-sam.py` embeds verbatim source anchors and is read by
+  `scripts/gen-mutate-rounds-sam.py` by name, so it is a live input. When `arena.rs` moved from `` `:209` `` to
+  `[arena-unlink-run-1]`, the probe had to move with it or regeneration would silently reintroduce the old bytes
+  into `mutate_rounds.rs`. Three occurrences, line count preserved at 143, then regenerate and confirm the output
+  differs only in those three comment lines.
+* **Orphan scan.** `fibmalloc-core/src` holds one more top-level module than it did, because the generated register
+  file is tracked and `mod`-declared. The canary count in `runner_gate_sam.rs` went 18 to 19 with the cause named;
+  the load-bearing assertion next to it is that nothing is undeclared.

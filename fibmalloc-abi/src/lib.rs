@@ -70,7 +70,7 @@ use fibmalloc::Allocator;
 /// would be misaligned.
 const C_ALIGN: usize = 16;
 
-/// `EINVAL`, the code `malloc-c.hpp:97` reports for a bad alignment.
+/// `EINVAL`, the code [abi-lib-top-1] reports for a bad alignment.
 const EINVAL: c_int = 22;
 /// `ENOMEM`, which `posix_memalign` reports on exhaustion where `malloc` returns null.
 const ENOMEM: c_int = 12;
@@ -312,7 +312,7 @@ pub unsafe extern "C" fn pvalloc(size: usize) -> *mut c_void {
 /// Reports a code rather than a pointer, which is the only reason it is not `memalign` with the arguments
 /// rearranged: it must distinguish a bad argument (`EINVAL`) from exhaustion (`ENOMEM`) where the others can
 /// only say null. A non-power-of-two alignment, or one that is not a multiple of `sizeof(void *)`, is `EINVAL`,
-/// matching `malloc-c.hpp:97`.
+/// matching [abi-lib-pvalloc-1].
 ///
 /// `*memptr` is nulled on *both* failures. POSIX leaves it unspecified for `EINVAL` and glibc has differed on
 /// the point, so always nulling is the choice that cannot leave a caller holding an uninitialised value it

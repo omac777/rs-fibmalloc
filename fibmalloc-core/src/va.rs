@@ -1,7 +1,7 @@
 //! Virtual-address reservation: the one contiguous range the allocator carves regions out of.
 //!
 //! Port of `va_reserve.hpp` (`a7d1b67`). Phase 3 of the plan put this file in phase 4, and that was wrong:
-//! `__fib_lookup` (`fib_region.hpp:112`) reads `__va_base` on every pointer it is given, so the flat region
+//! `__fib_lookup` ([va-top-1]) reads `__va_base` on every pointer it is given, so the flat region
 //! table cannot be written without it. It moves to phase 3 as a prerequisite for `region.rs`.
 //!
 //! # Why a reservation at all
@@ -32,7 +32,7 @@ use crate::config::{
 use crate::sync::{Guard, SpinLock};
 use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-/// `__map_noreserve_flag` (`va_reserve.hpp:35`). Linux's value, asserted against `libc` below rather than
+/// `__map_noreserve_flag` ([va-top-2]). Linux's value, asserted against `libc` below rather than
 /// copied blindly, so a target that disagrees fails at compile time.
 const MAP_NORESERVE: i32 = 0x4000;
 const _: () = assert!(MAP_NORESERVE as u32 == libc::MAP_NORESERVE as u32);
@@ -239,7 +239,7 @@ pub fn carve(bytes: usize) -> *mut u8 {
         if unsafe { commit(slot, bytes_rounded) } {
             return slot;
         }
-        // Upstream notes this as a bug at va_reserve.hpp:143: a failed remap loses the run, because it was
+        // Upstream notes this as a bug at [va-carve-1]: a failed remap loses the run, because it was
         // already popped above and nothing puts it back. Reproduced here rather than silently papered over;
         // a Rust-side retry that re-inserts the run would change behaviour from the specification.
     }

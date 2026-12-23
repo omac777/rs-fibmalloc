@@ -17,10 +17,10 @@ ORIG = SRC.read_text()
 # (id, target fn, description, old, new)
 MUTANTS = [
     ("M01", "unlink_run", "drop the !listed idempotence guard",
-     "        if !r.listed {\n            // `:209`.\n            return false;\n        }\n", ""),
+     "        if !r.listed {\n            // [arena-unlink-run-1].\n            return false;\n        }\n", ""),
     ("M02", "unlink_run", "guard exists but reports true when it did nothing",
-     "        if !r.listed {\n            // `:209`.\n            return false;\n        }",
-     "        if !r.listed {\n            // `:209`.\n            return true;\n        }"),
+     "        if !r.listed {\n            // [arena-unlink-run-1].\n            return false;\n        }",
+     "        if !r.listed {\n            // [arena-unlink-run-1].\n            return true;\n        }"),
     ("M03", "unlink_run", "head case writes prev instead of next",
      "            None => self.active[usize::from(r.cls)] = next,",
      "            None => self.active[usize::from(r.cls)] = prev,"),

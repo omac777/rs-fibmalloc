@@ -1,4 +1,4 @@
-//! The runtime Fibonacci buddy tree: `__fib_tree` from `fib_tree.hpp:147-280`.
+//! The runtime Fibonacci buddy tree: `__fib_tree` from [tree-top-1].
 //!
 //! Phase 2 of the port. Pure data structure, no OS: no mmap, no atomics, no `unsafe`. The transcription is
 //! line-for-line where possible, so the questions worth testing are (a) does the intrusive list arithmetic
@@ -8,9 +8,9 @@
 //!
 //! ## What is deliberately different from the C++, and why
 //!
-//! `inventory` is *not* a field. Upstream stores a borrowed `usize *` (`fib_tree.hpp:159`) pointing into the
-//! owning arena (`arena.hpp:28`), and every mutation bumps it. A Rust struct cannot own that borrow: one
-//! arena's inventory is shared by *all* of its windows' trees (`arena.hpp:194` calls `w.tree.track(inventory)`
+//! `inventory` is *not* a field. Upstream stores a borrowed `usize *` ([tree-top-2]) pointing into the
+//! owning arena ([tree-top-3]), and every mutation bumps it. A Rust struct cannot own that borrow: one
+//! arena's inventory is shared by *all* of its windows' trees ([tree-top-4] calls `w.tree.track(inventory)`
 //! once per window), so N trees each holding `&mut` to one array would violate aliasing even though the C++ is
 //! fine with it under single-threaded owner access.
 //!
@@ -24,7 +24,7 @@
 use crate::config::{FIB_NIL, NODE_COUNT};
 use crate::topology::{LAYOUTS, RANK_COUNT, TOPOLOGY, fib_right};
 
-/// Free-list link, `__fib_tree::link` (`:148-151`). `sizeof 4`, `alignof 2`.
+/// Free-list link, `__fib_tree::link` ([tree-top-5]). `sizeof 4`, `alignof 2`.
 ///
 /// Node id 0 is the nil sentinel and is never linked, but slot 0 exists so ids index directly.
 #[repr(C)]
@@ -37,7 +37,7 @@ pub struct Link {
     pub prev: u16,
 }
 
-/// Per-rank free counts, owned by the arena and borrowed by every window's tree (`arena.hpp:28`).
+/// Per-rank free counts, owned by the arena and borrowed by every window's tree ([tree-top-6]).
 pub type Inventory = [usize; RANK_COUNT];
 
 /// A fresh, unaccounted inventory.
@@ -46,10 +46,10 @@ pub const fn new_inventory() -> Inventory {
     [0; RANK_COUNT]
 }
 
-/// The four values of `enum : u8 { inactive, available, split, occupied }` (`:156`).
+/// The four values of `enum : u8 { inactive, available, split, occupied }` ([tree-new-inventory-1]).
 ///
 /// `inactive` is 0 and doubles as "never in a list", which is what makes a zeroed tree valid: the C++ comment at
-/// `:215` says "NOTE: the tree must already be zeroed", and the Rust type relies on the same fact, so
+/// [tree-new-inventory-2] says "NOTE: the tree must already be zeroed", and the Rust type relies on the same fact, so
 /// [`FibTree::new`] is a legal starting state and there is no invariant that has to be remembered.
 pub mod state {
     /// Not in any list and not handed out. Also the value a zeroed tree starts with, and what node 0 holds
@@ -64,11 +64,11 @@ pub mod state {
     pub const OCCUPIED: u8 = 3;
 }
 
-/// `__fib_tree` (`fib_tree.hpp:147-280`).
+/// `__fib_tree` ([tree-new-inventory-3]).
 ///
 /// Field order and types reproduce the model-derived layout in
-/// docs-sam/fibmalloc-buddy-tree-and-runs-sam.md:411-417: `links@0` (4092 B), `heads@4092`, `mask@4124`,
-/// `state@4126`. Those four are what `inspect.hpp:72-74` publishes offsets for, and the test pins them.
+/// [tree-new-inventory-4]: `links@0` (4092 B), `heads@4092`, `mask@4124`
+/// `state@4126`. Those four are what [tree-new-inventory-5] publishes offsets for, and the test pins them.
 /// The total size differs from upstream's 5160 because the `usize *inventory` at offset 5152 is absent here;
 /// see the module docs.
 #[repr(C)]
@@ -78,8 +78,8 @@ pub struct FibTree {
     links: [Link; NODE_COUNT],
     /// One list head per rank; only `0..=TOPOLOGY.max_rank` is ever live.
     heads: [u16; 16],
-    /// Bit `r` set iff list `r` is non-empty. `u16`, not `u32`: the declarators at `:153-154` share one `u16`
-    /// specifier, and `inspect.hpp:73` publishes its offset on that basis.
+    /// Bit `r` set iff list `r` is non-empty. `u16`, not `u32`: the declarators at [tree-new-inventory-6] share one `u16`
+    /// specifier, and [tree-new-inventory-7] publishes its offset on that basis.
     mask: u16,
     /// Per-node lifecycle state. Deliberately unaligned in the C++ at offset 4126, which `repr(C)` reproduces.
     state: [u8; NODE_COUNT],
@@ -94,7 +94,7 @@ impl Default for FibTree {
 }
 
 impl FibTree {
-    /// A zeroed tree with nothing free, untracked. Upstream requires exactly this before `init` (`:215`).
+    /// A zeroed tree with nothing free, untracked. Upstream requires exactly this before `init` ([tree-default-1]).
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -106,7 +106,7 @@ impl FibTree {
         }
     }
 
-    /// Bitmask of non-empty free lists (`:154`). Bit `r` is set iff list `r` has at least one node.
+    /// Bitmask of non-empty free lists ([tree-new-1]). Bit `r` is set iff list `r` has at least one node.
     #[must_use]
     pub const fn mask(&self) -> u16 {
         self.mask
@@ -136,7 +136,7 @@ impl FibTree {
         self.links[id as usize]
     }
 
-    /// Whether this tree is currently accounting into an inventory (`:159` non-null).
+    /// Whether this tree is currently accounting into an inventory ([tree-link-1] non-null).
     #[must_use]
     pub const fn tracked(&self) -> bool {
         self.tracked
@@ -171,7 +171,7 @@ impl FibTree {
         total
     }
 
-    /// `track` (`:168-180`): attach to, detach from, or move between inventory arrays.
+    /// `track` ([tree-free-count-1]): attach to, detach from, or move between inventory arrays.
     ///
     /// Upstream walks every non-empty list *counting nodes*, so it can subtract the total from the old array and
     /// add it to the new one. It deliberately does not touch `state` or `links`: a block that was free stays
@@ -179,8 +179,8 @@ impl FibTree {
     /// optimise away, because it is the path that proves the links are intact.
     ///
     /// `from` is the array currently being accounted into, `into` the one to start accounting into. Pass
-    /// `None` for `from` when untracked and for `into` when detaching (`arena.hpp:371` does exactly that).
-    /// The C++ early-out `bins == inventory` (`:170`) needs no equivalent: aliasing the same array in two
+    /// `None` for `from` when untracked and for `into` when detaching ([tree-free-count-2] does exactly that).
+    /// The C++ early-out `bins == inventory` ([tree-free-count-3]) needs no equivalent: aliasing the same array in two
     /// parameters is unrepresentable here, so the no-op case cannot be constructed.
     pub fn track(&mut self, mut from: Option<&mut Inventory>, mut into: Option<&mut Inventory>) {
         debug_assert_eq!(
@@ -192,7 +192,7 @@ impl FibTree {
         while bits != 0 {
             let rank = bits.trailing_zeros() as usize;
             bits &= bits - 1;
-            // `:174` count by walking the list.
+            // [tree-track-1] count by walking the list.
             let mut count = 0usize;
             let mut id = self.heads[rank];
             while id != FIB_NIL {
@@ -206,7 +206,7 @@ impl FibTree {
                 into[rank] += count;
             }
         }
-        // `:179` inventory = bins.
+        // [tree-track-2] inventory = bins.
         self.tracked = into.is_some();
     }
 
@@ -223,7 +223,7 @@ impl FibTree {
         );
     }
 
-    /// `insert` (`:183-193`): push `id` onto the front of list `rank`.
+    /// `insert` ([tree-check-inv-1]): push `id` onto the front of list `rank`.
     fn insert(&mut self, inv: Option<&mut Inventory>, id: u16, rank: usize) {
         self.check_inv(inv.as_deref());
         let next = self.heads[rank];
@@ -243,7 +243,7 @@ impl FibTree {
         self.state[id as usize] = state::AVAILABLE;
     }
 
-    /// `remove_head` (`:195-202`): pop the head of list `rank`, given the caller already read its `next`.
+    /// `remove_head` ([tree-insert-1]): pop the head of list `rank`, given the caller already read its `next`.
     fn remove_head(&mut self, inv: Option<&mut Inventory>, rank: usize, next: u16) {
         self.check_inv(inv.as_deref());
         self.heads[rank] = next;
@@ -259,7 +259,7 @@ impl FibTree {
         }
     }
 
-    /// `erase_buddy` (`:205-218`): unlink `id` from wherever it sits in its rank's list.
+    /// `erase_buddy` ([tree-remove-head-1]): unlink `id` from wherever it sits in its rank's list.
     ///
     /// The mid-list case is the subtle one: a node with a predecessor is removed by relinking its neighbours and
     /// decrementing the count, *without* going through `remove_head`, so the mask is left alone. That is correct
@@ -285,7 +285,7 @@ impl FibTree {
         self.state[id as usize] = state::INACTIVE;
     }
 
-    /// `init` (`:219-234`): populate the tree from `shape`, an index into [`LAYOUTS`].
+    /// `init` ([tree-erase-buddy-1]): populate the tree from `shape`, an index into [`LAYOUTS`].
     ///
     /// The tree must be zeroed first, exactly as the C++ comment demands. `heads` and `mask` come straight from
     /// the layout, and then only each list's head node is marked available. That asymmetry is the design: a
@@ -319,7 +319,7 @@ impl FibTree {
         }
     }
 
-    /// `take` (`:236-263`): allocate a block of exactly `rank`, splitting larger ones as needed.
+    /// `take` ([tree-init-1]): allocate a block of exactly `rank`, splitting larger ones as needed.
     ///
     /// Returns the node id, or [`FIB_NIL`] when unsatisfiable. On [`FIB_NIL`] the tree is untouched, which the
     /// caller depends on and the test checks.
@@ -333,11 +333,11 @@ impl FibTree {
     #[must_use]
     pub fn take(&mut self, mut inv: Option<&mut Inventory>, rank: u8) -> u16 {
         self.check_inv(inv.as_deref());
-        // `:238` a rank above the topology's max can never be served.
+        // [tree-take-1] a rank above the topology's max can never be served.
         if rank > TOPOLOGY.max_rank {
             return FIB_NIL;
         }
-        // `:241` lists at or above `rank`. The C++ is `mask & (~0u << rank)`: the complement is taken FIRST and
+        // [tree-take-2] lists at or above `rank`. The C++ is `mask & (~0u << rank)`: the complement is taken FIRST
         // then shifted, so the low `rank` bits are the ones dropped. Writing this as `!(0u16 << rank)` would
         // instead negate zero and yield all-ones, silently ignoring the rank floor and letting `take` satisfy a
         // request from a block that is too small. `wrapping_shl` matches the C++ shift on the promoted value.
@@ -357,7 +357,7 @@ impl FibTree {
             let right = fib_right(id, source, &TOPOLOGY.sizes);
             let left_rank = source - 1;
             let right_rank = if source == 1 { 0 } else { source - 2 };
-            // `:255` take the smaller child first, including the right leaf at rank one.
+            // [tree-take-3] take the smaller child first, including the right leaf at rank one.
             let go_right = right_rank >= want;
             if go_right {
                 self.insert(inv.as_deref_mut(), left, left_rank);
@@ -373,7 +373,7 @@ impl FibTree {
         id
     }
 
-    /// `release` (`:266-279`): free `id`, coalescing upward while its buddy is free.
+    /// `release` ([tree-take-4]): free `id`, coalescing upward while its buddy is free.
     ///
     /// No return value and no failure path: any id the tree produced can be released. The loop is
     /// self-terminating without a bounds test, because at a forest root the sibling is [`FIB_NIL`] and
@@ -394,7 +394,7 @@ impl FibTree {
                 self.state[id as usize]
             );
             let node = TOPOLOGY.nodes[id as usize];
-            // `:270` leave the sentinel and siblings beyond the prefix inactive.
+            // [tree-release-1] leave the sentinel and siblings beyond the prefix inactive.
             if self.state[node.sibling as usize] != state::AVAILABLE {
                 self.insert(inv.as_deref_mut(), id, node.rank as usize);
                 return;

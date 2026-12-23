@@ -160,7 +160,7 @@ fn signature(tree: &FibTree) -> (u16, [u16; 16], usize, usize) {
 
 #[test]
 fn a_zeroed_tree_is_valid_and_empty() {
-    // Upstream's contract is "the tree must already be zeroed" (`:215`). Confirm the Rust equivalent is born
+    // Upstream's contract is "the tree must already be zeroed" ([tree_test-a-zeroed-tree-is-valid-a-1]). Confirm the Rust equivalent is born
     // that way, so there is no initialisation step a caller can forget.
     let tree = FibTree::new();
     assert_eq!(tree.mask(), 0);
@@ -179,7 +179,7 @@ fn init_seeds_exactly_one_block_per_rank_from_the_layout() {
     for (shape, layout) in LAYOUTS.iter().enumerate() {
         let mut tree = FibTree::new();
         let mut inv = new_inventory();
-        // Upstream order matters: init runs untracked (arena.hpp:182), track attaches afterwards (:194).
+        // Upstream order matters: init runs untracked ([tree_test-init-seeds-exactly-one-b-1]), track attaches afterwards ([tree_test-init-seeds-exactly-one-b-1]).
         tree.init(None, shape);
         assert_eq!(tree.mask(), layout.mask, "shape {shape}: init must copy the layout mask");
         for (rank, &head) in layout.heads.iter().enumerate() {
@@ -234,7 +234,7 @@ fn track_moves_counts_between_arrays_and_back() {
     assert_eq!(b, snapshot, "the destination array must get the same per-rank counts");
     check_tree(&tree, &b, true, 3, &[]);
 
-    // Detach, which is what arena.hpp:371 does with a null pointer.
+    // Detach, which is what [tree_test-track-moves-counts-betwe-1] does with a null pointer.
     tree.track(Some(&mut b), None);
     assert!(!tree.tracked());
     assert_eq!(b, [0; RANK_COUNT], "detaching must zero what it was accounting into");
@@ -332,7 +332,7 @@ fn take_splits_the_smallest_adequate_block_and_keeps_the_useful_half() {
 #[test]
 fn release_coalesces_only_when_the_buddy_is_free() {
     // A Fibonacci buddy pair is *not* two equal halves: a rank-r block is rank-(r-1) plus rank-(r-2), so the
-    // two children of a rank-2 node have ranks 1 and 0. Both branches of `release` (`:270-278`) get exercised
+    // two children of a rank-2 node have ranks 1 and 0. Both branches of `release` ([tree_test-release-coalesces-only-w-1]) get exercised
     // here: a blocked sibling stops the walk, a free sibling lets it merge into the parent.
     let mut tree = FibTree::new();
     let mut inv = new_inventory();
@@ -436,7 +436,7 @@ fn release_coalesces_a_sibling_pair_up_to_the_parent() {
 
 #[test]
 fn erase_buddy_from_the_middle_leaves_head_and_mask_alone() {
-    // The mid-list branch of erase_buddy (`:210-215`) relinks neighbours and decrements the count *without*
+    // The mid-list branch of erase_buddy ([tree_test-erase-buddy-from-the-mid-1]) relinks neighbours and decrements the count *without*
     // touching heads or the mask. That is only sound because a list cannot become empty this way: the erased
     // node has a predecessor, so the head survives.
     //
@@ -686,7 +686,7 @@ fn soak_random_alloc_free_never_breaks_conservation() {
 
 #[test]
 fn tree_field_offsets_match_what_inspect_publishes() {
-    // `inspect.hpp:72-74` publishes `__builtin_offsetof(__fib_tree, heads / mask / state)` as 4092, 4124, 4126.
+    // [tree_test-tree-field-offsets-match-1] publishes `__builtin_offsetof(__fib_tree, heads / mask / state)` as 4092, 4124, 4126.
     // A debugger reading a Rust-built window must find them at the same places, so these are not numbers to tidy.
     assert_eq!(size_of::<Link>(), 4);
     assert_eq!(align_of::<Link>(), 2);

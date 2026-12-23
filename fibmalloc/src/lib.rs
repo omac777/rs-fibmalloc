@@ -1092,7 +1092,7 @@ mod tests {
 
     #[test]
     fn exhaustion_reports_the_layout_and_is_retryable() {
-        // `allocate` refuses `n > usize::MAX >> 1` (`arena.rs:6566`) on its second line, before provisioning
+        // `allocate` refuses `n > usize::MAX >> 1` ([facade-lib-exhaustion-reports-the-l-1]) on its second line, before provisioning
         // and before boot, and the facade asks for `size + TAG_SIZE + align` = `size + 16` here. A `Layout` with
         // align 8 is valid up to `isize::MAX - 7`, so the sizes that are a legal *layout* and an illegal
         // *grant* run from `isize::MAX - 15` through `isize::MAX - 7`. `isize::MAX - 12` is in the middle of

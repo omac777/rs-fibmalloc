@@ -1,7 +1,7 @@
 //! Rust port of `__fib_gate` (`fib_gate.hpp`, 96 lines).
 //!
 //! The gate arbitrates between an arena's *owner* thread and a *borrower* thread. Upstream's own comment
-//! (`fib_gate.hpp:13-15`) states why it exists: `freeze_sheet` and `relinquish` can borrow a shard while the owner
+//! ([gate-top-1]) states why it exists: `freeze_sheet` and `relinquish` can borrow a shard while the owner
 //! sleeps, and `membarrier` lets the borrower pay for the hardware fence instead of both sides paying. Upstream
 //! falls back to fencing on both sides when `membarrier` registration fails.
 //!
@@ -9,7 +9,7 @@
 //! - `active` and `requested` become real atomics, because a plain Rust `bool` shared between threads is UB where
 //!   C++ tolerates it as a de-facto relaxed atomic.
 //! - The owner's compiler-only `signal_fence` becomes a hardware `fence(SeqCst)`.
-//! - The borrower fences unconditionally on the production path. Upstream picks *one* barrier (`:73-74`): a fence
+//! - The borrower fences unconditionally on the production path. Upstream picks *one* barrier ([gate-top-2]): a fence
 //!   when not expedited, otherwise `membarrier` with no fence. This port always fences and never issues the IPI, so
 //!   it never depends on `membarrier` having ordered the other thread. See `PRODUCTION_MEMBARRIER`.
 //! - `expedited` resolves lazily instead of in a member initialiser, because Rust cannot make a syscall in `const`
@@ -18,11 +18,11 @@
 //! # The hazard this module has to get right
 //!
 //! This is the only Dekker pair in fibmalloc, and the fence mapping below is the authoritative one recorded at
-//! `docs-sam/fibmalloc-micron-dependency-sam.md:316-328` (H4). Both directions are: release store to one address,
+//! [gate-top-3] (H4). Both directions are: release store to one address
 //! then a barrier, then acquire load of the *other* address.
 //!
-//! - owner: store `active=true` (`fib_gate.hpp:36`) -> fence (`:38` or `:40`) -> load `requested` (`:41`)
-//! - borrower: store `requested=true` (`:71`) -> fence (`:73`) *or* `membarrier` (`:74`) -> load `active` (`:78`)
+//! - owner: store `active=true` ([gate-top-4]) -> fence ([gate-top-4] or [gate-top-4]) -> load `requested` ([gate-top-4])
+//! - borrower: store `requested=true` ([gate-top-5]) -> fence ([gate-top-5]) *or* `membarrier` ([gate-top-5]) -> load `active` ([gate-top-5])
 //!
 //! Under RVWMA a release store followed by an acquire load to a different address is a *broken* Dekker: neither
 //! ordering supplies the StoreLoad barrier that makes the other thread's store visible to it. On x86-TSO the
@@ -45,20 +45,20 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use crate::config::MULTITHREAD_SAFE;
 use crate::sync::{Guard, SpinLock};
 
-// Upstream's whole body is `if constexpr (__default_multithread_safe)` (`:32`, `:51`, `:70`), which means the
+// Upstream's whole body is `if constexpr (__default_multithread_safe)` ([gate-top-6], [gate-top-6], [gate-top-6]), which means the
 // fences and spin loops below only exist when threading is on. A `const` assert is the honest Rust spelling of
 // that: a profile with it off must fail to build rather than quietly run this code, or quietly skip it.
 const _: () =
     assert!(MULTITHREAD_SAFE, "gate bodies are inside `if constexpr (__default_multithread_safe)`");
 
-// `fib_gate.hpp:18`: upstream's own names for the two commands it uses. `libc` exposes `MEMBARRIER_CMD_*` in its
+// [gate-top-7]: upstream's own names for the two commands it uses. `libc` exposes `MEMBARRIER_CMD_*` in its
 // `new` module, which this crate's dependency declaration does not enable, and the dependency document records
 // these as hand constants, so they are written out here and pinned at compile time.
 const PRIVATE_EXPEDITED: i32 = 1 << 3;
 const REGISTER_EXPEDITED: i32 = 1 << 4;
 
-const _: () = assert!(PRIVATE_EXPEDITED == 8, "private_expedited is 1<<3 (`fib_gate.hpp:18`)");
-const _: () = assert!(REGISTER_EXPEDITED == 16, "register_expedited is 1<<4 (`fib_gate.hpp:18`)");
+const _: () = assert!(PRIVATE_EXPEDITED == 8, "private_expedited is 1<<3 (`[c310]`)");
+const _: () = assert!(REGISTER_EXPEDITED == 16, "register_expedited is 1<<4 (`[c311]`)");
 
 // Tri-state for `Gate::expedited_state`, which cannot be a `const` or `static` initialiser in Rust. See the field.
 const EXPEDITED_UNKNOWN: u8 = 0;
@@ -79,10 +79,10 @@ const EXPEDITED_SAFE: u8 = 2;
 ///   fence pair is not a weaker guarantee here, it is the cheaper sound set.
 ///
 /// Upstream prefers the IPI because on x86 a fence is an `mfence` while `membarrier` can spare the *other* cores
-/// any fence at all (`fib_gate.hpp:13-15`). Under RVWMA the fence is a single `fence rw,rw` and the broadcast is
+/// any fence at all ([gate-top-8]). Under RVWMA the fence is a single `fence rw,rw` and the broadcast is
 /// the expensive part, so the premise does not transfer; the port takes upstream's own fallback arm instead.
 /// The `private_expedited` call site is kept behind this constant rather than deleted, so restoring upstream's
-/// shape is a one-line change and the seam below can still exercise the fall-through path (`:74-76`). Flipping it
+/// shape is a one-line change and the seam below can still exercise the fall-through path ([gate-top-9]). Flipping it
 /// to `true` reproduces upstream exactly, including the precondition that `expedited` resolved true and the
 /// failure return when the syscall itself errors.
 const PRODUCTION_MEMBARRIER: bool = false;
@@ -108,16 +108,16 @@ static PRIVATE_EXPEDITED_SUPPORTED: AtomicBool = AtomicBool::new(false);
 /// Upstream constructs one per arena and the port keeps that, so gate state stays arena-local instead of becoming
 /// a process-wide lock on the allocation path.
 ///
-/// The field set matches the C++ members one for one (`fib_gate.hpp:19-21`), in the same order, and the layout is
+/// The field set matches the C++ members one for one ([gate-top-10]), in the same order, and the layout is
 /// pinned by a test.
 #[derive(Default)]
 pub struct Gate {
-    /// Stands in for `micron::atomic_flag borrowers` (`:19`), which upstream only ever touches through
-    /// `free_guard<>` (`:64`). `sync::SpinLock` is the ported form of exactly that pairing: acquire on the TTAS
-    /// claim, release on drop (`guard_lock.hpp:64-68` and its destructor), so both ordering effects carry over
+    /// Stands in for `micron::atomic_flag borrowers` ([gate-top-11]), which upstream only ever touches through
+    /// `free_guard<>` ([gate-top-12]). `sync::SpinLock` is the ported form of exactly that pairing: acquire on the TTAS
+    /// claim, release on drop ([gate-top-13] and its destructor), so both ordering effects carry over
     /// unchanged and no fence is added or lost.
     borrowers: SpinLock,
-    /// Whether an owner holds the gate (`:20`).
+    /// Whether an owner holds the gate ([gate-top-14]).
     ///
     /// `AtomicBool` rather than `bool`, and that is a soundness change, not a preference. C++ declares these two as
     /// plain `bool` and reaches them through `micron::atom::load`/`store`, i.e. it treats a non-atomic object as a
@@ -131,9 +131,9 @@ pub struct Gate {
     /// in `docs-sam/fibmalloc-gate-lane-sam.md`. Only acquire and release cost a fence, and those are the sites
     /// upstream asked for a fence at anyway.
     active: AtomicBool,
-    /// Whether a borrower has claimed the gate (`:20`). See the `active` field for why this is atomic as well.
+    /// Whether a borrower has claimed the gate ([gate-top-15]). See the `active` field for why this is atomic as well.
     requested: AtomicBool,
-    /// `const bool expedited` (`:21`), as a lazily resolved tri-state.
+    /// `const bool expedited` ([gate-top-16]), as a lazily resolved tri-state.
     ///
     /// Upstream initialises it in the member list of every gate:
     /// `__default_multithread_safe && membarrier(register_expedited, 0, 0) == 0`. Rust cannot call a syscall in a
@@ -169,7 +169,7 @@ impl Gate {
         }
     }
 
-    /// `g.expedited` (`:21`, read at `:37` and `:72`). Resolves on first call, then never enters the kernel again.
+    /// `g.expedited` ([gate-new-1], read at [gate-new-1] and [gate-new-1]). Resolves on first call, then never enters the kernel again.
     fn resolve_expedited(&self) -> bool {
         match self.expedited_state.load(Ordering::Relaxed) {
             EXPEDITED_SAFE => return true,
@@ -184,13 +184,13 @@ impl Gate {
     }
 
     /// Is an owner currently holding the gate? This is gate state, not thread-local state: it is what the
-    /// borrower's spin on `active` (`:78`) reads, so any thread may observe it.
+    /// borrower's spin on `active` ([gate-resolve-expedited-1]) reads, so any thread may observe it.
     pub fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
     }
 
     /// Has a borrower claimed the gate? `is_active`'s counterpart, and the field the owner spins on when it has to
-    /// back off (`:44`).
+    /// back off ([gate-is-active-1]).
     pub fn is_requested(&self) -> bool {
         self.requested.load(Ordering::Acquire)
     }
@@ -211,12 +211,12 @@ impl Gate {
         self.borrowers.locked()
     }
 
-    /// Take the gate as its owner: `owner o(gate)` (`:30`). Re-entry is permitted and cheap, see `Owner`.
+    /// Take the gate as its owner: `owner o(gate)` ([gate-borrowers-locked-1]). Re-entry is permitted and cheap, see `Owner`.
     pub fn acquire(&self) -> Owner<'_> {
         Owner::new(self)
     }
 
-    /// Try to take the gate exclusively as a borrower: `exclusive e(gate)` plus `if ( e )` (`:68`, `:83`).
+    /// Try to take the gate exclusively as a borrower: `exclusive e(gate)` plus `if ( e )` ([gate-acquire-1], [gate-acquire-1]).
     ///
     /// `Option` replaces upstream's `acquired` flag and `operator bool`, because the failure path has to give up
     /// the `borrowers` guard *and* clear `requested` before the caller can act on the failure, and `None` is the
@@ -226,7 +226,7 @@ impl Gate {
     }
 
     /// Test seam: the borrower with the `membarrier(PRIVATE_EXPEDITED)` outcome injected instead of produced, so
-    /// upstream's fall-through (`:74-76`) and the destructor it still runs (`:88`) can be exercised. That branch
+    /// upstream's fall-through ([gate-try-acquire-exclusive-1]) and the destructor it still runs ([gate-try-acquire-exclusive-1]) can be exercised. That branch
     /// is unreachable honestly on this board, because registration succeeds, and the alternative way to force it -
     /// making `expedited` report false - would make the port lie about the one value it is supposed to mirror.
     ///
@@ -252,7 +252,7 @@ impl fmt::Debug for Gate {
     }
 }
 
-/// `membarrier(REGISTER_PRIVATE_EXPEDITED, 0, 0)`, the registration upstream does once per gate (`:21`).
+/// `membarrier(REGISTER_PRIVATE_EXPEDITED, 0, 0)`, the registration upstream does once per gate ([gate-fmt-1]).
 ///
 /// Also latches `PRIVATE_EXPEDITED_SUPPORTED`, so one failure keeps every gate on the fencing path thereafter.
 fn register_expedited() -> bool {
@@ -269,30 +269,30 @@ fn register_expedited() -> bool {
 }
 
 /// `membarrier(PRIVATE_EXPEDITED, 0, 0)`: the IPI-based fence the borrower uses to order every other thread in the
-/// process on the owner's behalf (`:74`).
+/// process on the owner's behalf ([gate-register-expedited-1]).
 fn private_expedited() -> bool {
     // SAFETY: as for `register_expedited` - constant arguments, no pointers in or out, return value checked by the
     // caller, and a command number this kernel supports (probed on this board).
     unsafe { libc::syscall(libc::SYS_membarrier, PRIVATE_EXPEDITED, 0, 0) == 0 }
 }
 
-/// The owner's barrier: upstream's `thread_fence(seq_cst)` (`:38`), standing in for its `signal_fence(seq_cst)`
-/// alternative (`:40`).
+/// The owner's barrier: upstream's `thread_fence(seq_cst)` ([gate-private-expedited-1]), standing in for its `signal_fence(seq_cst)`
+/// alternative ([gate-private-expedited-2]).
 ///
 /// The two forms the dependency document lists for `signal_fence` are `asm!("", options(nomem, preserves_flags))`
 /// for the exact compiler-only barrier and `fence(SeqCst)` for the safe superset. **`fence(SeqCst)` is what this
 /// port uses, on both sides and unconditionally**, which is what that document's H4 section recommends
-/// (docs-sam/fibmalloc-micron-dependency-sam.md:316-328, and specifically :325-326: "prefer
-/// `fence(Ordering::SeqCst)` (:38 semantics) on both sides unconditionally ... it removes the `signal_fence`
-/// subtlety entirely"), backed by item 4.3.2 at :421, which recommends *not* using the `asm!` form at
-/// `fib_gate.hpp:40`. Reasons, in order of weight:
+/// ([gate-private-expedited-3], and specifically [gate-private-expedited-3]: "prefer
+/// `fence(Ordering::SeqCst)` ([gate-private-expedited-4] semantics) on both sides unconditionally... it removes the `signal_fence`
+/// subtlety entirely"), backed by item 4.3.2 at [gate-private-expedited-5], which recommends *not* using the `asm!` form at
+/// [gate-private-expedited-6]. Reasons, in order of weight:
 /// - `signal_fence` is a compiler barrier only. Taking it literally means the owner's half of the Dekker pair rests
 ///   entirely on the borrower's `membarrier` IPI producing an acquire effect in *another* thread's instruction
 ///   stream. That is a harder argument to maintain than "this thread executed `fence rw,rw`", and it is an argument
 ///   about a syscall's cross-thread side effects that no test here could re-check.
 /// - The cost is one `fence rw,rw` on a path where the kernel has just paid for an IPI broadcast, so the fence is
 ///   not the bottleneck it was meant to avoid.
-/// - `thread_fence` is the arm upstream itself takes when registration fails (`:38`), so this is a code path that
+/// - `thread_fence` is the arm upstream itself takes when registration fails ([gate-private-expedited-7]), so this is a code path that
 ///   already has to be correct, not a new invention.
 ///
 /// Consequence worth stating plainly: this module contains no `asm!` and therefore no `unsafe` block whose
@@ -303,16 +303,16 @@ fn owner_barrier() {
     core::sync::atomic::fence(Ordering::SeqCst);
 }
 
-/// `abc::__fib_gate::owner` (`:24-59`): the RAII token meaning "this thread owns the arena".
+/// `abc::__fib_gate::owner` ([gate-owner-barrier-1]): the RAII token meaning "this thread owns the arena".
 ///
-/// Copy and move are deleted upstream (`:55-58`); in Rust that is the default, since implementing `Drop` rules out
+/// Copy and move are deleted upstream ([gate-owner-barrier-2]); in Rust that is the default, since implementing `Drop` rules out
 /// `Copy`/`Clone` and there is no `Move` trait to omit. Holding `&Gate` instead of a reference member additionally
 /// lets the borrow checker enforce the one thing upstream cannot: a token cannot outlive its gate.
 #[must_use = "dropping an Owner immediately releases the gate"]
 pub struct Owner<'g> {
     gate: &'g Gate,
-    /// `bool outer` (`:27`). Drop clears `active` only if this token *set* it, which is what makes the re-entry
-    /// case (`:33`, early return with `outer` still false) a no-op on destruction rather than a store that would
+    /// `bool outer` ([gate-owner-barrier-3]). Drop clears `active` only if this token *set* it, which is what makes the re-entry
+    /// case ([gate-owner-barrier-4], early return with `outer` still false) a no-op on destruction rather than a store that would
     /// release the gate while the real owner is still inside it.
     outer: bool,
 }
@@ -327,17 +327,17 @@ impl<'g> Owner<'g> {
     /// Acquire `gate` as its owner, backing off while a borrower is mid-handoff.
     ///
     /// Orderings, against the upstream line each one comes from:
-    /// 1. `Relaxed` load of `active` for the re-entry test, matching `atomic_relaxed` at `:33`. Relaxed is enough
+    /// 1. `Relaxed` load of `active` for the re-entry test, matching `atomic_relaxed` at [gate-fmt-2]. Relaxed is enough
     ///    here because nothing is published by this read; the only value it can misreport is whether *this* thread
     ///    is already inside, and the retry loop below cannot resolve that either.
-    /// 2. `Release` store `active = true` (`:36`), matching `atomic_release`.
-    /// 3. `fence(SeqCst)`, replacing both upstream arms (`:38` and `:40`). See `owner_barrier`.
-    /// 4. `Acquire` load of `requested` (`:41`), which is upstream's order and is what pairs with the borrower's
-    ///    release store at `:71`.
-    /// 5. Back-off: `Release` store `active = false` (`:43`), then a spin on `Acquire` load of `requested` (`:44`).
+    /// 2. `Release` store `active = true` ([gate-fmt-3]), matching `atomic_release`.
+    /// 3. `fence(SeqCst)`, replacing both upstream arms ([gate-fmt-4] and [gate-fmt-4]). See `owner_barrier`.
+    /// 4. `Acquire` load of `requested` ([gate-fmt-5]), which is upstream's order and is what pairs with the borrower's
+    ///    release store at [gate-fmt-6].
+    /// 5. Back-off: `Release` store `active = false` ([gate-fmt-7]), then a spin on `Acquire` load of `requested` ([gate-fmt-7]).
     pub fn new(gate: &'g Gate) -> Self {
         if gate.active.load(Ordering::Relaxed) {
-            // Inner re-entry (`:33`): `outer` stays false and no store happens at all.
+            // Inner re-entry ([gate-new-2]): `outer` stays false and no store happens at all.
             return Self { gate, outer: false };
         }
         loop {
@@ -346,11 +346,11 @@ impl<'g> Owner<'g> {
             if !gate.requested.load(Ordering::Acquire) {
                 return Self { gate, outer: true };
             }
-            // A borrower has claimed the gate. Upstream's `[[likely]]` sits on the branch above (`:41`), so this
+            // A borrower has claimed the gate. Upstream's `[[likely]]` sits on the branch above ([gate-new-3]), so this
             // back-off is the cold path: clear, wait for the borrower to finish, then re-assert.
             gate.active.store(false, Ordering::Release);
             while gate.requested.load(Ordering::Acquire) {
-                // Upstream's `__cpu_pause()` (`:44`). Kept as the courtesy hint and nothing more: on this board it
+                // Upstream's `__cpu_pause()` ([gate-new-4]). Kept as the courtesy hint and nothing more: on this board it
                 // is a no-op and is *not* a compiler barrier (module doc of `sync`), so the re-read comes from the
                 // atomic load. No fence is added to "make the hint work", and the load is not made non-atomic; both
                 // changes look equivalent and both are wrong.
@@ -359,17 +359,17 @@ impl<'g> Owner<'g> {
         }
     }
 
-    /// Was this the outer acquisition? `false` only for the re-entry case (`:27`, `:34`).
+    /// Was this the outer acquisition? `false` only for the re-entry case ([gate-new-5], [gate-new-5]).
     pub const fn is_outer(&self) -> bool {
         self.outer
     }
 }
 
 impl Drop for Owner<'_> {
-    /// `~owner` (`:49-53`): one release store, and only for the outer acquisition.
+    /// `~owner` ([gate-is-outer-1]): one release store, and only for the outer acquisition.
     ///
-    /// Release matches `atomic_release` at `:52`, and it is the store a later borrower's acquire load of `active`
-    /// (`:78`) synchronises with, so everything the owner did inside its critical section is visible before the
+    /// Release matches `atomic_release` at [gate-is-outer-2], and it is the store a later borrower's acquire load of `active`
+    /// ([gate-is-outer-3]) synchronises with, so everything the owner did inside its critical section is visible before the
     /// gate is handed over.
     fn drop(&mut self) {
         if self.outer {
@@ -378,18 +378,18 @@ impl Drop for Owner<'_> {
     }
 }
 
-/// `abc::__fib_gate::exclusive` (`:61-94`): the borrower's RAII token.
+/// `abc::__fib_gate::exclusive` ([gate-drop-1]): the borrower's RAII token.
 ///
 /// It holds the `borrowers` guard for its entire lifetime, reproducing upstream's member-init order: `free_guard<>
-/// lock` is constructed (`:68`) before the constructor body's first store (`:71`), and destroyed after the body
+/// lock is constructed ([gate-drop-2]) before the constructor body's first store ([gate-drop-2]), and destroyed after the body
 /// (C++ destroys members in reverse declaration order, and Rust runs this type's `Drop::drop` before dropping its
 /// fields). The observable sequence is therefore unchanged: `requested` is cleared first, the lock is given up
 /// second, so no other borrower can claim the gate while the flag is still set.
 #[must_use = "dropping an Exclusive immediately releases the gate"]
 pub struct Exclusive<'g> {
-    /// `micron::free_guard<> lock` (`:64`).
+    /// `micron::free_guard<> lock` ([gate-drop-3]).
     guard: Guard<'g>,
-    /// `__fib_gate &g` (`:63`). Kept as an explicit field rather than reached through the guard, so the
+    /// `__fib_gate &g` ([gate-drop-4]). Kept as an explicit field rather than reached through the guard, so the
     /// correspondence to the C++ member list stays readable.
     gate: &'g Gate,
 }
@@ -413,16 +413,16 @@ impl<'g> Exclusive<'g> {
     /// `active` and silently break the Dekker argument this whole module rests on. A seam that hoisted the syscall
     /// out of this sequence is how that would happen, so the seam injects only the *outcome*.
     ///
-    /// On the failure path (`:74-76`) upstream sets `acquired = false` and returns, while `~exclusive` (`:88`) still
+    /// On the failure path ([gate-fmt-8]) upstream sets `acquired = false` and returns, while `~exclusive` ([gate-fmt-8]) still
     /// runs and still clears `requested`. Rust cannot construct a "built but failed" object without an `UnsafeCell`
     /// dance, and returning `None` skips `Drop` entirely, so the early exit performs the destructor's store itself.
     /// The published sequence stays identical to C++'s: release store `requested=false`, then the guard released.
     fn new(gate: &'g Gate, injected_barrier: Option<bool>) -> Option<Self> {
-        // Member-init order (`:68`): the guard is taken before `requested` is touched at all.
+        // Member-init order ([gate-new-6]): the guard is taken before `requested` is touched at all.
         let guard = Guard::new(&gate.borrowers);
         gate.requested.store(true, Ordering::Release);
         if injected_barrier.is_some() || (PRODUCTION_MEMBARRIER && gate.resolve_expedited()) {
-            // Upstream's fast arm (`:74`): the membarrier's own success decides, and it can fail. Reached in
+            // Upstream's fast arm ([gate-new-7]): the membarrier's own success decides, and it can fail. Reached in
             // production only if `PRODUCTION_MEMBARRIER` is flipped; the seam reaches it so the fall-through and
             // the destructor it still runs stay covered. `unwrap_or_else` is live only on the production arm,
             // since an injected value *is* the outcome.
@@ -433,13 +433,13 @@ impl<'g> Exclusive<'g> {
                 return None;
             }
         }
-        // The unconditional SeqCst fence, i.e. upstream's `thread_fence(seq_cst)` (`:73`) applied to both arms. The
+        // The unconditional SeqCst fence, i.e. upstream's `thread_fence(seq_cst)` ([gate-new-8]) applied to both arms. The
         // not-expedited arm matches upstream exactly; on the expedited arm this is a superset of the ordering
         // `membarrier` provides, costing one `fence rw,rw` where an IPI broadcast was just paid for. See the
         // `owner_barrier` comment for why the `asm!` form of `signal_fence` was rejected.
         core::sync::atomic::fence(Ordering::SeqCst);
         while gate.active.load(Ordering::Acquire) {
-            // `__cpu_pause()` (`:78`), same reasoning as in the owner's spin.
+            // `__cpu_pause()` ([gate-new-9]), same reasoning as in the owner's spin.
             core::hint::spin_loop();
         }
         Some(Self { guard, gate })
@@ -447,10 +447,10 @@ impl<'g> Exclusive<'g> {
 }
 
 impl Drop for Exclusive<'_> {
-    /// `~exclusive` (`:88`): an unconditional release store clearing `requested`.
+    /// `~exclusive` ([gate-new-10]): an unconditional release store clearing `requested`.
     ///
     /// Unconditional even on the failed path, and that is load-bearing rather than sloppiness upstream: a borrower
-    /// that gives up must still leave the flag clear, or every later owner spins forever at `:44` on a `requested`
+    /// that gives up must still leave the flag clear, or every later owner spins forever at [gate-new-11] on a `requested`
     /// nobody intends to lower. The `borrowers` guard drops after this, since `Drop::drop` runs before field drops.
     fn drop(&mut self) {
         self.gate.requested.store(false, Ordering::Release);
@@ -486,7 +486,7 @@ mod tests {
         assert!(outer.is_outer());
         {
             let inner = Owner::new(&gate);
-            assert!(!inner.is_outer(), "the re-entry case must leave `outer` false (`:33`, `:27`)");
+            assert!(!inner.is_outer(), "the re-entry case must leave `outer` false (`[c312]`, `[c313]`)");
         }
         assert!(gate.is_active(), "an inner drop must not release the gate");
         drop(outer);
@@ -500,7 +500,7 @@ mod tests {
         let gate = Gate::new();
         let failed = Gate::exclusive_with_barrier_result(&gate, false);
         assert!(failed.is_none(), "the injected failure must surface as None");
-        assert!(!gate.is_requested(), "`~exclusive` (`:88`) runs even on the failed path");
+        assert!(!gate.is_requested(), "`~exclusive` (`[c314]`) runs even on the failed path");
         assert!(!gate.borrowers_locked(), "the guard must be given back with the flag");
 
         let gate = Gate::new();

@@ -23,14 +23,14 @@
 //!
 //! [`Region`] fields are written once by [`back`] before the region reaches [`publish`], and the publish
 //! store is a Release, so an Acquire load that finds the pointer also sees every field. The one exception is
-//! [`Region::frozen`], which `arena.hpp:1275` sets after publication. Upstream keeps that a plain `bool`
+//! [`Region::frozen`], which [region-top-1] sets after publication. Upstream keeps that a plain `bool`
 //! because the write happens under the owning arena's exclusive gate; this port makes it an `AtomicBool`
 //! anyway, following the finding in `docs-sam/fibmalloc-micron-dependency-sam.md` that 44 live `atom::*`
 //! sites sit on non-atomic storage and that a porter must fix the storage, not just the access.
 //!
 //! # The hazard this module cannot remove
 //!
-//! `fib_region.hpp:39` carries the warning "readers walk the directory without a lock so keep its pages
+//! [region-top-2] carries the warning "readers walk the directory without a lock so keep its pages
 //! mapped", and that is not a style note. A reader that has loaded a [`Region`] pointer is not protected from
 //! the region's storage being reused afterwards: the bounds test at the end of [`lookup`] reads `base` and
 //! `bytes` from memory the owner may already have recycled. Upstream lives with this because regions are
@@ -51,21 +51,21 @@ use crate::sync::{Guard, SpinLock};
 use crate::va;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
-/// Opaque handle for the owning arena: `__arena *` upstream (`fib_region.hpp:14`), a forward declaration, so
+/// Opaque handle for the owning arena: `__arena *` upstream ([region-top-3]), a forward declaration, so
 /// the pointee's layout is deliberately unknown and `c_void` states that. An earlier draft of this note
 /// promised phase 4 would repoint the alias at `Arena`. That repoint compiles, and is still not wanted: all
-/// nine upstream reads of `owner` are identity comparisons against `this` (`arena.hpp:719`, `:1159`, `:1521`),
+/// nine upstream reads of `owner` are identity comparisons against `this` ([region-top-4], [region-top-4], [region-top-4])
 /// the other fifteen occurrences are `__fib_gate::owner` declarations, comments, or one diagnostic string, and
 /// `__fib_unback` never reads it. [`Region::owner`] carries the nullability upstream gets from `owner{}`.
 pub type Owner = core::ptr::NonNull<core::ffi::c_void>;
 
-/// An address range backing windows or direct allocations. `struct __fib_region` (`fib_region.hpp:16-21`).
+/// An address range backing windows or direct allocations. `struct __fib_region` ([region-top-5]).
 ///
 /// `Debug` is manual rather than derived because a raw `base` address is the single most useful field to see
 /// and a derived impl prints it as an opaque pointer with no context.
 pub struct Region {
     /// The arena that owns this range. `owner`. Nullable, because upstream value-initialises it
-    /// (`__arena *owner{}`, `fib_region.hpp:17`) and a window that has been declared but not yet backed
+    /// (`__arena *owner{}`, [region-top-6]) and a window that has been declared but not yet backed
     /// genuinely has no owner. A `NonNull` here would need a fake address to express that state, which is
     /// worse than naming it.
     pub owner: Option<Owner>,
@@ -97,14 +97,14 @@ impl core::fmt::Debug for Region {
     }
 }
 
-/// The flat lookup table: one slot per sheet granule in the reservation. `__fib_regions` (`:23`).
+/// The flat lookup table: one slot per sheet granule in the reservation. `__fib_regions` ([region-fmt-1]).
 ///
 /// 131072 entries of 8 bytes = 1 MiB of `.bss`, zero-initialised, which is what the `null == never published`
 /// reading relies on.
 static REGIONS: [AtomicPtr<Region>; VA_FREE_GRANULES] =
     [const { AtomicPtr::new(core::ptr::null_mut()) }; VA_FREE_GRANULES];
 
-/// `((64 - 21 - 1) / 8) * 8` = 40 on riscv64: the shift of the root level. `__fib_top_shift` (`:47`).
+/// `((64 - 21 - 1) / 8) * 8` = 40 on riscv64: the shift of the root level. `__fib_top_shift` ([region-fmt-2]).
 ///
 /// The `- 1` matters. Without it `(64 - 21) / 8 * 8` gives 40 as well for these constants, but at a
 /// `SHEET_ALIGN_LOG2` that already divides by 8 it would push the top level one granule too far and the
@@ -119,7 +119,7 @@ pub const TOP_SHIFT: u32 = ((usize::BITS - SHEET_ALIGN_LOG2 - 1) / 8) * 8;
 /// failure rather than as a silently shallower tree.
 const _: () = assert!(TOP_SHIFT == 40);
 
-/// One 256-way level of the sparse directory for out-of-reservation addresses. `struct __fib_radix` (`:40-43`).
+/// One 256-way level of the sparse directory for out-of-reservation addresses. `struct __fib_radix` ([region-fmt-3]).
 ///
 /// Two arrays because they hold different things: `entry` is the value a reader acts on (either a nested
 /// directory address or a region pointer tagged in the low bit), while `child` is the owner's record of what
@@ -160,18 +160,18 @@ impl core::fmt::Debug for Radix {
 // page boundary without rounding. If a field change breaks this, the allocation and the comment are both wrong.
 const _: () = assert!(size_of::<Radix>() == PAGE_SIZE);
 
-/// Root of the out-of-reservation directory. `__fib_outside_root` (`:45`).
+/// Root of the out-of-reservation directory. `__fib_outside_root` ([region-fmt-4]).
 ///
 /// A `static` rather than a heap allocation, because it must exist before the first `back()` and must never
 /// be freed: readers do not lock.
 static OUTSIDE_ROOT: Radix = Radix::new();
 
-/// Guards directory mutation. `__fib_radix_lock` (`:46`).
+/// Guards directory mutation. `__fib_radix_lock` ([region-fmt-5]).
 ///
 /// Writers only; readers deliberately do not take it, which is the whole reason `entry` is atomic.
 static RADIX_LOCK: SpinLock = SpinLock::new();
 
-/// `__fib_map` (`:25-30`). Returns null on failure rather than `MAP_FAILED`, so callers never compare against
+/// `__fib_map` ([region-fmt-6]). Returns null on failure rather than `MAP_FAILED`, so callers never compare against
 /// a sentinel that happens to be `-1` and could alias a real address on another platform.
 ///
 /// `prot` must be a `libc::PROT_*` combination and `len` nonzero. Neither is a soundness precondition - a bad
@@ -179,8 +179,8 @@ static RADIX_LOCK: SpinLock = SpinLock::new();
 /// for the mapping to be usable.
 ///
 /// Crate-visible rather than module-private, because upstream declares this `inline` in `fib_region.hpp` and
-/// `arena.hpp` calls it directly and not only through [`back`]: `:93` maps a standby, and `:875`, `:880` and
-/// `:885` unmap the standby, window and direct objects. Module privacy here was an accident of where the
+/// `arena.hpp` calls it directly and not only through [`back`]: [region-fmt-7] maps a standby, and [region-fmt-7], [region-fmt-7]
+/// [region-fmt-8] unmap the standby, window and direct objects. Module privacy here was an accident of where the
 /// function happened to be written, not a boundary the C++ has. It stays `pub(crate)` and not `pub`: the
 /// contract on `prot` and `len` is enforced by callers in this crate, and an outside caller could not be
 /// trusted to pair `unmap` with a mapping it owns.
@@ -201,13 +201,13 @@ pub(crate) fn map(len: usize, prot: i32) -> *mut u8 {
     }
 }
 
-/// `__fib_unmap` (`:32-36`).
+/// `__fib_unmap` ([region-map-1]).
 ///
 /// `p`/`bytes` must denote a mapping this process owns, exactly. A partial or mismatched range fragments the
 /// mapping rather than failing cleanly, which is a correctness contract on the caller, not a soundness one:
 /// nothing here dereferences `p`.
 ///
-/// Crate-visible for the same reason as [`map`], and with the same limit: `arena.hpp:875`-`:885` unmap
+/// Crate-visible for the same reason as [`map`], and with the same limit: [region-map-2] unmap
 /// directly. Callers outside this crate would have no way to prove the range is one they own.
 pub(crate) fn unmap(p: *mut u8, bytes: usize) {
     if !p.is_null() && bytes != 0 {
@@ -229,7 +229,7 @@ fn tag(ptr: *const Region) -> usize {
 
 const _: () = assert!(align_of::<Region>() >= 2);
 
-/// Recursively write or clear a range in the directory. `__fib_index_range` (`:49-73`).
+/// Recursively write or clear a range in the directory. `__fib_index_range` ([region-tag-1]).
 ///
 /// `value` is the tagged leaf pointer, or 0 to clear. Subdirectories are only ever created when `value` is
 /// nonzero, so a clear walks an existing tree without growing it.
@@ -298,7 +298,7 @@ unsafe fn index_range(out: &Radix, shift: u32, first: usize, count: usize, value
     true
 }
 
-/// Make a region findable, or undo it. `__fib_publish` (`:75-89`).
+/// Make a region findable, or undo it. `__fib_publish` ([region-index-range-1]).
 ///
 /// Returns false when an out-of-reservation region could not get its directory pages.
 ///
@@ -346,7 +346,7 @@ pub unsafe fn publish(region: &Region, active: bool) -> bool {
     unsafe { index_range(&OUTSIDE_ROOT, TOP_SHIFT, addr >> SHEET_ALIGN_LOG2, count, value) }
 }
 
-/// The cold path: walk the sparse directory. `__fib_lookup_outside` (`:91-103`).
+/// The cold path: walk the sparse directory. `__fib_lookup_outside` ([region-publish-1]).
 ///
 /// Every read is an Acquire load paired with the Release store in [`index_range`], and that pairing is the
 /// only synchronisation a reader gets: no lock, so a directory page must never be unmapped while a walk
@@ -378,7 +378,7 @@ fn lookup_outside(addr: usize) -> *const Region {
     }
 }
 
-/// Find the region owning `p`, or null. `__fib_lookup` (`:105-117`).
+/// Find the region owning `p`, or null. `__fib_lookup` ([region-lookup-outside-1]).
 ///
 /// The final bounds test is not redundant with the table hit. A region is published across its whole
 /// `reservation`, but only `bytes` of that is accessible, so a pointer landing in the padding tail must still
@@ -406,12 +406,12 @@ pub fn lookup(p: *const u8) -> *const Region {
     if addr.wrapping_sub(region.base as usize) < region.bytes { r } else { core::ptr::null() }
 }
 
-/// Back a region with memory: reserve the range, then make `bytes` of it writable. `__fib_back` (`:119-147`).
+/// Back a region with memory: reserve the range, then make `bytes` of it writable. `__fib_back` ([region-lookup-1]).
 ///
 /// `len` is `bytes + FIB_GUARD` rounded up to a granule, so a guarded region gets an inaccessible page after
 /// its last accessible one and the guard never shares a sheet with usable memory.
 ///
-/// Writes `out` only on success, matching upstream's aggregate assignment at `:145`. A failed call leaves
+/// Writes `out` only on success, matching upstream's aggregate assignment at [region-lookup-2]. A failed call leaves
 /// `out` untouched, which is why the tests pass a zeroed region in.
 #[allow(
     clippy::result_unit_err,
@@ -508,7 +508,7 @@ impl Default for Region {
     }
 }
 
-/// Release a region's backing. `__fib_unback` (`:149-156`).
+/// Release a region's backing. `__fib_unback` ([region-default-1]).
 ///
 /// Returns the *reservation*, not the accessible bytes, because that is the size the backing was obtained
 /// with; unmapping only `bytes` would leak the guard tail.

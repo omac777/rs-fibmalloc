@@ -1,18 +1,18 @@
-//! The multi-producer / single-consumer free inbox: `__mpsc_free_queue` from `mpsc_free.hpp:42-160`.
+//! The multi-producer / single-consumer free inbox: `__mpsc_free_queue` from [mpsc-top-1].
 //!
 //! Phase 4 of the port. This is the queue that lets a thread return memory it did not allocate to the
 //! thread that owns it, which is what makes an arena per-thread while `free()` is global. The cell tags are
-//! borrowed from the Vyukov bounded MPMC queue (`mpsc_free.hpp:22`), but trimmed: `__head` is not an atomic
-//! at all upstream (`mpsc_free.hpp:61`), because in a *single*-consumer queue nothing races with it.
+//! borrowed from the Vyukov bounded MPMC queue ([mpsc-top-2]), but trimmed: `__head` is not an atomic
+//! at all upstream ([mpsc-top-3]), because in a *single*-consumer queue nothing races with it.
 //!
 //! Upstream warns that pulling in the real micron queue "would recurse into the allocator"
-//! (`mpsc_free.hpp:23`). The same constraint applies harder here: this crate *is* the allocator, so the
+//! ([mpsc-top-4]). The same constraint applies harder here: this crate *is* the allocator, so the
 //! queue must be a fixed array of cells with no heap, no `alloc`, and no dependency on anything that could
 //! allocate.
 //!
 //! ## Shape, and the widths that carry meaning
 //!
-//! Three fields, three cache lines, on purpose (`mpsc_free.hpp:58-61`). The struct is `#[repr(C)]` so the
+//! Three fields, three cache lines, on purpose ([mpsc-top-5]). The struct is `#[repr(C)]` so the
 //! declared order *is* the memory order, which upstream relies on and `repr(Rust)` does not promise:
 //!
 //! | field     | type                  | offset       | who writes it               |
@@ -24,7 +24,7 @@
 //! The separation is the whole reason the queue scales to many producers: if `tail` shared a line with the
 //! cells, every reservation CAS would invalidate the line a publishing producer is writing.
 //!
-//! The comment at `mpsc_free.hpp:59` ("a stalled producer must lose the compare exchange even after a full
+//! The comment at [mpsc-top-6] ("a stalled producer must lose the compare exchange even after a full
 //! turn of the cell tag") is why `tail` is `u64` while `seq` is `usize`: after a full ring turn the cell tag
 //! returns to a value a stale producer could still match, but `tail` has not come round, so its CAS fails.
 //! That argument needs `tail` to be at least as wide as the tag's wrap period. On riscv64 `usize` is 64 bits
@@ -76,8 +76,8 @@
 //!    arbitrate a role that `arena.rs` already establishes by thread ownership is a second source of truth
 //!    for the same fact.
 //! 3. **The owner check moves into this module.** The arena already knows which thread owns it
-//!    (`arena.hpp` reaches `inbox.pop` only from owner-thread reclaim paths at `:1427`, `:1454`, `:1471`,
-//!    `:1490`). A per-queue claim cannot verify *that* ownership anyway; it can only verify mutual exclusion,
+//!    (`arena.hpp` reaches `inbox.pop` only from owner-thread reclaim paths at [mpsc-top-7], [mpsc-top-7], [mpsc-top-7]
+//!    [mpsc-top-8]). A per-queue claim cannot verify *that* ownership anyway; it can only verify mutual exclusion
 //!    which is the weaker property and the one the `unsafe` boundary already forces someone to state.
 //!
 //! So the plain field stays, the `unsafe` boundary stays, and the enforcement is the documented calling
@@ -89,7 +89,7 @@
 //! No `probe()`-style public setter for `head`, `tail`, or a cell tag. A safe setter for those would let any
 //! thread from safe code move the ring into a state no `push`/`pop` sequence can produce, which throws away
 //! the only thing the plain `head` is buying. Upstream gets equivalent access through
-//! `friend struct __ins_probe` (`mpsc_free.hpp:47`) plus a test that reaches into private members; Rust has
+//! `friend struct __ins_probe` ([mpsc-top-9]) plus a test that reaches into private members; Rust has
 //! no `friend`, so the equivalent seam is this module's own `#[cfg(test)]` unit tests, which can see the
 //! private fields without any `pub` escape hatch. Tests that need to *fabricate* a stale tag rather than
 //! reach a field directly use the public protocol plus `unsafe` at the call site, so the invariant is
@@ -97,8 +97,8 @@
 //!
 //! ## Divergence note on backoff
 //!
-//! `micron::__spin_backoff` is **not available in this workspace**. It is called at `mpsc_free.hpp:116` and its
-//! header is included at `:29` (`<micron/bits/__backoff.hpp>`), but there is no micron include tree on disk —
+//! `micron::__spin_backoff` is **not available in this workspace**. It is called at [mpsc-top-10] and its
+//! header is included at [mpsc-top-11] (`<micron/bits/__backoff.hpp>`), but there is no micron include tree on disk —
 //! `fibmalloc-upstream-sam/external/` holds only `bbench` — and `grep` over the whole vendored tree finds the
 //! symbol nowhere except that one call site. The doubling shape and the cap in the private `spin_backoff` helper are
 //! therefore this port's invention,
@@ -106,7 +106,7 @@
 //! correctness is only that *some* delay exists between failed CAS attempts; the exact schedule is a
 //! performance question, and the correctness argument does not depend on it.
 
-// Per-module, not crate-wide, matching `region.rs:45` and `va.rs:27`: a module with no business being
+// Per-module, not crate-wide, matching [mpsc-top-12] and [mpsc-top-12]: a module with no business being
 // unsafe still fails the gate. The allow suppresses the lint only; every block below still carries its own
 // `SAFETY:` comment, which is the requirement the review actually checks.
 #![allow(
@@ -119,7 +119,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// One entry in an inbox: the address and extent of a block handed off by a freeing thread.
 ///
-/// `__mpsc_free_payload` (`mpsc_free.hpp:37-40`). Upstream pushes whatever `byte *` it holds without
+/// `__mpsc_free_payload` ([mpsc-top-13]). Upstream pushes whatever `byte *` it holds without
 /// narrowing it to a non-null type, so this keeps `Option` out and lets the null pointer stand for "nothing
 /// stored", field for field with `mpsc_free_payload`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,9 +130,9 @@ pub struct Payload {
     pub size: usize,
 }
 
-/// The per-slot sequence tag plus the payload behind it (`__cell`, `mpsc_free.hpp:53-56`).
+/// The per-slot sequence tag plus the payload behind it (`__cell`, [mpsc-top-14]).
 ///
-/// `seq` is `micron::atomic_token<usize>` at `mpsc_free.hpp:54`, i.e. a native-width atomic, not the
+/// `seq` is `micron::atomic_token<usize>` at [mpsc-top-15], i.e. a native-width atomic, not the
 /// fixed-width `u64` that `tail` uses. Each cell occupies a whole cache line so two producers landing on
 /// adjacent slots do not false-share.
 ///
@@ -146,7 +146,7 @@ struct Cell {
     payload: UnsafeCell<Payload>,
 }
 
-/// The producer reservation counter, alone on its cache line (`__tail`, `mpsc_free.hpp:60`).
+/// The producer reservation counter, alone on its cache line (`__tail`, [mpsc-top-16]).
 ///
 /// The newtype exists because alignment is a property of a type, not of a field: `#[repr(align(64))]` on a
 /// field is not Rust. Wrapping makes the padding a fact about the type, which `#[repr(C)]` on the queue then
@@ -154,7 +154,7 @@ struct Cell {
 #[repr(align(64))]
 struct Tail(AtomicU64);
 
-/// The consumer cursor, alone on its cache line (`__head`, `mpsc_free.hpp:61`).
+/// The consumer cursor, alone on its cache line (`__head`, [mpsc-top-17]).
 ///
 /// Plain `usize`, not an atomic, for the reason in the module docs. `UnsafeCell` is what licenses writing it
 /// through `&self`; it does not, on its own, make the write race-free.
@@ -163,14 +163,14 @@ struct Head(UnsafeCell<usize>);
 
 /// A bounded multi-producer / single-consumer queue of freed blocks.
 ///
-/// `__mpsc_free_queue<N>` (`mpsc_free.hpp:42-160`), with the same ring-index discipline: `tail` and `head`
+/// `__mpsc_free_queue<N>` ([mpsc-top-18]), with the same ring-index discipline: `tail` and `head`
 /// are monotonically increasing counts masked into the array, never reset, so the tag comparison works
-/// across wraparound (`mpsc_free.hpp:87`, `mpsc_free.hpp:105`).
+/// across wraparound ([mpsc-top-19], [mpsc-top-19]).
 ///
-/// `N` must be a power of two and at least 2, as upstream's `requires` clause states (`mpsc_free.hpp:43`).
+/// `N` must be a power of two and at least 2, as upstream's `requires` clause states ([mpsc-top-20]).
 /// Rust cannot reject a bad `const usize` at the type level on stable, so the constraint is asserted in
 /// [`MpscFreeQueue::new`] instead; a violation panics at the first call rather than silently mis-sizing the
-/// mask. The inbox instance upstream actually uses is `__mpsc_free_queue<64>` (`arena.hpp:84`).
+/// mask. The inbox instance upstream actually uses is `__mpsc_free_queue<64>` ([mpsc-top-21]).
 #[repr(C)]
 pub struct MpscFreeQueue<const N: usize> {
     cells: [Cell; N],
@@ -179,12 +179,12 @@ pub struct MpscFreeQueue<const N: usize> {
 }
 
 impl<const N: usize> MpscFreeQueue<N> {
-    /// `__capacity` (`mpsc_free.hpp:50`).
+    /// `__capacity` ([mpsc-top-22]).
     pub const CAPACITY: usize = N;
-    /// `__mask` (`mpsc_free.hpp:51`).
+    /// `__mask` ([mpsc-top-23]).
     const MASK: usize = N - 1;
 
-    /// `__mpsc_free_queue()` (`mpsc_free.hpp:64-69`): tag slot `i` with `i`, both counters at zero.
+    /// `__mpsc_free_queue()` ([mpsc-top-24]): tag slot `i` with `i`, both counters at zero.
     #[must_use]
     pub fn new() -> Self {
         assert!(N >= 2, "mpsc inbox needs at least two slots");
@@ -202,7 +202,7 @@ impl<const N: usize> MpscFreeQueue<N> {
         }
     }
 
-    /// `capacity()` (`mpsc_free.hpp:76-80`).
+    /// `capacity()` ([mpsc-new-1]).
     #[must_use]
     pub const fn capacity(&self) -> usize {
         Self::CAPACITY
@@ -210,14 +210,14 @@ impl<const N: usize> MpscFreeQueue<N> {
 
     /// Is the entry `distance` places past the consumer's cursor ready to be taken?
     ///
-    /// `ready_at` (`mpsc_free.hpp:82-88`).
+    /// `ready_at` ([mpsc-capacity-1]).
     ///
     /// The tag is compared against `pos + 1` because a producer publishes `tail + 1` when it reserves slot
-    /// `tail` (`mpsc_free.hpp:110`), so slot tag `t` holds the item whose absolute position was `t - 1`.
+    /// `tail` ([mpsc-capacity-2]), so slot tag `t` holds the item whose absolute position was `t - 1`.
     ///
     /// `distance` is added to an unbounded counter, so a large enough value wraps; upstream has the same
-    /// behaviour and consequence (`mpsc_free.hpp:86`), and every real caller passes a small lookahead
-    /// (`arena.hpp:1471`).
+    /// behaviour and consequence ([mpsc-capacity-3]), and every real caller passes a small lookahead
+    /// ([mpsc-capacity-4]).
     ///
     /// # Safety
     ///
@@ -230,14 +230,14 @@ impl<const N: usize> MpscFreeQueue<N> {
         // and this plain read is sequenced with respect to every other access to it.
         let head = unsafe { *self.head.0.get() };
         let pos = head.wrapping_add(distance);
-        // Relaxed, matching `mpsc_free.hpp:87`: a probe must not impose ordering the producer paths do not
+        // Relaxed, matching [mpsc-ready-at-1]: a probe must not impose ordering the producer paths do not
         // expect, and a false negative only means the caller retries.
         self.cells[pos & Self::MASK].seq.load(Ordering::Relaxed) == pos.wrapping_add(1)
     }
 
-    /// Cheap "is there anything at the cursor" test (`maybe_nonempty`, `mpsc_free.hpp:90-94`).
+    /// Cheap "is there anything at the cursor" test (`maybe_nonempty`, [mpsc-ready-at-2]).
     ///
-    /// This is what an owner thread polls before paying for a real pop (`arena.hpp:1490`).
+    /// This is what an owner thread polls before paying for a real pop ([mpsc-ready-at-3]).
     ///
     /// # Safety
     ///
@@ -249,11 +249,11 @@ impl<const N: usize> MpscFreeQueue<N> {
     }
 
     /// Offer a block to the owning thread. Returns `false` when the inbox is full
-    /// (`mpsc_free.hpp:113-114`).
+    /// ([mpsc-maybe-nonempty-1]).
     ///
-    /// `push` (`mpsc_free.hpp:96-119`). Safe to call from any number of threads at once: it touches only
+    /// `push` ([mpsc-maybe-nonempty-2]). Safe to call from any number of threads at once: it touches only
     /// `tail` and the cells, both atomic, and never `head`. This is the method a foreign thread reaches from
-    /// `arena.hpp:1337`.
+    /// [mpsc-maybe-nonempty-3].
     ///
     /// A null `ptr` is stored without complaint, exactly as upstream stores it. The queue has no notion of a
     /// reserved-but-unwritten slot leaking, and no ownership semantics at all: it moves addresses.
@@ -264,10 +264,10 @@ impl<const N: usize> MpscFreeQueue<N> {
             let cell = &self.cells[(tail as usize) & Self::MASK];
             let seq = cell.seq.load(Ordering::Acquire);
             // Unsigned wrap *is* the comparison, as upstream: `diff == 0` means the slot is free for this
-            // round, a wrapped-large `diff` means a consumer still owns it (mpsc_free.hpp:105, :113).
+            // round, a wrapped-large `diff` means a consumer still owns it ([mpsc-push-1], [mpsc-push-1]).
             let diff = seq.wrapping_sub(tail as usize);
             if diff == 0 {
-                // Relaxed on both sides, matching `mpsc_free.hpp:107`. The reservation carries no data; the
+                // Relaxed on both sides, matching [mpsc-push-2]. The reservation carries no data; the
                 // payload publish is ordered by the release store on `seq` below, and a failed CAS may be
                 // reordered freely because it changed nothing.
                 if self
@@ -283,7 +283,7 @@ impl<const N: usize> MpscFreeQueue<N> {
                     // exactly one accessor for the whole duration of the round.
                     unsafe { *cell.payload.get() = Payload { ptr, size } };
                     // The release that makes the payload write visible to a consumer whose acquire load of
-                    // the same tag returns `tail + 1` (`mpsc_free.hpp:110`).
+                    // the same tag returns `tail + 1` ([mpsc-push-3]).
                     cell.seq.store((tail + 1) as usize, Ordering::Release);
                     return true;
                 }
@@ -291,7 +291,7 @@ impl<const N: usize> MpscFreeQueue<N> {
                 // through to reload `tail` and follow the winner.
             } else if diff > (usize::MAX >> 1) {
                 // Negative `diff`, i.e. the slot is still owned by the consumer: the ring is full. Same
-                // half-open test as `mpsc_free.hpp:113` (`diff > (~usize{} >> 1)`).
+                // half-open test as [mpsc-push-4] (`diff > (~usize{} >> 1)`).
                 return false;
             }
             backoff = spin_backoff(backoff);
@@ -301,7 +301,7 @@ impl<const N: usize> MpscFreeQueue<N> {
 
     /// Take the next block, or `None` if the cursor has nothing published yet.
     ///
-    /// `pop` (`mpsc_free.hpp:121-132`).
+    /// `pop` ([mpsc-push-5]).
     ///
     /// # Safety
     ///
@@ -319,7 +319,7 @@ impl<const N: usize> MpscFreeQueue<N> {
         // with every other access to it.
         let head = unsafe { *self.head.0.get() };
         let cell = &self.cells[head & Self::MASK];
-        // Acquire, matching `mpsc_free.hpp:126`: pairs with the producer's release store so the payload
+        // Acquire, matching [mpsc-pop-1]: pairs with the producer's release store so the payload
         // write is visible before we read it.
         if cell.seq.load(Ordering::Acquire) != head + 1 {
             return None;
@@ -330,7 +330,7 @@ impl<const N: usize> MpscFreeQueue<N> {
         let out = unsafe { *cell.payload.get() };
         // Re-tag for the round that begins `CAPACITY` positions later: the next producer to claim this slot
         // will have `tail == head + N` and will look for `seq == tail`, i.e. `head + N`
-        // (`mpsc_free.hpp:129`). Release so the payload read above cannot sink past the hand-back and be
+        // ([mpsc-pop-2]). Release so the payload read above cannot sink past the hand-back and be
         // reordered against a producer's write.
         cell.seq.store(head + Self::CAPACITY, Ordering::Release);
         // SAFETY: consumer role, same argument as the read. The ordering matters and is upstream's: the
@@ -342,7 +342,7 @@ impl<const N: usize> MpscFreeQueue<N> {
 
     /// Pop everything currently published, in order, calling `f` with each block.
     ///
-    /// `drain` (`mpsc_free.hpp:148-159`). Returns the number of blocks handed to `f`, as upstream's `u32`.
+    /// `drain` ([mpsc-pop-3]). Returns the number of blocks handed to `f`, as upstream's `u32`.
     ///
     /// Stops at the first unpublished slot, so it can under-count when a producer has reserved but not yet
     /// published; [`MpscFreeQueue::drain_snapshot`] is the variant that waits.
@@ -371,11 +371,11 @@ impl<const N: usize> MpscFreeQueue<N> {
 
     /// Wait for every *reserved* slot to publish, then drain.
     ///
-    /// `drain_snapshot` (`mpsc_free.hpp:136-146`). This is the operation the comment at
-    /// `mpsc_free.hpp:134-135` exists for: a producer can reserve slot `k` and then be descheduled while a
+    /// `drain_snapshot` ([mpsc-drain-1]). This is the operation the comment at
+    /// [mpsc-drain-2] exists for: a producer can reserve slot `k` and then be descheduled while a
     /// later producer publishes slot `k + 1`. A plain `drain` stops at the gap and under-counts, which is
     /// dangerous when the caller is about to invalidate or re-grant an address that is still in flight
-    /// (`arena.hpp:1427`). So this snapshots `tail` with acquire and then waits for each slot in turn to
+    /// ([mpsc-drain-3]). So this snapshots `tail` with acquire and then waits for each slot in turn
     /// fill.
     ///
     /// Returns `false` if it gave up waiting (see below), leaving the remainder in the queue.
@@ -385,13 +385,13 @@ impl<const N: usize> MpscFreeQueue<N> {
     /// Consumer role, as for [`MpscFreeQueue::pop`], and `f` must not re-enter the queue, as in
     /// [`MpscFreeQueue::drain`].
     ///
-    /// **One deliberate divergence.** Upstream loops on `pop` forever (`mpsc_free.hpp:143`), so a producer
+    /// **One deliberate divergence.** Upstream loops on `pop` forever ([mpsc-drain-4]), so a producer
     /// that dies between reservation and publication hangs the owner thread permanently. This version gives
     /// up after a large bounded number of spins per slot and returns `false`. Under the protocol that branch
     /// is unreachable, because a reserved slot is always eventually published by the thread that reserved
     /// it; the bound exists so an implementation bug fails a test instead of wedging the board.
     pub unsafe fn drain_snapshot<F: FnMut(*mut u8, usize)>(&self, mut f: F) -> bool {
-        // Acquire, matching `mpsc_free.hpp:140`: reservations made before this point must not be missed.
+        // Acquire, matching [mpsc-drain-snapshot-1]: reservations made before this point must not be missed.
         let end = self.tail.0.load(Ordering::Acquire) as usize;
         let mut budget = Self::SPIN_BUDGET;
         loop {
@@ -435,8 +435,8 @@ impl<const N: usize> MpscFreeQueue<N> {
 
     /// Number of slots ever reserved. Callable from any thread, because `tail` is a real atomic.
     ///
-    /// Upstream keeps its own `pending` counter instead (`arena.hpp:85`, bumped at `:1376`, decremented at
-    /// `:1461`) because `pending` tracks blocks *awaiting reclaim* and the arena needs that number for its
+    /// Upstream keeps its own `pending` counter instead ([mpsc-consumed-1], bumped at [mpsc-consumed-1], decremented at
+    /// [mpsc-consumed-2]) because `pending` tracks blocks *awaiting reclaim* and the arena needs that number for its
     /// drain budget; `reserved` here is the queue's own monotone count. The cross-check that matters in
     /// `arena.rs` is that after a complete drain, `consumed() == reserved()` and `pending == 0`.
     #[must_use]
@@ -465,7 +465,7 @@ impl<const N: usize> core::fmt::Debug for MpscFreeQueue<N> {
 }
 
 // The queue must be reachable from threads that are not its owner; that is its entire purpose, and upstream
-// does exactly that at `arena.hpp:1337`. Every field here is either an atomic or an `UnsafeCell` whose
+// does exactly that at [mpsc-fmt-1]. Every field here is either an atomic or an `UnsafeCell` whose
 // access is restricted to one role by the consumer-only invariant in the module docs, which is what makes
 // `Sync` legitimate rather than a cast over a data race.
 //
@@ -484,7 +484,7 @@ unsafe impl<const N: usize> Sync for MpscFreeQueue<N> {}
 
 /// Exponential backoff for the reservation race.
 ///
-/// Stands in for `micron::__spin_backoff`, referenced at `mpsc_free.hpp:116`. **The upstream definition is
+/// Stands in for `micron::__spin_backoff`, referenced at [mpsc-fmt-2]. **The upstream definition is
 /// not available in this workspace**: there is no micron include tree on disk and that call site is the
 /// symbol's only appearance in the vendored source, so the doubling shape, the `spin_loop` body, and the cap
 /// below are this port's choice and must not be read as upstream's. No line range is cited for them because
@@ -504,7 +504,7 @@ fn spin_backoff(backoff: u32) -> u32 {
 mod tests {
     use super::*;
 
-    /// The performance argument for this queue is entirely the padding at `mpsc_free.hpp:58-61`, and it
+    /// The performance argument for this queue is entirely the padding at [mpsc-spin-backoff-1], and it
     /// degrades invisibly: if a refactor lets `tail` share a line with the cells, or `head` share one with
     /// `tail`, the queue still returns correct results, just slowly, and nothing else would ever notice. So
     /// the layout is asserted rather than commented. It has to live in this module, because the fields are
@@ -534,8 +534,8 @@ mod tests {
         );
     }
 
-    /// Width fidelity with upstream: `seq` is `atomic_token<usize>` (`mpsc_free.hpp:54`), `__tail` is
-    /// `atomic_token<u64>` (`:60`), `__head` is a plain `usize` (`:61`), and the payload is two native words.
+    /// Width fidelity with upstream: `seq` is `atomic_token<usize>` ([mpsc-three-fields-three-cache-1]), `__tail` is
+    /// `atomic_token<u64>` ([mpsc-three-fields-three-cache-2]), `__head` is a plain `usize` ([mpsc-three-fields-three-cache-2]), and the payload is two native words.
     #[test]
     fn field_widths_match_upstream() {
         assert_eq!(size_of::<usize>(), 8, "riscv64 is LP64");
@@ -552,12 +552,12 @@ mod tests {
     fn ctor_tags_are_the_slot_index() {
         let q = MpscFreeQueue::<8>::new();
         for (i, cell) in q.cells.iter().enumerate() {
-            assert_eq!(cell.seq.load(Ordering::Relaxed), i, "mpsc_free.hpp:67 stores i, not i + 1");
+            assert_eq!(cell.seq.load(Ordering::Relaxed), i, "[c315] stores i, not i + 1");
         }
     }
 
     /// A stale `tail` must lose the CAS even after the tags have come full circle, which is the property
-    /// `mpsc_free.hpp:59` states. Done by hand because the public protocol cannot reach this state: that is
+    /// [mpsc-ctor-tags-are-the-slot-i-1] states. Done by hand because the public protocol cannot reach this state: that is
     /// the point of the comment, and the reason there is no `probe()`.
     #[test]
     fn stale_tail_loses_even_after_a_full_lap() {

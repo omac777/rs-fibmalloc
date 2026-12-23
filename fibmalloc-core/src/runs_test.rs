@@ -211,7 +211,7 @@ fn index_finds_every_slot_and_rejects_the_gaps() {
 }
 
 /// A pointer *below* a run's first slot address must be rejected, not panic. Upstream computes
-/// `usize d = uintptr_t(p) - uintptr_t(address)` (`fib_runs.hpp:168`), so a below-address `p` wraps to a huge
+/// `usize d = uintptr_t(p) - uintptr_t(address)` ([runs_test-index-finds-every-slot-a-1]), so a below-address `p` wraps to a huge
 /// offset and the exact-offset test fails; the answer is -1. The port originally wrote that as a plain `-`,
 /// which panics on the same input in a debug build. Reachability through `extent` depends on `FIB_HEAD` being
 /// nonzero (see the deviation note on [`Run::index`]); these fixtures set `address` directly, so they pin the
@@ -571,7 +571,7 @@ fn the_batch_switch_agrees_with_config() {
 }
 
 /// The shipped profile has batching off, matching `FIBMALLOC_RUN_BATCH` defaulting to 0
-/// (`config_fib.hpp:56-58`). Gated on the feature so it asserts the default rather than being trivially true in a
+/// ([runs_test-the-batch-switch-agrees-1]). Gated on the feature so it asserts the default rather than being trivially true in a [runs_test-the-batch-switch-agrees--1]
 /// batch build; enabling the feature is legitimate, and then this test simply does not exist.
 #[cfg(not(feature = "run-batch"))]
 #[test]

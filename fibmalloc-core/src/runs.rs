@@ -17,16 +17,16 @@
 //!
 //! | field | declared | accessed | atomic here? |
 //! |---|---|---|---|
-//! | `__fib_run::live` | plain `u8[128]` | `atom::load` acquire `:161`, `atom::store` release `:299` | **yes** |
-//! | `__fib_window::start` | plain `u16[511]` | `atom::load` acquire `arena.hpp:670`, `atom::store` release `:347`, `:419` | **yes** |
-//! | `__fib_direct::live` | plain `bool` | 8 accesses: `atom::store` release `arena.hpp:627`, `:756`; `atom::load` acquire `:679`, `:1053`, `:1347`; plain read/write `:647`, `:725`, `:1522` | **yes**, see below |
+//! | `__fib_run::live` | plain `u8[128]` | `atom::load` acquire [runs-top-1], `atom::store` release [runs-top-1] | **yes** |
+//! | `__fib_window::start` | plain `u16[511]` | `atom::load` acquire [runs-top-2], `atom::store` release [runs-top-2], [runs-top-2] | **yes** |
+//! | `__fib_direct::live` | plain `bool` | 8 accesses: `atom::store` release [runs-top-3], [runs-top-3]; `atom::load` acquire [runs-top-3], [runs-top-3], [runs-top-3]; plain read/write [runs-top-3], [runs-top-3], [runs-top-3] | **yes**, see below |
 //! | `__fib_run::window` | plain pointer | no atomic access | no |
-//! | `__fib_lengths::requested` | plain `u16[128]` | `atom::store`/`load` `:121`, `:127` | member erased, see below |
+//! | `__fib_lengths::requested` | plain `u16[128]` | `atom::store`/`load` [runs-top-4], [runs-top-4] | member erased, see below |
 //! | `__fib_deferred::claimed` | plain `usize[128]` | none | member erased, see below |
 //!
 //! An earlier draft of this table listed `__fib_deferred::live`. That field does not exist: `live` belongs to
-//! `__fib_direct` (`:312`), and `__fib_deferred` (`:92-98`) has no such member. At the access sites the two are
-//! indistinguishable (`d.live` at `:756`, `d->live` at `:627`/`:1053`, `direct->live` at `:1347`), so the
+//! `__fib_direct` ([runs-top-5]), and `__fib_deferred` ([runs-top-5]) has no such member. At the access sites the two are
+//! indistinguishable (`d.live` at [runs-top-6], `d->live` at [runs-top-6]/[runs-top-6], `direct->live` at [runs-top-6]), so the
 //! question was answered by reading the struct definitions rather than the call sites.
 //!
 //! `live` and `start` become genuinely atomic at declaration. Both have cross-thread readers: `start` is the
@@ -34,8 +34,8 @@
 //! `extent()` reads to decide whether a pointer is still ours.
 //!
 //! `requested` and `claimed` are modelled as empty members. `__fib_lengths<Enabled>` is instantiated with
-//! `__default_redzone` (`:143`) and `__fib_claims<Scrub>` with the three on-free flags (`:97`), all false in
-//! this profile (`config_amd64.hpp:199-232`), so upstream's own compiler erases both through the empty-base
+//! `__default_redzone` ([runs-top-7]) and `__fib_claims<Scrub>` with the three on-free flags ([runs-top-7]), all false in
+//! this profile ([runs-top-8]), so upstream's own compiler erases both through the empty-base
 //! optimisation and the atomic accesses on `requested` live in code that is never emitted. Giving them real
 //! arrays would add 256 and 1024 bytes per run to model branches that cannot execute. Revisit if a switch is
 //! turned on; each type says so at its definition.
@@ -51,18 +51,18 @@
 //! sites need the acquire/release forms, which are one `fence r,rw` / `fence rw,w` each. So the owner-thread
 //! sites keep upstream's generated code and only the genuinely shared ones pay.
 //!
-//! Which sites are shared is what the call graph decides, and it is not all of them. `dedicated` (`:620`) and
-//! `__is_cached` (`:1518`) are behind an `owner == this` test, and `release` (`:716`) reaches the field only from
-//! `:725`/`:756` after its own guard at `:719`, so those run on the owning thread. Two do not:
-//! `__remote_push` (`:1335`), which `tapi.hpp:249` only calls when `owner != me`, making its acquire load a real
-//! cross-thread read; and `__containing_block` (`:1048`), which is `static` with no owner check anywhere in it,
-//! called from `malloc.hpp:376`, `:398` and `:662` on whatever thread happens to free. `extent` (`:675`) is
-//! itself unguarded but its two callers at `:1134` and `:1264` both test ownership first, so in the shipped
+//! Which sites are shared is what the call graph decides, and it is not all of them. `dedicated` ([runs-top-9])
+//! `__is_cached` ([runs-top-10]) are behind an `owner == this` test, and `release` ([runs-top-10]) reaches the field only from
+//! [runs-top-11]/[runs-top-11] after its own guard at [runs-top-11], so those run on the owning thread. Two do not:
+//! `__remote_push` ([runs-top-12]), which [runs-top-12] only calls when `owner != me`, making its acquire load a real
+//! cross-thread read; and `__containing_block` ([runs-top-13]), which is `static` with no owner check anywhere in it
+//! called from [runs-top-14], [runs-top-14] and [runs-top-14] on whatever thread happens to free. `extent` ([runs-top-14]) is
+//! itself unguarded but its two callers at [runs-top-15] and [runs-top-15] both test ownership first, so in the shipped
 //! configuration it is owner-thread too - worth rechecking if phase 4 adds a caller.
 //!
 //! # The size-class table is computed, not transcribed
 //!
-//! `__fib_classes_by_size` (`:19-42`) is a `constexpr` lambda, so its contents are a property of the algorithm
+//! `__fib_classes_by_size` ([runs-top-16]) is a `constexpr` lambda, so its contents are a property of the algorithm
 //! rather than a list to copy. It is reproduced as a `const fn` and the same two `static_assert`s are enforced
 //! at compile time. The values come out at build time, which is also what makes `Window::new` free of a
 //! runtime initialiser.
@@ -88,7 +88,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicUsize, Ordering}
 /// `__fib_max_run`/`__fib_direct_limit` are already in `config` (`FIB_MAX_RUN`, `FIB_DIRECT_LIMIT`).
 pub use crate::config::{FIB_DIRECT_LIMIT, FIB_MAX_RUN};
 
-/// One entry of the size-to-class table: `struct entry { u8 cls, magazine; }` (`:21-23`).
+/// One entry of the size-to-class table: `struct entry { u8 cls, magazine; }` ([runs-top-17]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ClassEntry {
     /// Slot size in 32-byte units, `capacity / 32`.
@@ -98,17 +98,17 @@ pub struct ClassEntry {
 }
 
 /// The distinct-capacity count, `result.count` from the same lambda. Upstream uses it as the array length of
-/// the arena's magazine pile (`arena.hpp:78`), so it is a size, not a max index: 25 distinct capacities.
+/// the arena's magazine pile ([runs-top-18]), so it is a size, not a max index: 25 distinct capacities.
 pub const CLASS_MAGAZINES: usize = class_count();
 
-/// `__fib_classes_by_size` (`:19-42`), the whole table.
+/// `__fib_classes_by_size` ([runs-top-19]), the whole table.
 ///
 /// Two-phase rounding. A request `n` up to 512 bytes gets capacity exactly `n` rounded up to 32. Above 512 it
 /// jumps to the next of nine fixed sizes (`576, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096`), which is the
 /// part that matters for the port: 544 becomes 576, not 544. The gap between the two regimes is why a
 /// 512-byte allocation and a 544-byte allocation land in classes 16 and 18 rather than 16 and 17.
 pub const fn classes_by_size() -> [ClassEntry; CLASS_TABLE_ENTRIES] {
-    // The nine medium capacities, `medium[]` at `:29`. An inline `const` rather than a module `static`, because
+    // The nine medium capacities, `medium[]` at [runs-classes-by-size-1]. An inline `const` rather than a module `static`, because
     // indexing a `static` from a `const fn` is what the surrounding table needs to stay constant-evaluable.
     const MEDIUM: [usize; 9] = [576, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096];
     let mut out = [ClassEntry { cls: 0, magazine: 0 }; CLASS_TABLE_ENTRIES];
@@ -129,7 +129,7 @@ pub const fn classes_by_size() -> [ClassEntry; CLASS_TABLE_ENTRIES] {
         }
         let cls = (capacity / 32) as u8;
         // A new distinct capacity increments the count *before* being recorded, so the first entry is index 0
-        // and `count` ends as the number of distinct values. `:38` is `if (!i || prev.cls != cls)`.
+        // and `count` ends as the number of distinct values. [runs-classes-by-size-2] is `if (!i || prev.cls != cls)`.
         if i == 0 || out[i - 1].cls != cls {
             count += 1;
         }
@@ -150,7 +150,7 @@ const fn class_count() -> usize {
 /// `__fib_classes_by_size.entries` as a value, so callers index it the way C++ does.
 pub static CLASSES_BY_SIZE: [ClassEntry; CLASS_TABLE_ENTRIES] = classes_by_size();
 
-// Upstream's two static_asserts, `:44-50` and `:52-59`, as compile-time checks.
+// Upstream's two static_asserts, [runs-class-count-1] and [runs-class-count-1], as compile-time checks.
 //
 // The first is the interesting one and it is a real constraint on the rounding rule, not a sanity check: for
 // every sub-page size, the waste of rounding up to the class must not exceed half the request plus 31 bytes.
@@ -169,25 +169,25 @@ const _: () = {
     }
 };
 // The second compares the table against `__fib_class_demand`, which defaults to an empty list
-// (`config_fib.hpp:70-73`), so the loop body never runs and the assert holds trivially here. Kept because it
+// ([runs-class-count-2]), so the loop body never runs and the assert holds trivially here. Kept because it
 // documents that a FIBMALLOC_CLASS_DEMAND-style profile option exists and would need porting with it.
 
-/// Class count, `__fib_classes` (`config_fib.hpp:86`). One more than the number of slot sizes, because
+/// Class count, `__fib_classes` ([runs-class-count-3]). One more than the number of slot sizes, because
 /// class 0 is the unused sentinel.
 pub const FIB_CLASSES: usize = crate::config::FIB_CLASSES;
 
-/// Size in bytes of a class. `capacity = cls * 32` (`:37` inverted).
+/// Size in bytes of a class. `capacity = cls * 32` ([runs-class-count-4] inverted).
 pub const fn class_bytes(cls: u8) -> usize {
     cls as usize * 32
 }
 
-/// `__fib_tier` (`:316-320`).
+/// `__fib_tier` ([runs-class-bytes-1]).
 ///
 /// The comparisons are asymmetric and that is not a typo: `n <= small`, `n < medium`, `n <= large`,
 /// `n <= huge`. So 4096 is tier 2 (large) and 32768 is tier 2 while 32769 is tier 3. Reading it as four
 /// uniform `<=` puts a page-sized allocation one tier off.
 ///
-/// Note how arena calls it. `new_small` uses `__fib_tier(r->capacity - 1)` (`arena.hpp:449`), not the capacity
+/// Note how arena calls it. `new_small` uses `__fib_tier(r->capacity - 1)` ([runs-class-bytes-2]), not the capacity
 /// itself, so a 4096-byte run is tier *1*, not the 2 this function returns for 4096. The `- 1` is what makes the
 /// tiers mean "largest request that fits" rather than "capacity", and it only changes the answer exactly at
 /// 4096, which is easy to miss in either direction. Phase 4 has to keep it.
@@ -205,33 +205,33 @@ pub const fn tier(n: usize) -> u8 {
     }
 }
 
-/// Per-slot requested lengths, `__fib_lengths<true>` (`:115-129`).
+/// Per-slot requested lengths, `__fib_lengths<true>` ([runs-tier-1]).
 ///
 /// Instantiated from `__default_redzone`, which is false in this profile, so upstream erases the whole member
 /// through the empty-base optimisation and `capacity` is returned instead. Modelled as the zero-sized case
 /// that is actually compiled, with the enabled form left as the comment below rather than 256 bytes of dead
 /// array per run. If redzones are ever enabled this becomes `[AtomicU16; RUN_SLOTS]`: upstream uses
-/// `atom::store(release)`/`atom::load(acquire)` on `requested[]` (`:121`, `:127`) while declaring it plain
+/// `atom::store(release)`/`atom::load(acquire)` on `requested[]` ([runs-tier-2], [runs-tier-2]) while declaring it plain
 /// `u16[128]`, so the atomicity belongs to the storage and not only to the access.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Lengths;
 
 impl Lengths {
-    /// `get(slot, capacity)` (`:108-112` / `:124-128`). Without redzones the capacity *is* the length.
+    /// `get(slot, capacity)` ([runs-tier-3] / [runs-tier-3]). Without redzones the capacity *is* the length.
     pub fn get(&self, _slot: usize, capacity: usize) -> usize {
         capacity
     }
 
-    /// `put(slot, n)` (`:103-106` / `:118-122`). No-op in the erased form.
+    /// `put(slot, n)` ([runs-get-1] / [runs-get-1]). No-op in the erased form.
     pub fn put(&mut self, _slot: usize, _n: usize) {}
 }
 
-/// Retire-tracking side of a run or direct allocation, `__fib_deferred` (`:92-98`).
+/// Retire-tracking side of a run or direct allocation, `__fib_deferred` ([runs-put-1]).
 ///
 /// `ready`/`retire` are counters that advance across epoch boundaries; `stride` here is the deferred-object
 /// stride, a different quantity from `Run::stride`, which is why it keeps its own name rather than sharing.
 /// There is deliberately no `live` field: upstream has none. The `live` that arena reaches with atomics lives on
-/// `__fib_direct` (`:312`), a separate struct that merely embeds one of these.
+/// `__fib_direct` ([runs-put-2]), a separate struct that merely embeds one of these.
 #[derive(Debug)]
 pub struct Deferred {
     /// Intrusive next, forming the arena's deferred list. `next`.
@@ -244,12 +244,12 @@ pub struct Deferred {
     pub retire: [u64; 2],
     /// `stride`: byte stride of the deferred objects.
     pub stride: u16,
-    /// Claimed sizes, `__fib_claims<...>` (`:63-90`). Enabled when zero/poison/full-on-free is on; all three
-    /// default off (`config_amd64.hpp:199-223`), so this is the empty form, like `Lengths`.
+    /// Claimed sizes, `__fib_claims<...>` ([runs-put-3]). Enabled when zero/poison/full-on-free is on; all three
+    /// default off ([runs-put-4]), so this is the empty form, like `Lengths`.
     pub claimed: Claims,
 }
 
-/// `__fib_claims<Scrub>` (`:63-90`). Same erased-instantiation story as [`Lengths`]: all three enabling config
+/// `__fib_claims<Scrub>` ([runs-put-5]). Same erased-instantiation story as [`Lengths`]: all three enabling config
 /// flags default off, so upstream's `[[no_unique_address]]` member is empty.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Claims;
@@ -284,7 +284,7 @@ impl Default for Deferred {
     }
 }
 
-/// A slab of same-sized slots carved from a window, `__fib_run` (`:131-175`).
+/// A slab of same-sized slots carved from a window, `__fib_run` ([runs-default-1]).
 ///
 /// Field order follows the C++ so the phase-7 offset inspector can compare like with like. The `u8`/`u16`
 /// groups stay adjacent for the same reason.
@@ -372,7 +372,7 @@ impl Run {
         }
     }
 
-    /// `allowed(word)` (`:145-150`): the slots that exist in a given 64-bit word.
+    /// `allowed(word)` ([runs-new-1]): the slots that exist in a given 64-bit word.
     ///
     /// Upstream computes `int(slots) - int(word * 64)` as a *signed* value and branches on `n >= 64`, `n > 0`,
     /// else 0. The signedness is load-bearing: with unsigned arithmetic, a word beyond the end wraps to a huge
@@ -389,17 +389,17 @@ impl Run {
         }
     }
 
-    /// `unused(word)` (`:152-156`).
+    /// `unused(word)` ([runs-allowed-1]).
     pub fn unused(&self, word: usize) -> u64 {
         self.vacant_bits[word]
     }
 
-    /// `has(slot)` (`:158-162`). An acquire load, paired with the release store in [`Run::set`].
+    /// `has(slot)` ([runs-unused-1]). An acquire load, paired with the release store in [`Run::set`].
     pub fn has(&self, slot: usize) -> bool {
         self.live[slot].load(Ordering::Acquire) != 0
     }
 
-    /// `set(slot, on)` (`:296-306`).
+    /// `set(slot, on)` ([runs-has-1]).
     ///
     /// Returns whether the window became empty, which is what triggers a trim.
     ///
@@ -424,7 +424,7 @@ impl Run {
         window.live_objects.fetch_sub(1, Ordering::Relaxed) - 1 == 0
     }
 
-    /// `index(p)` (`:166-174`): which slot does this pointer belong to, or -1.
+    /// `index(p)` ([runs-set-1]): which slot does this pointer belong to, or -1.
     ///
     /// Division-free: `(d >> 5) * reciprocal >> 16` approximates `d / stride`. The approximation rounds down,
     /// which is why the exact test `slot * stride == d` follows. Both parts are required; the C++ comment says
@@ -438,7 +438,7 @@ impl Run {
     /// # Deviation
     ///
     /// **Wrapping subtraction, matching the C++ rather than the Rust default.** Upstream computes
-    /// `usize d = uintptr_t(p) - uintptr_t(address)` (`fib_runs.hpp:168`), which is *unsigned* pointer
+    /// `usize d = uintptr_t(p) - uintptr_t(address)` ([runs-set-2]), which is *unsigned* pointer
     /// difference: a `p` below `address` wraps to a huge value and the `slot * stride == d` test then fails,
     /// returning -1. A plain Rust `-` on `usize` panics on that same input in a debug build instead.
     ///
@@ -456,7 +456,7 @@ impl Run {
     /// assertion profile for its answer. A corrupt `start[]` marker or a caller that hands in an arbitrary
     /// pointer is the other route to it, and neither should crash `__size_of_alloc`.
     pub fn index(&self, p: *const u8) -> i32 {
-        // `:168`. Wrapping, per the deviation note: the C++ unsigned difference is the behaviour being kept.
+        // [runs-index-1]. Wrapping, per the deviation note: the C++ unsigned difference is the behaviour being kept.
         let d = (p as usize).wrapping_sub(self.address as usize);
         let slot = (((d >> 5) as u32).wrapping_mul(self.reciprocal) >> 16) as usize;
         if slot < self.slots as usize && slot * self.stride as usize == d {
@@ -473,7 +473,7 @@ impl Default for Run {
     }
 }
 
-/// A sheet's worth of runs plus the buddy tree that allocates them, `__fib_window` (`:284-294`).
+/// A sheet's worth of runs plus the buddy tree that allocates them, `__fib_window` ([runs-default-2]).
 ///
 /// Inherits what this port calls [`Region`], which is how upstream writes it too (`: __fib_region`). Kept as a
 /// field rather than a superclass: Rust has no inheritance, and composition makes the `region.direct` tag that
@@ -498,8 +498,8 @@ pub struct Window {
     /// Which run owns each page, 1-based, 0 for none. `start[__fib_units]`.
     ///
     /// Atomic at declaration. Upstream declares plain `u16[__fib_units]` and then reads it with
-    /// `atom::load(acquire)` in `run_at` (`arena.hpp:670`) and writes it with `atom::store(release)` at
-    /// `:347` and `:419`, from `publish_run` and `reclaim` respectively. A `free` on one thread consults this
+    /// `atom::load(acquire)` in `run_at` ([runs-default-3]) and writes it with `atom::store(release)` at
+    /// [runs-default-4] and [runs-default-4], from `publish_run` and `reclaim` respectively. A `free` on one thread consults this
     /// map while another thread is publishing a run into it, so the access is genuinely concurrent and the
     /// field has to be real atomic storage, not plain `u16` reached through an atomic intrinsic.
     pub start: [AtomicU16; FIB_UNITS],
@@ -550,7 +550,7 @@ impl Default for Window {
     }
 }
 
-/// A large allocation that gets its own range rather than a window, `__fib_direct` (`:308-314`).
+/// A large allocation that gets its own range rather than a window, `__fib_direct` ([runs-default-5]).
 #[derive(Debug)]
 pub struct Direct {
     /// Inherited region, with `region.direct` set. `__fib_region` base class.
@@ -569,10 +569,10 @@ pub struct Direct {
     /// is the same instruction sequence, so fidelity here costs nothing.
     ///
     /// Ordering at each site, so phase 4 does not have to re-derive it: `dedicated` release-store on adoption
-    /// (`:627`) and plain write on fresh allocation (`:647`, Relaxed - no other thread can see the object yet);
-    /// `release` release-store (`:756`); `extent` acquire-load (`:679`), `__containing_block` acquire-load
-    /// (`:1053`, cross-thread), `__remote_push` acquire-load (`:1347`, cross-thread); `release` plain read
-    /// (`:725`) and `__is_cached` plain read (`:1522`), both owner-thread, so Relaxed.
+    /// ([runs-default-6]) and plain write on fresh allocation ([runs-default-6], Relaxed - no other thread can see the object yet);
+    /// `release` release-store ([runs-default-7]); `extent` acquire-load ([runs-default-7]), `__containing_block` acquire-load
+    /// ([runs-default-8], cross-thread), `__remote_push` acquire-load ([runs-default-8], cross-thread); `release` plain read
+    /// ([runs-default-9]) and `__is_cached` plain read ([runs-default-9]), both owner-thread, so Relaxed.
     pub live: AtomicBool,
     /// Temporal reuse eligible. `temporal`.
     pub temporal: bool,
@@ -580,7 +580,7 @@ pub struct Direct {
     pub deferred: Deferred,
 }
 
-/// A slot parked for reuse: pointer, owning run, slot number. `__fib_cached_slot` (`:179-183`).
+/// A slot parked for reuse: pointer, owning run, slot number. `__fib_cached_slot` ([runs-default-10]).
 ///
 /// `Copy`, because it is three machine words with no ownership, exactly as upstream treats it (it is passed and
 /// returned by value, and `slots[count++] = { p, &r, slot }` assigns it directly).
@@ -606,10 +606,10 @@ pub struct CachedSlot {
 // under which lock - that is arena's design, phase 4. Adding them here would be asserting a sharing rule this
 // module has not established, and a wrong `Sync` is exactly the kind of claim that cannot be taken back later.
 
-/// The non-batching cached-slot pile, `__fib_magazine<false>` (`:187-230`).
+/// The non-batching cached-slot pile, `__fib_magazine<false>` ([runs-default-11]).
 ///
 /// A 48-deep LIFO stack. This is what the shipped profile compiles to, since `__fib_run_batch` defaults to 0
-/// (`config_fib.hpp:56-58`).
+/// ([runs-default-12]).
 #[derive(Debug)]
 pub struct StackMagazine {
     /// Cached slots, most recently returned last. `slots`.
@@ -618,7 +618,7 @@ pub struct StackMagazine {
     count: usize,
 }
 
-/// The batching cached-slot pile, `__fib_magazine<true>` (`:232-282`).
+/// The batching cached-slot pile, `__fib_magazine<true>` ([runs-default-13]).
 ///
 /// Not a smaller stack: it holds one 64-slot word of one run, as three machine words instead of an array of
 /// 48 triples. Slots are reconstructed from the run's base and stride on `take`, which is what makes the
@@ -633,7 +633,7 @@ pub struct BatchMagazine {
     word: usize,
 }
 
-/// The magazine arena actually uses: `__fib_magazine<__fib_run_batch>` (`arena.hpp:78`).
+/// The magazine arena actually uses: `__fib_magazine<__fib_run_batch>` ([runs-default-14]).
 ///
 /// Upstream picks between two structurally different specialisations with a compile-time boolean. The Rust
 /// equivalent of a preprocessor define is a build flag, so the selection is a cargo feature and this alias names
@@ -668,12 +668,12 @@ impl StackMagazine {
         }
     }
 
-    /// `empty()` (`:200-202`).
+    /// `empty()` ([runs-new-2]).
     pub fn empty(&self) -> bool {
         self.count == 0
     }
 
-    /// `put(p, r, slot)` (`:192-198`). False when the pile is full, which is the only refusal this form has.
+    /// `put(p, r, slot)` ([runs-empty-1]). False when the pile is full, which is the only refusal this form has.
     pub fn put(&mut self, p: *mut u8, r: &Run, slot: usize) -> bool {
         if self.count == MAGAZINE_DEPTH {
             return false;
@@ -683,7 +683,7 @@ impl StackMagazine {
         true
     }
 
-    /// `take()` (`:206-210`).
+    /// `take()` ([runs-put-6]).
     ///
     /// Underflow on an empty pile is a logic error upstream shares (`slots[--count]` on an unsigned `count`), so
     /// it is asserted rather than papered over: returning a dangling placeholder would corrupt the free path far
@@ -694,12 +694,12 @@ impl StackMagazine {
         self.slots[self.count]
     }
 
-    /// `refill(r, word, rest)` (`:212-216`): hand the word's vacancy back to the run and cache nothing.
+    /// `refill(r, word, rest)` ([runs-take-1]): hand the word's vacancy back to the run and cache nothing.
     pub fn refill(&mut self, r: &mut Run, word: usize, rest: u64) {
         r.vacant_bits[word] = rest;
     }
 
-    /// `evict(inside)` (`:218-229`).
+    /// `evict(inside)` ([runs-refill-1]).
     ///
     /// `inside` picks the runs being reclaimed, upstream as a lambda over `__fib_run *`, here over `NonNull<Run>`
     /// so it can close over a window without a lifetime argument.
@@ -743,12 +743,12 @@ impl BatchMagazine {
         Self { run: None, bits: 0, word: 0 }
     }
 
-    /// `empty()` (`:247-251`): no cached bits, regardless of whether a run is named.
+    /// `empty()` ([runs-new-3]): no cached bits, regardless of whether a run is named.
     pub fn empty(&self) -> bool {
         self.bits == 0
     }
 
-    /// `put(p, r, slot)` (`:237-245`).
+    /// `put(p, r, slot)` ([runs-empty-2]).
     ///
     /// The pointer argument is unused: batch slots are recomputed in [`BatchMagazine::take`]. That is what lets
     /// 64 slots cost one word rather than 64 pointers.
@@ -766,7 +766,7 @@ impl BatchMagazine {
         true
     }
 
-    /// `take()` (`:253-259`).
+    /// `take()` ([runs-put-7]).
     pub fn take(&mut self) -> CachedSlot {
         // Upstream calls `micron::countr_zero` unguarded after checking `empty()`. Asserted, because a zero
         // would put `slot` a whole word past the run's slots.
@@ -776,7 +776,7 @@ impl BatchMagazine {
         let slot = self.bits.trailing_zeros() as usize + 64 * self.word;
         self.bits &= self.bits - 1;
         // SAFETY: reads `address` and `stride` from the held run, exactly as `run->address + usize(slot) *
-        // run->stride` does at `:258`. Soundness is `__fib_magazine`'s own invariant, established in phase 4:
+        // run->stride does at [runs-take-2]. Soundness is __fib_magazine's own invariant, established in phase 4:
         // a run enters a magazine only through arena's put/refill, and evict clears the entry before the run can
         // be reclaimed. It is also why this returns a raw pointer instead of a borrow tied to the run. Both
         // fields are only read, so `as_ref` is sufficient and does not claim unique access.
@@ -784,7 +784,7 @@ impl BatchMagazine {
         CachedSlot { ptr: ((r.address as usize) + slot * r.stride as usize) as *mut u8, run, slot }
     }
 
-    /// `refill(r, word, rest)` (`:261-270`).
+    /// `refill(r, word, rest)` ([runs-take-3]).
     ///
     /// From empty, the magazine adopts the whole word: it charges `used` by the popcount and clears the run's
     /// bits, because ownership moves here. While it already holds bits, this is the same plain write-back the
@@ -801,7 +801,7 @@ impl BatchMagazine {
         }
     }
 
-    /// `evict(inside)` (`:272-281`).
+    /// `evict(inside)` ([runs-refill-2]).
     pub fn evict(&mut self, inside: impl Fn(NonNull<Run>) -> bool) {
         if self.bits == 0 {
             return;
@@ -826,13 +826,13 @@ impl Default for BatchMagazine {
     }
 }
 
-/// Bytes of header before the first user slot, `__fib_head` (`:17`). Re-exported so `runs.rs` consumers
+/// Bytes of header before the first user slot, `__fib_head` ([runs-default-15]). Re-exported so `runs.rs` consumers
 /// need not reach into `config` for it.
 pub const HEAD: usize = FIB_HEAD;
-/// Redzone bytes, `__fib_rz` (`:16`). Zero in this profile.
+/// Redzone bytes, `__fib_rz` ([runs-default-16]). Zero in this profile.
 pub const RZ: usize = FIB_RZ;
 
-/// Slot stride for a class, from `new_small` (`arena.hpp:435`).
+/// Slot stride for a class, from `new_small` ([runs-default-17]).
 ///
 /// `((cls*32 + head + rz + 31) / 32) * 32`, i.e. capacity plus header rounded up to a 32-byte multiple. The
 /// outer multiply is the rounding; no further alignment step is applied because there is none upstream. Lives
@@ -842,7 +842,7 @@ pub const fn stride_for(cls: u8) -> usize {
     (class_bytes(cls) + FIB_HEAD + FIB_RZ).div_ceil(32) * 32
 }
 
-/// Reciprocal multiplier for division-free slot indexing, from `arena.hpp:445`.
+/// Reciprocal multiplier for division-free slot indexing, from [runs-stride-for-1].
 ///
 /// `(65536 + stride/32 - 1) / (stride/32)`, the ceiling of 65536 over the 32-byte stride units. A stride of 0
 /// would divide by zero, and upstream never reaches it: only `new_small` computes this, and that path always

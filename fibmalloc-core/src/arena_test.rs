@@ -20,7 +20,7 @@ use crate::topology::RANK_COUNT;
 
 /// A `NonNull<Run>` that is never dereferenced. Every use in this file either stores it or compares it, which
 /// is inside [`remember_hint`]'s contract: its `r` clause bites only when a hint is later *followed*
-/// (`__hint_pop` dereferences at `:1016`), and nothing here follows one.
+/// (`__hint_pop` dereferences at [arena_test-top-1]), and nothing here follows one.
 fn run_sentinel() -> NonNull<Run> {
     NonNull::<Run>::dangling()
 }
@@ -28,7 +28,7 @@ fn run_sentinel() -> NonNull<Run> {
 /// The pages in one window: `__sheet_align / __fib_unit`, i.e. 2 MiB / 4 KiB = 512.
 const PAGES_PER_WINDOW: usize = SHEET_ALIGN / FIB_UNIT;
 
-/// The low byte of the golden-ratio multiplier in `:68`. Derived here from the literal rather than typed as a
+/// The low byte of the golden-ratio multiplier in [arena_test-run-sentinel-1]. Derived here from the literal rather than typed as a
 /// magic number, so a change to the hash is visible as a change in this constant instead of a silent failure.
 const WINDOW_SLOT_STRIDE: usize = (0x9e37_79b9usize) & 0xff;
 
@@ -37,13 +37,13 @@ fn measured_layout() {
     // The four `#[repr(C)]` types U1 owns, and the two derived tables. Values are the ones the const guards at
     // the foot of arena.rs pin; restated as runtime asserts so a failure names the type instead of only the
     // line, and so `--nocapture` runs leave a record of this profile's sizes.
-    assert_eq!(size_of::<RunHint>(), 16, "run_hint: uintptr tag + run pointer (arena.hpp:55-58)");
+    assert_eq!(size_of::<RunHint>(), 16, "run_hint: uintptr tag + run pointer ([c25])");
     assert_eq!(align_of::<RunHint>(), 8, "the alignas(64) is on the array, not the element");
-    assert_eq!(size_of::<HintTable>(), 4096, "256 * 16, arena.hpp:61");
+    assert_eq!(size_of::<HintTable>(), 4096, "256 * 16, [c26]");
     assert_eq!(align_of::<HintTable>(), 64, "alignas(64) on the declarator");
-    assert_eq!(size_of::<HotSlot>(), 24, "last_slot: 8 + 8 + 4 + 1 padded to 8 (arena.hpp:48-53)");
+    assert_eq!(size_of::<HotSlot>(), 24, "last_slot: 8 + 8 + 4 + 1 padded to 8 ([c27])");
     assert_eq!(align_of::<HotSlot>(), 8);
-    assert_eq!(size_of::<Chunk>(), 16, "__chunk<byte>: ptr + len (kmemory.hpp:22)");
+    assert_eq!(size_of::<Chunk>(), 16, "__chunk<byte>: ptr + len ([c28])");
     assert_eq!(
         align_of::<Chunk>(),
         16,
@@ -77,7 +77,7 @@ fn measured_layout() {
 
 #[test]
 fn hint_index_golden_values() {
-    // Measured with an independent re-implementation of arena.hpp:63-69, not by evaluating hint_index against
+    // Measured with an independent re-implementation of [arena_test-hint-index-golden-values-1], not by evaluating hint_index against
     // itself. Each row is (page, expected slot) and the reason the row is interesting.
     let golden: &[(usize, u32)] = &[
         (0, 0), // window 0, page 0: the empty mix leaves the low bits alone
@@ -99,7 +99,7 @@ fn hint_index_golden_values() {
         assert_eq!(hint_index(page), want, "page {page} (window {})", page / PAGES_PER_WINDOW);
     }
 
-    // The same slots from the byte addresses a caller would actually pass, i.e. the division at `:74` folded
+    // The same slots from the byte addresses a caller would actually pass, i.e. the division at [arena_test-hint-index-golden-values-2] folded
     // in. 0x200000 is the first sheet-aligned window base at this profile.
     for &(addr, page, want) in
         &[(0x200000usize, 512, 185), (0x203000, 515, 186), (0x400000, 1024, 114)]
@@ -122,7 +122,7 @@ fn hint_index_maps_window_zero_identically() {
 
 #[test]
 fn hint_index_spreads_windows_but_would_not_without_the_mix() {
-    // The C++ comment at `:66` states the purpose of the multiply: "provisioned runs often start at the same
+    // The C++ comment at [arena_test-hint-index-spreads-windo-1] states the purpose of the multiply: "provisioned runs often start at the same
     // offset". Both halves of that claim are testable, and the negative half is the one that would otherwise
     // go unnoticed: if `window` were dropped the function would still look reasonable and still pass every
     // single-window test.
@@ -173,7 +173,7 @@ fn hint_index_spreads_windows_but_would_not_without_the_mix() {
 
 #[test]
 fn remember_hint_stores_page_plus_one() {
-    // `:74`-`:75`: `hints[hint_index(page)] = { page + 1, r }`. The tag is the *allocation's* page plus one -
+    // [arena_test-remember-hint-stores-pag-1]: `hints[hint_index(page)] = { page + 1, r }`. The tag is the *allocation's* page plus one
     // not the window base, not a run address, not a timestamp. A real buffer backs `p` so the live-pointer
     // clause of the contract is actually satisfied rather than asserted.
     let mut table = HintTable::new();
@@ -198,7 +198,7 @@ fn remember_hint_stores_page_plus_one() {
     // this test depends on, and it is visible in the two-line body of the function.
     unsafe { remember_hint(&mut table, (page * FIB_UNIT) as *const u8, r) };
     let got = table.peek(hint_index(page) as usize);
-    assert_eq!(got.tag, page + 1, "tag is page + 1 (`:75`)");
+    assert_eq!(got.tag, page + 1, "tag is page + 1 (`[c29]`)");
     assert_eq!(got.run, Some(r));
 
     // A null `p` is the documented hazard, and it does *not* fault - which is precisely why the contract is on
@@ -212,14 +212,14 @@ fn remember_hint_stores_page_plus_one() {
     };
     assert_eq!(null_tag, 1, "a null p yields tag 1 in slot 0, not an error");
 
-    // Distinctness of the `+ 1`: an empty entry is tag 0 (`:56`), so a page-0 allocation must not look empty.
+    // Distinctness of the `+ 1`: an empty entry is tag 0 ([arena_test-remember-hint-stores-pag-2]), so a page-0 allocation must not look empty.
     assert_eq!(RunHint::EMPTY.tag, 0);
     assert_ne!(null_tag, RunHint::EMPTY.tag, "page 0 is distinguishable from empty");
 }
 
 #[test]
 fn remember_hint_overwrites_and_clears_in_place() {
-    // `release_run` clears by assigning `{}` to the bound reference (`:412`-`:413`), so the table must allow an
+    // `release_run` clears by assigning `{}` to the bound reference ([arena_test-remember-hint-overwrites-1]), so the table must allow an
     // in-place clear through the same accessor `remember_hint` writes through. Two writes to one slot, then a
     // clear, all without replacing the table.
     let mut table = HintTable::new();
@@ -237,7 +237,7 @@ fn remember_hint_overwrites_and_clears_in_place() {
     table.slot(slot).run = None;
     assert_eq!(table.peek(slot), RunHint::EMPTY, "clearable through the borrowed slot");
 
-    // Every slot starts empty: `hints[hint_count]{}` (`:61`).
+    // Every slot starts empty: `hints[hint_count]{}` ([arena_test-remember-hint-overwrites-2]).
     let fresh = HintTable::new();
     for i in 0..HINT_COUNT {
         assert_eq!(fresh.peek(i), RunHint::EMPTY, "slot {i}");
@@ -246,21 +246,21 @@ fn remember_hint_overwrites_and_clears_in_place() {
 
 #[test]
 fn fresh_state_matches_the_cpp_initialisers() {
-    // `:26`-`:87`, field by field. Three of these are non-zero and the whole point of the test is that they
+    // [arena_test-fresh-state-matches-the-1], field by field. Three of these are non-zero and the whole point of the test is that they [arena_test-fresh-state-matches-the--1]
     // stay non-zero: a later "tidy up" of the initialisers would otherwise pass every other U1 test.
     let s = ArenaState::new();
     assert!(s.windows.is_none());
-    assert!(s.standby.is_none(), "`*standby{{}}` (`:26`) - the half-prepared window starts unset");
+    assert!(s.standby.is_none(), "`*standby{{}}` (`[c30]`) - the half-prepared window starts unset");
     assert!(s.ranks.iter().all(Option::is_none));
     assert!(s.inventory.iter().all(|&n| n == 0));
     assert_eq!(s.rank_mask, 0);
-    assert_eq!(s.next_layout, NEXT_LAYOUT_INITIAL, "`__fib_provisioned ? 3u : 0u` (`:30`)");
+    assert_eq!(s.next_layout, NEXT_LAYOUT_INITIAL, "`__fib_provisioned ? 3u : 0u` (`[c31]`)");
     // And this profile takes the 0 arm. Compile-time, because the opposite would make the first window 32x too
     // big and nothing at runtime would notice. An earlier note in this lane claimed the 3 arm was live.
     const {
         assert!(
             !PROVISIONED,
-            "BYTES_PER_WORKER = 0 and CLASS_DEMAND all-zero, so `:30` takes the 0 arm"
+            "BYTES_PER_WORKER = 0 and CLASS_DEMAND all-zero, so `[c32]` takes the 0 arm"
         )
     };
     assert_eq!(s.next_layout, 0, "bottom of the growth ladder");
@@ -285,22 +285,22 @@ fn fresh_state_matches_the_cpp_initialisers() {
         assert_eq!(t.load(Ordering::Relaxed), 0);
     }
     assert_eq!(s.retained_bytes, 0);
-    assert!(!s.provisioned, "`provisioned{{}}` (`:42`) - boot() sets it at `:950`");
+    assert!(!s.provisioned, "`provisioned{{}}` (`[c33]`) - boot() sets it at `[c34]`");
     assert!(
         s.populate_write,
-        "`populate_write{{ true }}` (`:42`) - the one true initialiser on that line"
+        "`populate_write{{ true }}` (`[c35]`) - the one true initialiser on that line"
     );
     assert!(!s.temporal_used);
-    assert_eq!(s.hint_class, 1, "`hint_class{{ 1 }}` (`:43`) - boot skips class 0 (`:942`)");
+    assert_eq!(s.hint_class, 1, "`hint_class{{ 1 }}` (`[c36]`) - boot skips class 0 (`[c37]`)");
     assert_eq!(s.hint_filled, 0);
     assert_eq!(s.cadence, 0);
-    assert_eq!(s.remote_polls, 1, "`remote_polls{{ 1 }}` (`:46`) - a countdown, see `:1489`");
-    assert_eq!(s.hot, HotSlot::default(), "all four members `{{}}` (`:49`-`:52`)");
+    assert_eq!(s.remote_polls, 1, "`remote_polls{{ 1 }}` (`[c38]`) - a countdown, see `[c39]`");
+    assert_eq!(s.hot, HotSlot::default(), "all four members `{{}}` (`[c40]`)");
     assert!(!s.hot.available);
     assert!(s.hot.ptr.is_null());
     assert!(s.hints.peek(0) == RunHint::EMPTY && s.hints.peek(HINT_COUNT - 1) == RunHint::EMPTY);
     assert!(s.recent.iter().all(|m| m.empty()));
-    // `pop` is `unsafe` (mpsc.rs:317) because the consumer role is a caller obligation, so emptiness is
+    // `pop` is `unsafe` ([arena_test-fresh-state-matches-the-2]) because the consumer role is a caller obligation, so emptiness is [arena_test-fresh-state-matches-the--2]
     // checked through the queue's own monotone push counter instead - safe, and the right question for a
     // freshly constructed arena, which has had no producer at all.
     assert_eq!(s.inbox.reserved(), 0, "empty inbox: nothing has been pushed");
@@ -308,8 +308,8 @@ fn fresh_state_matches_the_cpp_initialisers() {
     assert!(s.overflow_head.is_none());
     assert!(s.overflow_tail.is_none());
 
-    // The gate is uncontended on a fresh arena: `__fib_gate __gate;` (`:859`) is default-constructed.
-    // `is_active` (gate.rs:188) is the same flag an owner scope sets, i.e. the port of the field the C++
+    // The gate is uncontended on a fresh arena: `__fib_gate __gate;` ([arena_test-fresh-state-matches-the-3]) is default-constructed. [arena_test-fresh-state-matches-the--3]
+    // `is_active` ([arena_test-fresh-state-matches-the-4]) is the same flag an owner scope sets, i.e. the port of the field the C++ [arena_test-fresh-state-matches-the--4]
     // borrower spins on, so it is the honest "nobody holds it yet" check.
     let a = Arena::new();
     assert!(!a.gate.is_active(), "no owner scope is held before the first operation");
@@ -326,19 +326,19 @@ fn fresh_state_matches_the_cpp_initialisers() {
 #[test]
 fn derived_counts_are_not_interchangeable() {
     // The specific class of mistake U1 is meant to make impossible: four run-list arrays on one C++ line
-    // (`:33`), two indexed by class and two by rank. If those counts were equal, swapping them would compile
+    // ([arena_test-derived-counts-are-not-i-1]), two indexed by class and two by rank. If those counts were equal, swapping them would compile
     // and pass. They are not equal, so assert the inequality as well as the values.
     assert_eq!(FIB_CLASSES, 129);
     assert_eq!(RANK_COUNT, 13);
     assert_ne!(FIB_CLASSES, RANK_COUNT);
     assert_eq!(CLASS_MAGAZINES, 25, "`__fib_classes_by_size.count`, NOT FIB_CLASSES");
     assert_ne!(CLASS_MAGAZINES, FIB_CLASSES, "the recent[] trap: 25 vs 129 entries");
-    assert_eq!(LAST_TEMPORAL_LEN, 143, "`__fib_classes + __fib_rank_count + 1` (`:37`)");
+    assert_eq!(LAST_TEMPORAL_LEN, 143, "`__fib_classes + __fib_rank_count + 1` (`[c41]`)");
     assert_eq!(LAST_TEMPORAL_LEN, FIB_CLASSES + RANK_COUNT + 1);
-    // Index 142 is the spare slot `:757` writes; the highest *reachable* rank key is 138, not the 141 ceiling.
+    // Index 142 is the spare slot [arena_test-derived-counts-are-not-i-2] writes; the highest *reachable* rank key is 138, not the 141 ceiling.
     assert_eq!(FIB_CLASSES + RANK_COUNT, 142);
     assert_eq!(FIB_CLASSES + (RANK_COUNT - 1), 141);
-    assert_eq!(DIRECT_CACHE_BINS, 64, "`sizeof(usize) * 8` (`:34`)");
+    assert_eq!(DIRECT_CACHE_BINS, 64, "`sizeof(usize) * 8` (`[c42]`)");
     assert_eq!(
         size_of::<[Option<NonNull<Direct>>; DIRECT_CACHE_BINS]>()
             / size_of::<Option<NonNull<Direct>>>(),
@@ -346,7 +346,7 @@ fn derived_counts_are_not_interchangeable() {
     );
 
     // Five slots because the class bounds are strictly increasing in exactly one order
-    // (`fib_runs.hpp:317`, five arms). A const fact, so checked at build time.
+    // ([arena_test-derived-counts-are-not-i-3], five arms). A const fact, so checked at build time.
     const {
         assert!(CLASS_SMALL < CLASS_MEDIUM, "the tier() arms depend on this order");
         assert!(CLASS_MEDIUM < CLASS_LARGE, "the tier() arms depend on this order");
@@ -369,18 +369,18 @@ fn profile_gates_this_unit_depends_on() {
     // Facts U1's own code branches on, all of them compile-time. These are `const { assert!() }` rather than
     // runtime asserts for exactly the reason arena.rs uses a const block: a profile that breaks one must not
     // build, whereas a failing test only fails when someone runs it. `TRIM_THRESHOLD` and `WINDOW_LIMIT` are
-    // the same value *only because* `RETAIN_BUDGET` is 0 here; `prepare_window` (`:149`) writes the expression
-    // while `:83` names the constant, so the equality is pinned or U2 cannot use the short form.
+    // the same value *only because* `RETAIN_BUDGET` is 0 here; `prepare_window` ([arena_test-profile-gates-this-unit-1]) writes the expression [arena_test-profile-gates-this-unit--1]
+    // while [arena_test-profile-gates-this-unit-2] names the constant, so the equality is pinned or U2 cannot use the short form. [arena_test-profile-gates-this-unit--2]
     //
-    // Nothing here asserts `!RUN_BATCH`. `arena.hpp:78` is `__fib_magazine<__fib_run_batch> recent[...]`, so the
-    // batch form is a supported profile and the gate builds it (`run-gates-sam.sh:325`, `--all-features`); a
+    // Nothing here asserts `!RUN_BATCH`. [arena_test-profile-gates-this-unit-3] is `__fib_magazine<__fib_run_batch> recent[...]`, so the [arena_test-profile-gates-this-unit--3]
+    // batch form is a supported profile and the gate builds it ([arena_test-profile-gates-this-unit-4], `--all-features`); a [arena_test-profile-gates-this-unit--4]
     // `const { assert!(!RUN_BATCH) }` made that stage fail to *compile*, which the coordinator's default-feature
     // measurements could not have surfaced. What this module actually depends on is the alias resolution, which
     // is checked against the concrete types below rather than against the same `cfg!` the alias used.
     const {
         assert!(HOT_ENABLED, "else the retain term and the whole hot path is dead");
         assert!(!SUBTREE_RECLAIM, "the subtree arm of several arena bodies is dead here");
-        assert!(!PERSISTENT_MODE, "config.rs:265; gates PER_CLASS_FREE_CACHE");
+        assert!(!PERSISTENT_MODE, "[c43]; gates PER_CLASS_FREE_CACHE");
         assert!(TRIM_THRESHOLD == WINDOW_LIMIT, "equal only while RETAIN_BUDGET is 0");
         if RUN_BATCH {
             assert!(size_of::<Magazine>() == size_of::<BatchMagazine>());
@@ -514,7 +514,7 @@ fn window_value_init_is_indistinguishable_from_zeroes() {
     // `Probe` can be deleted; that is the reason this test exists rather than being a restatement of `new()`.
 }
 
-// ----------------------------------------------------------------------------------- sync_ranks (:113-:133)
+// - sync_ranks ([arena_test-window-value-init-is-ind-1])
 //
 // Windows are heap-boxed and leaked into raw pointers for the duration of each test, because the whole point
 // of these cases is a graph where one window's field points at another. A `Box<Window>` borrow cannot express
@@ -617,7 +617,7 @@ fn sync_ranks_unlink_splices_and_clears_the_mask_bit() {
         assert_eq!(st.rank_mask, 1 << 4);
         st.sync_ranks(&mut *c, 1 << 4, 0);
         assert_eq!(st.ranks[4], None);
-        assert_eq!(st.rank_mask, 0, "the bit clears only when the head goes null (:130)");
+        assert_eq!(st.rank_mask, 0, "the bit clears only when the head goes null ([c44])");
 
         sync_teardown([a, b, c]);
     }
@@ -702,12 +702,12 @@ fn sync_ranks_does_not_index_an_out_of_range_rank_bit() {
     sync_teardown([a, b, c]);
 }
 
-// ------------------------------------------------------------------------------------------ account (:107-:110)
+// - account ([arena_test-sync-ranks-does-not-inde-1])
 
 #[test]
 fn account_stores_the_value_it_is_given() {
     // The distinction worth pinning is store-vs-fetch_add. Upstream passes an already-computed sum
-    // (`account(free_pages, free_pages + units)`, `:199`), so the helper must not add again. A test written as
+    // (`account(free_pages, free_pages + units)`, [arena_test-account-stores-the-value-1]), so the helper must not add again. A test written as
     // "call it once and check the result" would pass against a `fetch_add`, which is the vacuous-green failure
     // this lane keeps being told about; the second call below is what makes it fail instead.
     let c = AtomicUsize::new(10);
@@ -725,31 +725,31 @@ fn account_stores_the_value_it_is_given() {
 // overlooked. `probes-sam/account-ordering-sam.rs` runs a store-buffer shape on this riscv64 board, 200 000
 // rounds per ordering, and gets zero violations for release, relaxed *and* seq_cst alike: the instrument cannot
 // tell them apart, so a unit test built on it would stay green against a downgraded store. The ordering itself
-// is justified by reading `:107`-`:110` and the surrounding cross-thread loads (`:1181`, `:1376`), and it stays;
+// is justified by reading [arena_test-account-stores-the-value-2] and the surrounding cross-thread loads ([arena_test-account-stores-the-value-2], [arena_test-account-stores-the-value-2]), and it stays;
 // what does not get pretended is a check that cannot fail. A version with power needs sustained two-sided
 // hammering with no thread spawn in the loop, which is phase 7 concurrency-harness work.
 
 // ========================================================================= U2: prepare_window
 //
-// `prepare_window` (`:135`-`:204`) is the only U2 function that touches the kernel, so these tests take
+// `prepare_window` ([arena_test-account-stores-the-value-3]) is the only U2 function that touches the kernel, so these tests take
 // `serialise()` like `region_test.rs` does: they carve from the process-wide reservation and publish into the
 // process-wide region directory, and an unsynchronised sibling test would see half the state.
 //
 // What each test is *for*, since the function has five exits and a test suite that only drives the happy path
 // cannot tell "the ladder walked" from "the ladder happened to start in the right place":
 //   - full-window success: counters, both lists, rank heads, inventory, `standby` cleared
-//   - partial call: `:181`'s unusual true-return-with-state, and resumption on the next call
+//   - partial call: [arena_test-account-stores-the-value-4]'s unusual true-return-with-state, and resumption on the next call
 //   - ladder: `minimum_rank` selects a wider shape, and `next_layout` advances only on full provisioning
 //   - `trim`: the `window_count >= initial_windows + 8` rule, which is otherwise invisible
 //   - `populate_write`: the latching rule, driven by a hand-made window rather than by hoping the kernel
 //     refuses an advice on a board where it is supported
 //   - `region.owner`: what `back` records, because `arena.hpp` compares that identity six times
-// The `:189` publish-failure exit is not tested, and the reason is recorded at the end of this block rather
+// The [arena_test-account-stores-the-value-5] publish-failure exit is not tested, and the reason is recorded at the end of this block rather
 // than hidden.
 
 /// Unlink and unmap every window `prepare_window` created, so the tests below do not leak ~2 MiB each.
 ///
-/// Deliberately not a `Drop` impl: the real destructor (`:866`-`:887`) also drains `remote`, `large`, `standby`
+/// Deliberately not a `Drop` impl: the real destructor ([arena_test-account-stores-the-value-6]) also drains `remote`, `large`, `standby`
 /// and `idle_direct`, and that is U8's to write and to bless. This helper owns only the two lists a `prepare_window`
 /// test can dirty.
 ///
@@ -760,10 +760,10 @@ fn account_stores_the_value_it_is_given() {
 /// the real function makes that class of helper-vs-production divergence unrepresentable.
 ///
 /// `discard_window` is *not* self-sufficient, though, and neither is it supposed to be: upstream's `purge`
-/// (`:1325`-`:1332`) is `evict(w)` followed by `discard_window(w)`, and `discard_window` itself never touches `hot`.
+/// ([arena_test-account-stores-the-value-7]) is `evict(w)` followed by `discard_window(w)`, and `discard_window` itself never touches `hot`.
 /// The cached references live on the arena, not the window, so forgetting them is a separate step that every
-/// production path performs: `reclaim_for` evicts whole before releasing runs (`arena.rs:2857`), and `release_run`
-/// clears `hot` on the identity test (`arena.rs:2219`) before its discard arm. A helper that discarded without
+/// production path performs: `reclaim_for` evicts whole before releasing runs ([arena_test-account-stores-the-value-8]), and `release_run`
+/// clears `hot` on the identity test ([arena_test-account-stores-the-value-9]) before its discard arm. A helper that discarded without
 /// evicting therefore unmapped pages that `hot.run`, the `recent` magazines, the class lists and the hint table
 /// could still name, and the dangling `hot` then escaped into whatever test ran next. That is the whole of the
 /// `whole_refuses_a_rank_past_the_tables` failure: the guard under test is fine, the *previous* drain left
@@ -771,12 +771,12 @@ fn account_stores_the_value_it_is_given() {
 /// rather than a port bug.
 ///
 /// So each window gets the production `evict(w, true, 0, 0)` first. `whole` is `true` because the window is going
-/// away entirely, which is also what makes the `first`/`end` pair irrelevant (`arena.rs:2415` overrides `end` from
-/// the layout), and it is the same argument `reclaim_for` uses at `arena.rs:2857`. Evicting also clears the hint
+/// away entirely, which is also what makes the `first`/`end` pair irrelevant ([arena_test-account-stores-the-value-10] overrides `end` from
+/// the layout), and it is the same argument `reclaim_for` uses at [arena_test-account-stores-the-value-11]. Evicting also clears the hint
 /// table, which the helper could not do safely by hand: the table stores a run pointer with nothing naming its
 /// window.
 ///
-/// `recycle` is `false` on purpose. Passing `true` would let `:388` alias the region into `st.spare` and keep those
+/// `recycle` is `false` on purpose. Passing `true` would let [arena_test-account-stores-the-value-12] alias the region into `st.spare` and keep those
 /// pages mapped past the helper, so the next test's `mapped_bytes` baseline would depend on which test ran before it.
 /// The spare path gets its own test, which owns that state and clears it.
 unsafe fn drain_windows(st: &mut ArenaState) {
@@ -808,7 +808,7 @@ unsafe fn drain_windows(st: &mut ArenaState) {
     st.windows = None;
     for obj in objs {
         // The **object** mapping `metadata` returned, not `region.base`: `back` carved the region out of the
-        // process-wide reservation (`region.rs:429`) and `discard_window` already handed it back via `unback`.
+        // process-wide reservation ([arena_test-drain-windows-1]) and `discard_window` already handed it back via `unback`.
         // Unmapping the region address here instead would take a reservation page away from `va` and break every
         // later test in the process, which is what an earlier version of this helper did.
         // SAFETY: `obj` is a live `metadata` mapping of `size_of::<Window>()` bytes.
@@ -824,7 +824,7 @@ unsafe fn drain_windows(st: &mut ArenaState) {
 fn prepare_window_full_success_links_and_accounts_the_window() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // `:941`'s call shape: `prepare_window(__fib_units)`, i.e. ask for the whole window at rank 0.
+    // [arena_test-prepare-window-full-succ-1]'s call shape: `prepare_window(__fib_units)`, i.e. ask for the whole window at rank 0.
     let ok = st.prepare_window(FIB_UNITS, 0);
     assert!(ok, "a first full request must provision a window");
 
@@ -837,7 +837,7 @@ fn prepare_window_full_success_links_and_accounts_the_window() {
         usize::from(LAYOUTS[0].pages),
         "free_pages moves by the layout's pages, not by the window's 511"
     );
-    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), want_bytes, "`:201` adds `w.bytes`");
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), want_bytes, "`[c45]` adds `w.bytes`");
 
     let mut w = st.windows.expect("a successful full prepare links into windows");
     // SAFETY: `w` is the window this test just caused to be created and it is not reachable elsewhere.
@@ -846,11 +846,11 @@ fn prepare_window_full_success_links_and_accounts_the_window() {
     assert_eq!(win.region.bytes, want_bytes);
     assert_eq!(win.touched, usize::from(LAYOUTS[0].pages), "the touch loop ran to `end`");
     assert_eq!(win.next, None, "it is the only window, so it is also the tail");
-    assert_eq!(win.prev, None, "`:193` set the head, and there was no old head to back-link");
-    assert!(win.tree.tracked(), "`:194` starts inventory accounting");
-    assert!(st.standby.is_none(), "`:202` closes the seam on success");
+    assert_eq!(win.prev, None, "`[c46]` set the head, and there was no old head to back-link");
+    assert!(win.tree.tracked(), "`[c47]` starts inventory accounting");
+    assert!(st.standby.is_none(), "`[c48]` closes the seam on success");
 
-    // `:195` put every non-empty rank of this window on a list, and the mask must agree with the heads.
+    // [arena_test-prepare-window-full-succ-2] put every non-empty rank of this window on a list, and the mask must agree with the heads.
     let mask = u32::from(win.tree.mask());
     assert_eq!(
         st.rank_mask, mask,
@@ -867,18 +867,18 @@ fn prepare_window_full_success_links_and_accounts_the_window() {
         assert_eq!(pv, None, "and no predecessor");
     }
 
-    // The inventory is what `track` filled (`:194`): one free block per rank in the layout, per `tree.rs` `init`.
+    // The inventory is what `track` filled ([arena_test-prepare-window-full-succ-3]): one free block per rank in the layout, per `tree.rs init`.
     let total: usize = st.inventory.iter().sum();
     assert_eq!(
         total,
         usize::try_from(mask.count_ones()).unwrap(),
         "a fresh window contributes exactly one block per reachable rank"
     );
-    assert_eq!(st.next_layout, 1, "`:200` steps the ladder once per full provisioning");
+    assert_eq!(st.next_layout, 1, "`[c49]` steps the ladder once per full provisioning");
 
-    // The region is findable, which is what `:183`'s publish is for. `lookup` is the same path a free takes.
+    // The region is findable, which is what [arena_test-prepare-window-full-succ-4]'s publish is for. `lookup` is the same path a free takes.
     // The stored pointer is the *field address*, not the window's: `publish` takes `&region`, and `region` sits
-    // at offset 143328 of `Window` (measured), because the type has no `repr` and `runs.rs:482` puts `region`
+    // at offset 143328 of `Window` (measured), because the type has no `repr` and [arena_test-prepare-window-full-succ-5] puts `region`
     // after the run array. Comparing against the window address would be a fabricated expectation - it is what
     // the C++ would give, where `__fib_window` inherits `__fib_region` and the base class is at offset 0.
     let region_addr = core::ptr::addr_of_mut!(win.region);
@@ -894,28 +894,28 @@ fn prepare_window_full_success_links_and_accounts_the_window() {
     // discard_window") and was true only because the helper skipped the accounting steps - which is precisely the
     // divergence that produced the dangling `ranks[i]` and the intermittent SIGSEGV. Asserting the settled state is
     // what stops a future helper edit from quietly dropping one of them again.
-    assert_eq!(st.window_count, 0, "`:392` ran");
-    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "`:395` ran");
-    assert_eq!(st.rank_mask, 0, "`:130` cleared the only rank this window occupied");
+    assert_eq!(st.window_count, 0, "`[c50]` ran");
+    assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "`[c51]` ran");
+    assert_eq!(st.rank_mask, 0, "`[c52]` cleared the only rank this window occupied");
     assert!(st.ranks.iter().all(|r| r.is_none()), "no head may outlive the mapping");
     assert!(st.windows.is_none(), "the list is empty");
-    // The object moved to `idle_window` at `:397` and the helper then unmapped it and cleared the list, so the
+    // The object moved to `idle_window` at [arena_test-prepare-window-full-succ-6] and the helper then unmapped it and cleared the list, so the
     // observable end state here is empty rather than a one-element idle list.
     assert!(st.idle_window.is_none(), "helper unmapped what discard_window queued");
-    assert_eq!(st.free_pages.load(Ordering::Acquire), 0, "`:373` cancelled `:199`");
-    assert!(st.inventory.iter().all(|&n| n == 0), "`:371` detached the counts");
+    assert_eq!(st.free_pages.load(Ordering::Acquire), 0, "`[c53]` cancelled `[c54]`");
+    assert!(st.inventory.iter().all(|&n| n == 0), "`[c55]` detached the counts");
 }
 
 #[test]
 fn prepare_window_partial_call_leaves_standby_and_resumes() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // `:832`'s call shape: `prepare_window(8)` on the existing standby. Asking for less than the window is the
-    // only way to reach `:181`, and reaching it matters because it is a *true* return that changes no counter.
+    // [arena_test-prepare-window-partial-c-1]'s call shape: `prepare_window(8)` on the existing standby. Asking for less than the window is the
+    // only way to reach [arena_test-prepare-window-partial-c-2], and reaching it matters because it is a *true* return that changes no counter.
     let ok = st.prepare_window(8, 0);
     assert!(ok, "partial progress is still success in the C++");
 
-    assert_eq!(st.window_count, 0, "`:181` returns before `:196`, so no window was added");
+    assert_eq!(st.window_count, 0, "`[c56]` returns before `[c57]`, so no window was added");
     assert_eq!(st.free_pages.load(Ordering::Acquire), 0, "no counter moves on a partial");
     assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "nor the other");
     assert!(st.windows.is_none(), "not linked into `windows` yet");
@@ -929,7 +929,7 @@ fn prepare_window_partial_call_leaves_standby_and_resumes() {
         usize::from(LAYOUTS[0].pages) * FIB_UNIT,
         "backing happened in phase 1"
     );
-    assert!(!win.tree.tracked(), "init and track are both past `:181`");
+    assert!(!win.tree.tracked(), "init and track are both past `[c58]`");
     assert_eq!(win.tree.mask(), 0, "the tree is still empty");
     assert_eq!(st.inventory.iter().sum::<usize>(), 0, "inventory untouched, as nothing is tracked");
 
@@ -962,7 +962,7 @@ fn prepare_window_partial_call_leaves_standby_and_resumes() {
 fn prepare_window_ladder_selects_by_minimum_rank() {
     let _s = serialise();
     // Measured ladder: (pages, max_rank) = (15,5), (63,8), (255,11), (511,12). Each fresh `ArenaState` starts at
-    // `next_layout` 0, so the request is what moves it - which is the point of `:147`.
+    // `next_layout` 0, so the request is what moves it - which is the point of [arena_test-prepare-window-ladder-se-1].
     for &(rank, want_layout, want_pages) in &[
         (0u8, 0usize, 15usize),
         (5, 0, 15),
@@ -987,13 +987,13 @@ fn prepare_window_ladder_selects_by_minimum_rank() {
         assert_eq!(
             win.region.bytes,
             usize::from(LAYOUTS[want_layout].pages) * FIB_UNIT,
-            "the backing size must follow the selected layout, `:150`"
+            "the backing size must follow the selected layout, `[c59]`"
         );
         assert_eq!(win.touched, want_pages, "a full request touches the layout's whole page count");
         // The tree's mask must be the selected layout's mask, and the inventory one block per set bit. Together
-        // these pin `:182`/`:194` to the *chosen* shape: a port that always init-ed layout 3 would still link a
+        // these pin [arena_test-prepare-window-ladder-se-2]/[arena_test-prepare-window-ladder-se-2] to the *chosen* shape: a port that always init-ed layout 3 would still link a
         // window and still move both counters, and only this comparison would notice. `free_pages` is the third
-        // independent check, since `:199` moves it by `w.bytes / __fib_unit`.
+        // independent check, since [arena_test-prepare-window-ladder-se-3] moves it by `w.bytes / __fib_unit`.
         assert_eq!(
             win.tree.mask(),
             LAYOUTS[want_layout].mask,
@@ -1016,10 +1016,10 @@ fn prepare_window_ladder_selects_by_minimum_rank() {
 #[test]
 fn prepare_window_sets_trim_only_after_eight_windows_over_the_initial_count() {
     let _s = serialise();
-    // `:149`: `!__default_persistent_mode && window_count >= initial_windows + 8`. Measured: PERSISTENT_MODE is
+    // [arena_test-prepare-window-sets-trim-1]: `!__default_persistent_mode && window_count >= initial_windows + 8`. Measured: PERSISTENT_MODE is
     // false and INITIAL_WINDOWS is 1, so the threshold is window_count >= 9 - i.e. the tenth window trims.
     // Driving nine real windows costs ~18 MiB of mappings, which is affordable here and beats faking the count:
-    // a hand-set `window_count` would test nothing about `:149`'s use of it.
+    // a hand-set `window_count` would test nothing about [arena_test-prepare-window-sets-trim-2]'s use of it.
     let mut st = ArenaState::new();
     let mut trims = Vec::new();
     for i in 0..10 {
@@ -1029,7 +1029,7 @@ fn prepare_window_sets_trim_only_after_eight_windows_over_the_initial_count() {
         trims.push(unsafe { w.as_ref() }.trim);
         unsafe { drain_windows(&mut st) };
         // No `window_count` reset here: `drain_windows` now drives the real `discard_window`, which decrements at
-        // `:392`, so the counter is back to 0 on its own and every iteration still sees a below-threshold value.
+        // [arena_test-prepare-window-sets-trim-3], so the counter is back to 0 on its own and every iteration still sees a below-threshold value.
     }
     // Every call saw `window_count` 0 because `discard_window` decremented it back, so this asserts the `>=` arm
     // against a value *below* the threshold rather than the whole curve. The curve itself is checked next.
@@ -1055,8 +1055,8 @@ fn prepare_window_sets_trim_only_after_eight_windows_over_the_initial_count() {
 fn prepare_window_latches_populate_write_off_on_a_rejected_advice() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    assert!(st.populate_write, "`:45` initialises the flag true");
-    // The `:177`-`:178` latch needs the syscall to *fail*. Forcing that honestly without a kernel below 5.14 is
+    assert!(st.populate_write, "`[c60]` initialises the flag true");
+    // The [arena_test-prepare-window-latches-p-1] latch needs the syscall to *fail*. Forcing that honestly without a kernel below 5.14 is
     // not possible from here, so the test drives the state machine instead: whichever arm the kernel takes, the
     // rule is "success or ENOMEM leaves the flag alone; anything else clears it permanently". After a real
     // window, a second request that needs no advice must still find the flag in a legal state, and once cleared
@@ -1107,14 +1107,14 @@ fn prepare_window_records_the_arena_as_region_owner() {
     let mut w = st.windows.unwrap();
     // SAFETY: the window created above.
     let win = unsafe { w.as_mut() };
-    // `arena.hpp` compares this pointer against `this` six times (`:719`, `:1134`, `:1159`, `:1264`, `:1310`,
-    // `:1340`), so a window whose owner is not its arena is a window no free path will accept. `NonNull::new`
+    // `arena.hpp` compares this pointer against `this` six times ([arena_test-prepare-window-records-t-1], [arena_test-prepare-window-records-t-1], [arena_test-prepare-window-records-t-1], [arena_test-prepare-window-records-t-1], [arena_test-prepare-window-records-t-1]
+    // [arena_test-prepare-window-records-t-2]), so a window whose owner is not its arena is a window no free path will accept. `NonNull::new`
     // returning Some also proves `owner_token` did not hand out null.
     let owner = win.region.owner.expect("`back` must record an owner");
     assert_eq!(
         owner.as_ptr(),
         core::ptr::from_mut(&mut st).cast::<core::ffi::c_void>(),
-        "`:160` passes `this`"
+        "`[c61]` passes `this`"
     );
     unsafe { drain_windows(&mut st) };
 }
@@ -1125,7 +1125,7 @@ fn prepare_window_records_the_arena_as_region_owner() {
 fn prepare_window_names_the_caller_when_no_shape_can_serve_the_rank() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // Plan §6 hazard `:147`, second half: `MAX_RANK + 1` cannot be served by any ladder entry. Both profiles
+    // Plan §6 hazard [arena_test-prepare-window-names-the-1], second half: `MAX_RANK + 1` cannot be served by any ladder entry. Both profiles
     // are asserted, with different expected messages, so neither can pass vacuously and the divergence between
     // them is stated rather than papered over by a clamp:
     //   - debug: the `debug_assert` names the caller
@@ -1139,9 +1139,9 @@ fn prepare_window_names_the_caller_when_no_shape_can_serve_the_rank() {
     unsafe { drain_windows(&mut st) };
 }
 
-// The `:189` publish-failure exit is **not** tested, and the reason is a property of the code, not a gap in
+// The [arena_test-prepare-window-names-the-2] publish-failure exit is **not** tested, and the reason is a property of the code, not a gap in
 // effort: [`crate::region::publish`] returns false from four places - three in the in-reservation branch
-// (`region.rs:317`, `:324`, `:327`) and one in the out-of-reservation branch (`region.rs:346`) - and a window
+// ([arena_test-prepare-window-names-the-3], [arena_test-prepare-window-names-the-3], [arena_test-prepare-window-names-the-3]) and one in the out-of-reservation branch ([arena_test-prepare-window-names-the-3]) - and a window
 // that `back` just carved from the reservation takes the first branch with all three checks passing. Forcing it
 // would mean corrupting the global table from a test, which would then make every later test in the process see
 // a broken directory. The rollback lines themselves (`publish(_, false)`, `unback`, push to `idle_window`, clear
@@ -1150,7 +1150,7 @@ fn prepare_window_names_the_caller_when_no_shape_can_serve_the_rank() {
 
 /// Plan §9.1a (U2 half): `mapped_bytes` is a balance that must return to its start.
 ///
-/// The counter has one credit site (`prepare_window`, `:201`) and one debit site (`discard_window`, `:395`), and
+/// The counter has one credit site (`prepare_window`, [arena_test-prepare-window-names-the-4]) and one debit site (`discard_window`, [arena_test-prepare-window-names-the-4])
 /// both read the same `w.region.bytes`, so a cycle that provisions then discards is exact by construction *unless*
 /// a site is dropped or doubled - the mechanical error this test exists to catch. `tracked` and `rank_mask` go back
 /// with it because `untrack_window` is what clears them, so the same assertion also proves the teardown leaves no
@@ -1164,7 +1164,7 @@ fn mapped_bytes_returns_to_start_over_a_provision_discard_cycle() {
 
     // Two windows, not one, so the balance is a sum and a single dropped or doubled site cannot hide inside a
     // self-consistent zero. Layout 3 (minimum_rank = MAX_RANK = 12) is the full window, which is also the only
-    // shape `discard_window`'s `spare` arm (`:388`) could ever accept, so the same shape is what the recycle test
+    // shape `discard_window`'s `spare` arm ([arena_test-mapped-bytes-returns-to-1]) could ever accept, so the same shape is what the recycle test [arena_test-mapped-bytes-returns-to--1]
     // below needs.
     let mut per_window = 0usize;
     for i in 0..2 {
@@ -1177,18 +1177,18 @@ fn mapped_bytes_returns_to_start_over_a_provision_discard_cycle() {
         assert_eq!(
             st.mapped_bytes.load(Ordering::Acquire),
             start + bytes * (i + 1),
-            "cycle {i}: `:201` credits exactly one window's `bytes`, and nothing else moves the counter"
+            "cycle {i}: `[c62]` credits exactly one window's `bytes`, and nothing else moves the counter"
         );
     }
     let peak = st.mapped_bytes.load(Ordering::Acquire);
     assert_eq!(peak, start + per_window * 2, "both credits landed");
 
     // Discard in list order, which is head-first, i.e. the same order the destructor's `while (windows)`
-    // drain (`:870`) uses.
+    // drain ([arena_test-mapped-bytes-returns-to-2]) uses. [arena_test-mapped-bytes-returns-to--2]
     //
-    // First, put the head window in the one state that distinguishes `:373`'s two terms. Upstream reaches it via
-    // `reserve_run`, which does *both* `w.pages_in_use += units` (`:334`) and `account(free_pages, free_pages -
-    // units)` (`:335`); U3 owns that function, so the pair is applied by hand here rather than just the field.
+    // First, put the head window in the one state that distinguishes [arena_test-mapped-bytes-returns-to-3]'s two terms. Upstream reaches it via [arena_test-mapped-bytes-returns-to--3]
+    // reserve_run, which does *both* w.pages_in_use += units ([arena_test-mapped-bytes-returns-to-4]) and account(free_pages, free_pages [arena_test-mapped-bytes-returns-to--4]
+    // units) ([arena_test-mapped-bytes-returns-to-5]); U3 owns that function, so the pair is applied by hand here rather than just the field. [arena_test-mapped-bytes-returns-to--5]
     // Without the matching debit the state is one upstream could never hold, and without the field the test cannot
     // tell `units - pages_in_use` from a bare `units` - an injection that dropped the second term survived an
     // earlier draft of this test for exactly that reason.
@@ -1217,14 +1217,14 @@ fn mapped_bytes_returns_to_start_over_a_provision_discard_cycle() {
         unsafe { st.discard_window(head.as_mut(), false) };
         let after = st.mapped_bytes.load(Ordering::Acquire);
         assert!(after < before, "the debit must strictly lower the balance");
-        assert_eq!(after, before - bytes, "`:395` subtracts exactly `w.bytes`");
+        assert_eq!(after, before - bytes, "`[c63]` subtracts exactly `w.bytes`");
     }
     assert_eq!(
         st.mapped_bytes.load(Ordering::Acquire),
         start,
         "a full provision/discard cycle must return mapped_bytes to its start"
     );
-    assert_eq!(st.window_count, 0, "`:392` decremented it back too");
+    assert_eq!(st.window_count, 0, "`[c64]` decremented it back too");
     assert_eq!(st.rank_mask, 0, "no rank may outlive its window");
     assert!(
         st.ranks.iter().all(|r| r.is_none()),
@@ -1234,19 +1234,19 @@ fn mapped_bytes_returns_to_start_over_a_provision_discard_cycle() {
         st.inventory.iter().all(|&n| n == 0),
         "`track(None, None)`-direction detach must zero the inventory this window contributed"
     );
-    // `:199` credited both windows in full, `:335`-equivalent debited HELD, and `:373` owes `units -
+    // [arena_test-mapped-bytes-returns-to-6] credited both windows in full, [arena_test-mapped-bytes-returns-to-6]-equivalent debited HELD, and [arena_test-mapped-bytes-returns-to-6] owes units [arena_test-mapped-bytes-returns-to--6]
     // pages_in_use` per window, so the balance lands back on zero only if the subtraction used the field.
     assert_eq!(
         st.free_pages.load(Ordering::Acquire),
         0,
-        "`:373` must cancel `:199` *and* the `:335`-style debit: the term is `units - pages_in_use`"
+        "`[c65]` must cancel `[c66]` *and* the `[c67]`-style debit: the term is `units - pages_in_use`"
     );
     // Unmapping the objects themselves is the helper's job and is not part of the counter's contract.
     unsafe { drain_windows(&mut st) };
 }
 
 // ---------------------------------------------------------------------------
-// advance_window (`:351`-`:366`).
+// advance_window ([arena_test-mapped-bytes-returns-to-7]). [arena_test-mapped-bytes-returns-to--7]
 //
 // Every expected number below comes from a measurement on this board, not from reading the tables by eye:
 //   LAYOUTS pages = [15, 63, 255, 511], max_rank = [5, 8, 11, 12], mask = [0b100010, 0b100010000,
@@ -1264,17 +1264,17 @@ fn mapped_bytes_returns_to_start_over_a_provision_discard_cycle() {
 //
 // Ten, each reverted and the file's hash checked against the pre-injection blob
 // (`b477a82aa39966fb5508666bf05e6e2bf4c58f18`) so no loop ran on a half-restored file. Nine were caught:
-//   1 `:358` early return removed -> `advance_window_stops_once_supply_covers_the_demand` failed
-//   2 `:360` early return removed -> `advance_window_stops_when_the_window_is_already_committed` failed
+//   1 [arena_test-mapped-bytes-returns-to-8] early return removed -> `advance_window_stops_once_supply_covers_the_demand` failed [arena_test-mapped-bytes-returns-to--8]
+//   2 [arena_test-mapped-bytes-returns-to-9] early return removed -> `advance_window_stops_when_the_window_is_already_committed` failed [arena_test-mapped-bytes-returns-to--9]
 //   3 `min(64, ...)` removed -> `advance_window_caps_the_batch_at_sixty_four` failed
-//   4 the `:353` ternary made to read `next_layout` always -> `..._uses_the_standbys_own_layout_not_the_cursor`
+//   4 the [arena_test-mapped-bytes-returns-to-10] ternary made to read `next_layout` always -> `..._uses_the_standbys_own_layout_not_the_cursor` [arena_test-mapped-bytes-returns-to--10]
 //      failed (only after the test was reversed; see the note in that test, and note that the claim drawn from it
 //      at first - that over-provisioning is unobservable - was itself wrong and is corrected there)
-//   5 `:358`'s `!standby` conjunct removed -> `..._standby_suppresses_both_early_outs` failed
-//   6 `:360`'s `!standby` conjunct removed -> same test failed
+//   5 [arena_test-mapped-bytes-returns-to-11]'s `!standby` conjunct removed -> `..._standby_suppresses_both_early_outs` failed [arena_test-mapped-bytes-returns-to--11]
+//   6 [arena_test-mapped-bytes-returns-to-12]'s `!standby` conjunct removed -> same test failed [arena_test-mapped-bytes-returns-to--12]
 //   7 the `YIELDS` lookup dropped from the supply term -> three tests failed
 //   8 `max(2, ...)` removed -> `advance_window_floors_the_batch_at_two` failed
-//   9 the `standby->touched` read at `:361` made to return 0 -> same test failed
+//   9 the `standby->touched` read at [arena_test-mapped-bytes-returns-to-13] made to return 0 -> same test failed [arena_test-mapped-bytes-returns-to--13]
 //
 //   10 `& (u32::MAX << rank)` removed from the walk -> **survived, and provably could not have been caught**: with
 //      `rank` = 0 the mask is the identity, and for `rank` > 0 every skipped source `s < rank` contributes
@@ -1284,7 +1284,7 @@ fn mapped_bytes_returns_to_start_over_a_provision_discard_cycle() {
 //      semantics. Recorded rather than papered over, because "injection survived" otherwise reads as a weak test.
 // ---------------------------------------------------------------------------
 
-/// `:358`: the walk must stop as soon as projected supply covers demand, *inside* the loop.
+/// [arena_test-mapped-bytes-returns-to-14]: the walk must stop as soon as projected supply covers demand, *inside* the loop. [arena_test-mapped-bytes-returns-to--14]
 #[test]
 fn advance_window_stops_once_supply_covers_the_demand() {
     let _s = serialise();
@@ -1297,21 +1297,21 @@ fn advance_window_stops_once_supply_covers_the_demand() {
     let mut head = st.windows.expect("prepare_window linked it");
     // SAFETY: the window this test just caused to be created, and it is reachable only here.
     let w = unsafe { head.as_mut() };
-    // `:360` must be provably false here so only `:358` can fire: this window is on layout 0, so
+    // [arena_test-advance-window-stops-onc-1] must be provably false here so only [arena_test-advance-window-stops-onc-1] can fire: this window is on layout 0, so
     // `w.region.bytes / FIB_UNIT` = 15, and pages_in_use 15 gives 15 * 4 = 60, which is not < 15. Upstream's
-    // `reserve_run` owns this field (`:334`), so writing it here stands in for that caller.
+    // `reserve_run` owns this field ([arena_test-advance-window-stops-onc-2]), so writing it here stands in for that caller.
     w.pages_in_use = 15;
 
     let mapped_before = st.mapped_bytes.load(Ordering::Acquire);
     let windows_before = st.window_count;
 
-    // `next` is read from `next_layout`, which a *completed* `prepare_window` already stepped to 1 (`:200`), so
+    // `next` is read from `next_layout`, which a *completed* `prepare_window` already stepped to 1 ([arena_test-advance-window-stops-onc-3]), so
     // next = LAYOUTS[1].pages = 63 - not the 15 a reader would get from the window in hand. units = 16 gives
     // 63 / 16 = 3. The walk covers rank_mask 0b100010, i.e. sources 1 and 5:
     //   source 1: supply = 1 * YIELDS[1][0] = 2, and 2 > 3 is false, so the loop continues
     //   source 5: supply = 2 + 1 * YIELDS[5][0] = 2 + 13 = 15, and 15 > 3 -> return
     // The first iteration being short of the threshold is what makes this a walk rather than a single term. Worth
-    // recording that the *placement* of the test inside the loop (`:358`) is not observable from here: `supply`
+    // recording that the *placement* of the test inside the loop ([arena_test-advance-window-stops-onc-4]) is not observable from here: `supply`
     // only ever grows, since `inventory` and `YIELDS` are both non-negative, so "some prefix exceeds the threshold"
     // and "the total exceeds it" are the same proposition. Moving the check after the loop would change no
     // assertion in this suite. What is testable, and what this test does test, is that the threshold is `next /
@@ -1320,7 +1320,7 @@ fn advance_window_stops_once_supply_covers_the_demand() {
 
     assert_eq!(
         st.window_count, windows_before,
-        "`:358` returns before `:365`, so nothing is provisioned"
+        "`[c68]` returns before `[c69]`, so nothing is provisioned"
     );
     assert_eq!(st.mapped_bytes.load(Ordering::Acquire), mapped_before, "and no credit is taken");
     assert!(st.standby.is_none(), "the early return must not leave a seam open");
@@ -1328,8 +1328,8 @@ fn advance_window_stops_once_supply_covers_the_demand() {
     unsafe { drain_windows(&mut st) };
 }
 
-/// `:360`: with supply already past 2, a window that is still mostly untouched must *not* be abandoned - the
-/// guard's job is the opposite, to stop once the window is well committed. Reached here because `:358` cannot fire.
+/// [arena_test-advance-window-stops-onc-5]: with supply already past 2, a window that is still mostly untouched must *not* be abandoned - the
+/// guard's job is the opposite, to stop once the window is well committed. Reached here because [arena_test-advance-window-stops-onc-6] cannot fire.
 #[test]
 fn advance_window_stops_when_the_window_is_already_committed() {
     let _s = serialise();
@@ -1342,15 +1342,15 @@ fn advance_window_stops_when_the_window_is_already_committed() {
     w.pages_in_use = 0;
 
     let mapped_before = st.mapped_bytes.load(Ordering::Acquire);
-    // next = LAYOUTS[next_layout = 1].pages = 63, so units = 1 puts the `:358` threshold at 63. The whole walk
-    // only reaches supply = 2 + 13 = 15, so `15 > 63` is false on every iteration and `:358` cannot fire - control
-    // reaches `:360` alone: supply 15 > 2, and this window is on layout 0 with region.bytes / FIB_UNIT = 15, so
+    // next = LAYOUTS[next_layout = 1].pages = 63, so units = 1 puts the [arena_test-advance-window-stops-whe-1] threshold at 63. The whole walk
+    // only reaches supply = 2 + 13 = 15, so `15 > 63` is false on every iteration and [arena_test-advance-window-stops-whe-2] cannot fire - control
+    // reaches [arena_test-advance-window-stops-whe-3] alone: supply 15 > 2, and this window is on layout 0 with region.bytes / FIB_UNIT = 15, so
     // pages_in_use 0 * 4 = 0 < 15 is true and the guard returns.
     st.advance_window(w, 0, 1);
 
     // The window has not been touched at all (`pages_in_use` 0), and upstream's rule returns in exactly that
     // case: pre-touching is for windows that are already being consumed, not for an empty one.
-    assert_eq!(st.window_count, 1, "`:360` returns before `:365`");
+    assert_eq!(st.window_count, 1, "`[c70]` returns before `[c71]`");
     assert_eq!(st.mapped_bytes.load(Ordering::Acquire), mapped_before);
     assert!(
         st.standby.is_none(),
@@ -1360,7 +1360,7 @@ fn advance_window_stops_when_the_window_is_already_committed() {
     unsafe { drain_windows(&mut st) };
 }
 
-/// `:353`/`:361`: a standby suppresses *both* early-outs, and `next` comes from the standby's own layout rather
+/// [arena_test-advance-window-stops-whe-4]/[arena_test-advance-window-stops-whe-4]: a standby suppresses *both* early-outs, and `next` comes from the standby's own layout rather
 /// than the arena's cursor.
 ///
 /// The `w` argument is a standalone boxed window, not the standby. That is deliberate and load-bearing for
@@ -1368,7 +1368,7 @@ fn advance_window_stops_when_the_window_is_already_committed() {
 /// then writes to it, so passing the standby itself as `w` would hold a `&Window` across a mutation of the same
 /// object - undefined behaviour that the borrow checker cannot see because `standby` is a `NonNull`. Upstream's
 /// real caller cannot hit this: `reserve_run` passes a window from `windows`, and a standby is by construction not
-/// linked there until `:193`.
+/// linked there until [arena_test-advance-window-stops-whe-5].
 #[test]
 fn advance_window_standby_suppresses_both_early_outs() {
     let _s = serialise();
@@ -1386,8 +1386,8 @@ fn advance_window_standby_suppresses_both_early_outs() {
     let sb_ptr = st.standby.expect("partial leaves standby").as_ptr();
 
     // A `w` chosen so that BOTH early-outs would fire if their `!standby` conjunct were dropped:
-    //   `:358` with units 8: next / units = 63 / 8 = 7, and supply reaches 15 > 7 on the second iteration.
-    //   `:360`: supply 15 > 2, and pages_in_use 0 * 4 = 0 < 63 = bytes / FIB_UNIT.
+    //   [arena_test-advance-window-standby-s-1] with units 8: next / units = 63 / 8 = 7, and supply reaches 15 > 7 on the second iteration.
+    //   [arena_test-advance-window-standby-s-2]: supply 15 > 2, and pages_in_use 0 * 4 = 0 < 63 = bytes / FIB_UNIT.
     // Suppressing them is the only reason this call reaches `prepare_window` at all.
     let arg = Box::new(Window::new());
     // SAFETY: a window this test owns outright via `Box::new`, live for the rest of the test, and only its two
@@ -1420,18 +1420,18 @@ fn advance_window_standby_suppresses_both_early_outs() {
     assert!(st.standby.is_some(), "still incomplete");
 
     // Complete it so `drain_windows` owns the teardown, matching upstream's destructor which handles a leftover
-    // standby separately (`:873`-`:875`).
+    // standby separately ([arena_test-advance-window-standby-s-3]).
     assert!(st.prepare_window(FIB_UNITS, 0));
     unsafe { drain_windows(&mut st) };
     assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "both windows debited");
 }
 
-/// `:353` alone: `standby ? standby->layout : next_layout`. In every other test here the standby was created at
+/// [arena_test-advance-window-standby-s-4] alone: `standby ? standby->layout : next_layout`. In every other test here the standby was created at
 /// the current cursor, so both operands of that ternary agree and either one passes. This one forces them apart.
 ///
 /// The direction matters, and an earlier version of this test got it wrong. Putting the standby on the *smaller*
 /// layout and reading `next` from the larger cursor makes the batch far too big - big enough to cross the window's
-/// own ceiling, where `prepare_window` clamps `end = units.min(touched + pages)` (`:174`) - so both readings drive
+/// own ceiling, where `prepare_window` clamps `end = units.min(touched + pages)` ([arena_test-advance-window-standby-s-5]) - so both readings drive
 /// `touched` to `units` and finish the window identically. That injection survived.
 ///
 /// Do not read that as "over-provisioning is invisible", which is what I wrote in the lane doc and later measured
@@ -1463,8 +1463,8 @@ fn advance_window_uses_the_standbys_own_layout_not_the_cursor() {
     );
     assert_eq!(unsafe { &*sb_ptr }.touched, 3);
 
-    // Pull the cursor *back*. Upstream never does this: `:200` only advances, and only on a completed provisioning,
-    // which also clears the standby at `:202`. But `:353` is written as though the two could disagree, and making
+    // Pull the cursor *back*. Upstream never does this: [arena_test-advance-window-uses-the-1] only advances, and only on a completed provisioning [arena_test-advance-window-uses-the--1]
+    // which also clears the standby at [arena_test-advance-window-uses-the-2]. But [arena_test-advance-window-uses-the-2] is written as though the two could disagree, and making [arena_test-advance-window-uses-the--2]
     // them disagree is the only way to observe which one the expression reads.
     st.next_layout = 0;
 
@@ -1489,7 +1489,7 @@ fn advance_window_uses_the_standbys_own_layout_not_the_cursor() {
     assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "and a partial takes no credit");
 
     // Finish it so `drain_windows` owns the teardown; upstream's destructor handles a leftover standby at its own
-    // `:873`-`:875`, which no test helper here reproduces.
+    // [arena_test-advance-window-uses-the-3], which no test helper here reproduces. [arena_test-advance-window-uses-the--3]
     assert!(st.prepare_window(FIB_UNITS, 0), "and it must still be resumable afterwards");
     unsafe { drain_windows(&mut st) };
     assert_eq!(
@@ -1499,7 +1499,7 @@ fn advance_window_uses_the_standbys_own_layout_not_the_cursor() {
     );
 }
 
-/// `:364`: the `max(2, ...)` floor on `batch`. It only bites when `(remaining + supply) / (supply + 1)` is 0 or 1,
+/// [arena_test-advance-window-uses-the-4]: the `max(2, ...)` floor on `batch`. It only bites when `(remaining + supply) / (supply + 1)` is 0 or 1 [arena_test-advance-window-uses-the--4]
 /// which needs a nearly-finished standby sitting on top of a large supply - the ordinary cases are all clamped
 /// away by `prepare_window` and cannot see the difference.
 #[test]
@@ -1513,7 +1513,7 @@ fn advance_window_floors_the_batch_at_two() {
     assert_eq!(st.inventory[5], 1);
 
     // Standby on layout 2 (255 pages). `touched` is then pushed to 245 so remaining = 10; upstream's `reserve_run`
-    // owns that field (`:334`), and no cheap call sequence reaches it, so it is written directly. Only the
+    // owns that field ([arena_test-advance-window-floors-th-1]), and no cheap call sequence reaches it, so it is written directly. Only the
     // arithmetic is being steered: pages past 245 are not faulted, and `prepare_window` will write them in bounds
     // because `back` mapped all 255 for this layout (`region.bytes` is asserted below to keep that honest).
     st.next_layout = 2;
@@ -1542,7 +1542,7 @@ fn advance_window_floors_the_batch_at_two() {
     assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "both windows debited");
 }
 
-/// `:363`: the `min(64, ...)` cap on `batch`. Upstream's own bound, and it is the only thing keeping one call from
+/// [arena_test-advance-window-floors-th-2]: the `min(64, ...)` cap on `batch`. Upstream's own bound, and it is the only thing keeping one call from
 /// faulting in a whole window's worth of pages at once: without it `batch` would be 508 and the window would
 /// complete in a single step.
 #[test]
@@ -1584,8 +1584,8 @@ fn advance_window_caps_the_batch_at_sixty_four() {
 }
 
 // ---------------------------------------------------------------------------------------
-// U3a: the four list operations - `unlink_run` (`arena.hpp:207`-`:217`), `list_run`
-// (`:220`-`:226`), `can_reclaim` (`:229`-`:244`), `park` (`:552`-`:559`).
+// U3a: the four list operations - `unlink_run` ([arena_test-advance-window-caps-the-1]), `list_run` [arena_test-advance-window-caps-the--1]
+// ([arena_test-advance-window-caps-the-2]), `can_reclaim` ([arena_test-advance-window-caps-the-2]), `park` ([arena_test-advance-window-caps-the-2]). [arena_test-advance-window-caps-the--2]
 //
 // Nothing here publishes to `region` or carves the process-wide reservation, so unlike the
 // provisioning tests above these need no `serialise()` guard: they are pure pointer surgery on
@@ -1630,8 +1630,8 @@ fn unlink_run_is_idempotent_and_reports_whether_it_detached() {
     let p = runs[0];
     // SAFETY: `p` is live for the whole test and each call borrows it exclusively.
     unsafe {
-        // `arena.hpp:209`: an unlisted run is a no-op. Upstream returns `void`; the Rust `bool`
-        // makes the branch observable, which is what lets `release_run:418` keep its own
+        // [arena_test-unlink-run-is-idempotent-1]: an unlisted run is a no-op. Upstream returns `void`; the Rust `bool`
+        // makes the branch observable, which is what lets release_run[arena_test-unlink-run-is-idempotent-2] keep its own
         // `if ( r.listed )` guard without double-unlinking silently.
         assert!(!(*p).listed, "a fresh run is not listed");
         assert!(!st.unlink_run(&mut *p), "unlinking an unlisted run must report no work");
@@ -1641,7 +1641,7 @@ fn unlink_run_is_idempotent_and_reports_whether_it_detached() {
         assert!(st.active[usize::from((*p).cls)].is_some(), "the class anchor names it");
         assert!(st.unlink_run(&mut *p), "a listed run must report the detach");
 
-        // `:215`-`:216`: both links clear *with* the bit. A stale `next` left behind would be
+        // [arena_test-unlink-run-is-idempotent-3]: both links clear *with* the bit. A stale `next` left behind would be
         // followed as a live list edge by the next walk of this class.
         assert_eq!(run_state(p), (None, None, false, false), "links and `listed` clear together");
         assert_eq!(st.active[usize::from((*p).cls)], None, "the sole element empties the anchor");
@@ -1662,7 +1662,7 @@ fn list_run_pushes_at_the_head_and_unlink_splices_the_middle() {
         for p in runs.iter() {
             (**p).cls = 7;
         }
-        // Listed a, b, c: each push takes the head (`:222` then `:224`), so the list reads c -> b -> a.
+        // Listed a, b, c: each push takes the head ([arena_test-list-run-pushes-at-the-h-1] then [arena_test-list-run-pushes-at-the-h-1]), so the list reads c -> b -> a.
         st.list_run(&mut *a);
         st.list_run(&mut *b);
         st.list_run(&mut *c);
@@ -1670,11 +1670,11 @@ fn list_run_pushes_at_the_head_and_unlink_splices_the_middle() {
         assert_eq!(run_state(c).0, NonNull::new(b), "c reaches b");
         assert_eq!(run_state(b).0, NonNull::new(a), "b reaches a");
         assert_eq!(run_state(a).0, None, "a is the tail");
-        assert_eq!(run_state(a).1, NonNull::new(b), "a points back at b (`:223`)");
+        assert_eq!(run_state(a).1, NonNull::new(b), "a points back at b (`[c72]`)");
         assert_eq!(run_state(b).1, NonNull::new(c), "b points back at c");
         assert_eq!(run_state(c).1, None, "the head has no predecessor");
 
-        // Middle removal: `:211` gives the predecessor our successor, `:214` gives the successor
+        // Middle removal: [arena_test-list-run-pushes-at-the-h-2] gives the predecessor our successor, [arena_test-list-run-pushes-at-the-h-2] gives the successor
         // our predecessor, so c and a become adjacent and b leaves fully detached.
         assert!(st.unlink_run(&mut *b));
         assert_eq!(st.active[7], NonNull::new(c), "a middle removal must not move the head");
@@ -1682,7 +1682,7 @@ fn list_run_pushes_at_the_head_and_unlink_splices_the_middle() {
         assert_eq!(run_state(a).1, NonNull::new(c), "a points back at c directly");
         assert_eq!(run_state(b), (None, None, false, false), "b comes out clean");
 
-        // Head removal writes the anchor instead of a neighbour (`:213`).
+        // Head removal writes the anchor instead of a neighbour ([arena_test-list-run-pushes-at-the-h-3]).
         assert!(st.unlink_run(&mut *c));
         assert_eq!(st.active[7], NonNull::new(a), "a becomes the head");
         assert_eq!(run_state(a).1, None, "a has no predecessor now");
@@ -1725,7 +1725,7 @@ fn list_run_names_a_corrupt_class_instead_of_writing_out_of_bounds() {
     let runs = boxed_runs(1);
     let p = runs[0];
     // `cls` is a raw `u8`; its valid 0..=128 range is emergent (`classes_by_size` over a 4096-byte
-    // table) against a 129-entry array (`config.rs:167`), so the guard is real and not redundant.
+    // table) against a 129-entry array ([arena_test-list-run-names-a-corrupt-1]), so the guard is real and not redundant.
     // The release profile must NOT panic: it takes the early return, and that half is asserted
     // below, which the `cfg_attr` pair makes explicit rather than hiding.
     unsafe {
@@ -1750,15 +1750,15 @@ fn park_pushes_on_the_rank_list_and_bumps_the_count() {
             (**p).cls = 0;
         }
         assert!(st.park(&mut *a));
-        assert_eq!(st.parked[6], NonNull::new(a), "a lone parked run is the head (`:556`)");
-        assert_eq!(st.parked_count[6], 1, "the count U3b compares against PARKED_LIMIT (`:557`)");
-        assert!((*a).parked, "`parked` is set after the list is consistent (`:558`)");
+        assert_eq!(st.parked[6], NonNull::new(a), "a lone parked run is the head (`[c73]`)");
+        assert_eq!(st.parked_count[6], 1, "the count U3b compares against PARKED_LIMIT (`[c74]`)");
+        assert!((*a).parked, "`parked` is set after the list is consistent (`[c75]`)");
         assert_eq!(run_state(a).0, None, "nothing was on the list, so no successor");
 
         assert!(st.park(&mut *b));
         assert_eq!(st.parked[6], NonNull::new(b), "singly-linked push: last in is head");
         assert_eq!(st.parked_count[6], 2);
-        assert_eq!(run_state(b).0, NonNull::new(a), "the old head becomes b's successor (`:555`)");
+        assert_eq!(run_state(b).0, NonNull::new(a), "the old head becomes b's successor (`[c76]`)");
         assert_eq!(run_state(a).0, None, "a is the tail");
         // `park` never writes `prev`: the parked list is singly linked, unlike the class list.
         assert_eq!(run_state(b).1, None, "park must not leave a prev pointer set");
@@ -1777,7 +1777,7 @@ fn park_refuses_an_out_of_range_rank_without_touching_state() {
     let mut st = ArenaState::new();
     let runs = boxed_runs(1);
     let p = runs[0];
-    // Upstream indexes off the end of both `parked` and `parked_count` (`:556`-`:557`); this port
+    // Upstream indexes off the end of both `parked` and `parked_count` ([arena_test-park-refuses-an-out-of-r-1]); this port
     // refuses. Release must not panic, and must leave the state bit-for-bit alone.
     unsafe {
         (*p).rank = RANK_COUNT as u8;
@@ -1796,14 +1796,14 @@ fn can_reclaim_passes_an_empty_window_and_skips_unpublished_slots() {
     let w = Box::into_raw(Box::new(Window::new()));
     // SAFETY: `w` is live for the rest of the test and nobody else holds it.
     unsafe {
-        // `:231` with an empty range is the vacuous C++ loop, so "reclaimable", not a failure.
+        // [arena_test-can-reclaim-passes-an-em-1] with an empty range is the vacuous C++ loop, so "reclaimable", not a failure.
         assert!(st.can_reclaim(&*w, 0, 0), "an empty page range is reclaimable");
         assert!(st.can_reclaim(&*w, 4, 4), "including away from the start");
-        // A fresh window has no runs at all: every slot reads `node == 0`, which `:232` skips.
+        // A fresh window has no runs at all: every slot reads `node == 0`, which [arena_test-can-reclaim-passes-an-em-2] skips.
         assert!(st.can_reclaim(&*w, 0, FIB_UNITS), "an all-empty window is reclaimable");
 
         // A slot that carries blockers but was never published to the tree must still be skipped,
-        // because `:232`'s `continue` precedes every other test. This is the ordering the C++
+        // because [arena_test-can-reclaim-passes-an-em-3]'s `continue` precedes every other test. This is the ordering the C++
         // depends on: an unpublished slot's other fields are uninitialised garbage.
         (*w).runs[9].node = 0;
         (*w).runs[9].temporal = true;
@@ -1827,7 +1827,7 @@ fn can_reclaim_blocks_on_each_of_the_four_predicates() {
         r.used = 0;
         assert!(st.can_reclaim(&*w, 4, 5), "a published, idle, unblocked run is reclaimable");
 
-        // `:233` blocker 1 of 3.
+        // [arena_test-can-reclaim-blocks-on-ea-1] blocker 1 of 3.
         r.temporal = true;
         assert!(!st.can_reclaim(&*w, 4, 5), "a temporal run is still reachable by time key");
         r.temporal = false;
@@ -1853,7 +1853,7 @@ fn can_reclaim_blocks_on_each_of_the_four_predicates() {
         assert!(!st.can_reclaim(&*w, 4, 5), "but the quarantined run itself blocks");
         st.quarantined[2] = None;
 
-        // `:238`-`:239`: `used` is only the cheap gate in front of the per-slot scan. A run that
+        // [arena_test-can-reclaim-blocks-on-ea-2]: `used` is only the cheap gate in front of the per-slot scan. A run that
         // claims used slots but has none live passes - which is why the scan cannot be replaced by
         // `used == 0`, and why a stale `used` stalls reclaim instead of corrupting it.
         (*w).runs[4].used = 2;
@@ -1876,7 +1876,7 @@ fn can_reclaim_blocks_on_each_of_the_four_predicates() {
         );
         (*w).runs[4].live[3].store(0, Ordering::Release);
         assert!(st.can_reclaim(&*w, 4, 5), "clearing both unblocks");
-        // NOTE `:237` is the reason the scan must be exhaustive at all: "used includes cached slots",
+        // NOTE [arena_test-can-reclaim-blocks-on-ea-3] is the reason the scan must be exhaustive at all: "used includes cached slots"
         // and a remote free stays live until the owner drains it, so any slot the scan skips can be a
         // block still handed out to another thread after the page is reclaimed.
         (*w).runs[4].live[2].store(1, Ordering::Release);
@@ -1884,7 +1884,7 @@ fn can_reclaim_blocks_on_each_of_the_four_predicates() {
         (*w).runs[4].live[2].store(0, Ordering::Release);
 
         // Out-of-range `end` is clamped rather than fatal, and the demand arm cannot fire on this
-        // profile (`PROVISIONED` is const-asserted false at `config.rs:489`).
+        // profile (`PROVISIONED` is const-asserted false at [arena_test-can-reclaim-blocks-on-ea-4]).
         assert!(st.can_reclaim(&*w, 0, FIB_UNITS + 50), "end is clamped to the run array");
         assert!(st.can_reclaim(&*w, FIB_UNITS + 50, FIB_UNITS + 60), "first past the end is empty");
     }
@@ -1895,11 +1895,11 @@ fn can_reclaim_blocks_on_each_of_the_four_predicates() {
 //
 // These use a hand-built window rather than `prepare_window`, because what is under test is the bookkeeping of
 // one release, not a real mapping. With `region.base` null the hint index of unit `u` collapses to `u & 255`
-// (`:63`-`:68` mixes in `page / (sheet_align / unit)`, which is 0 for the first window), so the slots the
+// ([arena_test-can-reclaim-blocks-on-ea-5] mixes in `page / (sheet_align / unit)`, which is 0 for the first window), so the slots the
 // function must clear are computable here instead of being recovered from a mapped address.
 //
 // `tracked` and `frozen` are driven independently below even though production keeps them exact inverses
-// (`arena.hpp:1272`-`:1275` and `:380`; deviation 4 on `release_run` gives the proof). Deliberate: that pair is
+// ([arena_test-can-reclaim-blocks-on-ea-6] and [arena_test-can-reclaim-blocks-on-ea-6]; deviation 4 on `release_run` gives the proof). Deliberate: that pair is
 // what the new `debug_assert` watches. A test that only ever set one of the two would pass whether the
 // inventory argument was keyed on `tracked` or on `!frozen`, which is the distinction the assert protects.
 
@@ -1916,7 +1916,7 @@ unsafe fn release_setup(
     // SAFETY: the caller takes ownership of `w` and releases it via `release_teardown`.
     unsafe {
         let w = Box::into_raw(Box::new(Window::new()));
-        // Upstream order (`arena.hpp:182`, `:194`): init untracked, then attach the inventory.
+        // Upstream order ([arena_test-release-setup-1], [arena_test-release-setup-1]): init untracked, then attach the inventory.
         (*w).tree.init(None, 3);
         if tracked {
             (*w).tree.track(None, Some(&mut st.inventory));
@@ -1937,9 +1937,9 @@ unsafe fn release_setup(
         (*w).pages_in_use = units as u16;
         (*w).runs_in_use = 1;
         st.tier_bytes[usize::from(tier)].store(units * FIB_UNIT, Ordering::Relaxed);
-        // No `free_pages` debit here. `prepare_window` credits that counter at `:199`, and a hand-built window
+        // No `free_pages` debit here. `prepare_window` credits that counter at [arena_test-release-setup-2], and a hand-built window
         // never ran it, so debiting would underflow. The tests assert the release's credit as a *delta* from
-        // whatever the counter held, which pins `:424` exactly without inventing a baseline.
+        // whatever the counter held, which pins [arena_test-release-setup-3] exactly without inventing a baseline.
         for p in page..page + units {
             (*w).start[p].store(id + 1, Ordering::Release);
         }
@@ -1971,34 +1971,34 @@ fn release_run_hands_the_span_back_and_voids_the_run() {
         st.release_run(&mut *w, page, false);
 
         let r = &(*w).runs[page];
-        assert_eq!(r.node, 0, "`:429`: the run is void; this is what makes `evict` skip the page");
+        assert_eq!(r.node, 0, "`[c77]`: the run is void; this is what makes `evict` skip the page");
         assert_eq!(r.cls, 7, "release clears the node, not the classification");
         assert_eq!(
             r.rank, 4,
-            "nor the rank: `take_parked` still indexes `parked[]` by it (`:538`-`:540`)"
+            "nor the rank: `take_parked` still indexes `parked[]` by it (`[c78]`)"
         );
         assert_eq!(r.used, 1, "`used` belongs to the slot path (U4), not to releasing the grant");
         for p in page..page + units {
             assert_eq!(
                 (*w).start[p].load(Ordering::Acquire),
                 0,
-                "page {p} of the span must retract (`:419`)"
+                "page {p} of the span must retract (`[c79]`)"
             );
         }
         assert_eq!((*w).start[outside].load(Ordering::Acquire), 99, "and no page outside it");
-        assert_eq!((*w).pages_in_use, 0, "`:426`");
-        assert_eq!((*w).runs_in_use, 0, "`:427`");
+        assert_eq!((*w).pages_in_use, 0, "`[c80]`");
+        assert_eq!((*w).runs_in_use, 0, "`[c81]`");
         assert_eq!(
             st.free_pages.load(Ordering::Acquire),
             free_before + units,
-            "`:424` credits exactly the span, no more"
+            "`[c82]` credits exactly the span, no more"
         );
-        assert_eq!(st.tier_bytes[2].load(Ordering::Acquire), 0, "`:428` debits the tier charge");
+        assert_eq!(st.tier_bytes[2].load(Ordering::Acquire), 0, "`[c83]` debits the tier charge");
         assert_eq!(st.tier_bytes[0].load(Ordering::Acquire), 0, "and touches no other tier");
-        // The block is back in the forest. `mask` bit r only says "free list r is non-empty" (`tree.rs:109`),
+        // The block is back in the forest. `mask` bit r only says "free list r is non-empty" ([arena_test-release-run-hands-the-sp-1])
         // and a coalesced buddy could satisfy that without this node being free, so the load-bearing claim is
         // about **this node id**: `release` ends by inserting `id` at its own rank, hence `AVAILABLE`
-        // (`tree.rs:59`). `free_units` is kept alongside it as the span check - a release that handed back the
+        // ([arena_test-release-run-hands-the-sp-2]). `free_units` is kept alongside it as the span check - a release that handed back the
         // wrong size would leave the state right and the total wrong.
         assert_eq!(
             (*w).tree.state(id),
@@ -2023,7 +2023,7 @@ fn release_run_clears_every_hint_that_names_this_run_and_no_other() {
     unsafe {
         let (w, id, page, units) = release_setup(&mut st, 4, 7, 2, true);
         let me = NonNull::new(&mut (*w).runs[page]).unwrap();
-        // A classified run covers `units` hint slots, one per page of the span (`:410`).
+        // A classified run covers `units` hint slots, one per page of the span ([arena_test-release-run-clears-every-1]).
         for i in 0..units {
             st.hints.slot(hint_index(page + i) as usize).run = Some(me);
         }
@@ -2031,7 +2031,7 @@ fn release_run_clears_every_hint_that_names_this_run_and_no_other() {
         let decoy = boxed_runs(1);
         let other = NonNull::new(decoy[0]).unwrap();
         st.hints.slot(hint_index(page + units) as usize).run = Some(other);
-        // `window` is constant across one sheet (`:67`), so within a window the map is just `page ^ k`
+        // `window` is constant across one sheet ([arena_test-release-run-clears-every-2]), so within a window the map is just `page ^ k`
         // masked: adjacent pages can never share a slot, which is what makes the loop below `units`
         // distinct clears rather than `units` writes to one slot.
         for i in 1..units {
@@ -2070,7 +2070,7 @@ fn release_run_of_an_unclassified_run_clears_only_the_first_hint() {
     unsafe {
         let (w, _id, page, units) = release_setup(&mut st, 4, 0, 1, true);
         let me = NonNull::new(&mut (*w).runs[page]).unwrap();
-        // `cls == 0` is upstream's falsy unclassified, and `:410` then scans one page, not the span.
+        // `cls == 0` is upstream's falsy unclassified, and [arena_test-release-run-of-an-unclas-1] then scans one page, not the span.
         st.hints.slot(hint_index(page) as usize).run = Some(me);
         st.hints.slot(hint_index(page + 1) as usize).run = Some(me);
         // `vacant[0]` is a real slot, not a discard bucket, so an unclassified release must leave it alone.
@@ -2086,12 +2086,12 @@ fn release_run_of_an_unclassified_run_clears_only_the_first_hint() {
         assert_eq!(
             st.hints.peek(hint_index(page + 1) as usize).run,
             Some(me),
-            "`:410` scans `r.cls ? units : 1`, so the rest of the span is not touched"
+            "`[c84]` scans `r.cls ? units : 1`, so the rest of the span is not touched"
         );
         assert_eq!(
             st.vacant[0],
             Some(me),
-            "`:417` is guarded by `r.cls &&`: index 0 of `vacant` survives an unclassified release"
+            "`[c85]` is guarded by `r.cls &&`: index 0 of `vacant` survives an unclassified release"
         );
         assert_eq!(units, 8, "the span was 8 pages and only one hint was cleared");
         release_teardown(w);
@@ -2123,9 +2123,9 @@ fn release_run_drops_hot_and_vacant_only_when_they_name_this_run() {
         st.hot = HotSlot { run: Some(me2), available: true, ptr: core::ptr::null_mut(), slot: 0 };
         st.vacant[9] = Some(me2);
         st.release_run(&mut *w2, page2, false);
-        assert_eq!(st.hot.run, None, "`:416`: `hot = {{}}` is a whole-slot reset");
+        assert_eq!(st.hot.run, None, "`[c86]`: `hot = {{}}` is a whole-slot reset");
         assert!(!st.hot.available, "including the availability flag, not just the pointer");
-        assert_eq!(st.vacant[9], None, "`:417`: the class's vacant pointer is dropped");
+        assert_eq!(st.vacant[9], None, "`[c87]`: the class's vacant pointer is dropped");
         release_teardown(w);
         release_teardown(w2);
         free_runs(&decoy);
@@ -2139,7 +2139,7 @@ fn release_run_unlinks_a_listed_run_and_leaves_an_unlisted_one_alone() {
     // SAFETY: both windows and their runs stay live to the end of the block.
     unsafe {
         let (w, _id, page, _units) = release_setup(&mut st, 4, 11, 2, true);
-        // An unlisted run: `:418` skips `unlink_run`, so the class anchor must not move.
+        // An unlisted run: [arena_test-release-run-unlinks-a-li-1] skips `unlink_run`, so the class anchor must not move.
         st.release_run(&mut *w, page, false);
         assert_eq!(st.active[11], None, "nothing was listed, so nothing was unlinked");
 
@@ -2147,10 +2147,10 @@ fn release_run_unlinks_a_listed_run_and_leaves_an_unlisted_one_alone() {
         let (w2, _id2, page2, _u2) = release_setup(&mut st, 4, 11, 2, true);
         let head = NonNull::new(&mut (*w2).runs[page2]);
         st.list_run(&mut (*w2).runs[page2]);
-        assert_eq!(st.active[11], head, "list_run pushes at the head (`:222`)");
+        assert_eq!(st.active[11], head, "list_run pushes at the head (`[c88]`)");
         assert!((*w2).runs[page2].listed, "and marks it");
         st.release_run(&mut *w2, page2, false);
-        assert_eq!(st.active[11], None, "`:418` detached it");
+        assert_eq!(st.active[11], None, "`[c89]` detached it");
         assert!(!(*w2).runs[page2].listed, "and cleared the flag");
         assert_eq!((*w2).runs[page2].next, None, "the link itself is broken by `unlink_run`");
         release_teardown(w);
@@ -2165,7 +2165,7 @@ fn release_run_on_an_untracked_frozen_window_skips_the_sync_and_the_credit() {
     // SAFETY: one live window, unshared.
     unsafe {
         // Untracked from the start, which is the state a real `freeze` reaches via `untrack_window`
-        // (`arena.hpp:1272`-`:1273`) before it sets `frozen` (`:1275`).
+        // ([arena_test-release-run-on-an-untrac-1]) before it sets `frozen` ([arena_test-release-run-on-an-untrac-1]).
         let (w, _id, page, units) = release_setup(&mut st, 4, 7, 2, false);
         (*w).region.frozen.store(true, Ordering::Relaxed);
         // Put rank 4 on the arena's rank list as though this window were tracked, so the skipped
@@ -2174,7 +2174,7 @@ fn release_run_on_an_untracked_frozen_window_skips_the_sync_and_the_credit() {
         st.rank_mask |= 1 << 4;
         let free_before = st.free_pages.load(Ordering::Relaxed);
 
-        // No panic: `release(None, ..)` is the argument `check_inv` (`tree.rs:216`) demands here.
+        // No panic: `release(None, ..)` is the argument `check_inv` ([arena_test-release-run-on-an-untrac-2]) demands here.
         st.release_run(&mut *w, page, false);
 
         assert_eq!((*w).runs[page].node, 0, "the run is still voided");
@@ -2183,11 +2183,11 @@ fn release_run_on_an_untracked_frozen_window_skips_the_sync_and_the_credit() {
             0,
             "the publish array still retracts - that step is not gated on `frozen`"
         );
-        assert_eq!(st.free_pages.load(Ordering::Acquire), free_before, "`:422` skips the credit");
-        assert_eq!(st.ranks[4], NonNull::new(w), "and `:423` skips the rank sync");
+        assert_eq!(st.free_pages.load(Ordering::Acquire), free_before, "`[c90]` skips the credit");
+        assert_eq!(st.ranks[4], NonNull::new(w), "and `[c91]` skips the rank sync");
         assert_ne!(st.rank_mask & (1 << 4), 0, "so the rank bit survives, deliberately");
-        assert_eq!((*w).pages_in_use, 0, "`:426` is NOT gated upstream, so it still runs");
-        assert_eq!(st.tier_bytes[2].load(Ordering::Acquire), 0, "`:428` is not gated either");
+        assert_eq!((*w).pages_in_use, 0, "`[c92]` is NOT gated upstream, so it still runs");
+        assert_eq!(st.tier_bytes[2].load(Ordering::Acquire), 0, "`[c93]` is not gated either");
         let _ = units;
         release_teardown(w);
     }
@@ -2196,7 +2196,7 @@ fn release_run_on_an_untracked_frozen_window_skips_the_sync_and_the_credit() {
 #[test]
 fn release_run_sizes_the_span_from_the_topology_node_and_not_from_the_run() {
     let _s = serialise();
-    // `:404`-`:405` is `nodes[r.node]` then `__fib_topology.sizes[node.rank]`, so the span comes from the
+    // [arena_test-release-run-sizes-the-sp-1] is `nodes[r.node]` then `__fib_topology.sizes[node.rank]`, so the span comes from the
     // *tree* node's rank. `Run` also carries a `rank` field (`runs.rs`) and `reserve_run` fills it in, which
     // makes `w.runs[page].rank` a plausible-looking but wrong source: the two agree only while the run's
     // cached rank has not drifted from the grant. A test that builds them equal cannot tell them apart, and
@@ -2219,7 +2219,7 @@ fn release_run_sizes_the_span_from_the_topology_node_and_not_from_the_run() {
         let free_before = st.free_pages.load(Ordering::Relaxed);
         st.release_run(&mut *w, page, false);
 
-        // `:419` spans the whole grant, not the run's cached rank. The tail past `units_lie` is the part a
+        // [arena_test-release-run-sizes-the-sp-2] spans the whole grant, not the run's cached rank. The tail past `units_lie` is the part a
         // wrong source leaves published, and a stale entry there is a page that reads as handed back while
         // the tree already owns it.
         for p in page..page + units_true {
@@ -2229,13 +2229,13 @@ fn release_run_sizes_the_span_from_the_topology_node_and_not_from_the_run() {
                 "publish entry {p} of the {units_true}-unit span survives a rank-{lie_rank} lie"
             );
         }
-        assert_eq!((*w).pages_in_use, 0, "`:426` debits the true span");
+        assert_eq!((*w).pages_in_use, 0, "`[c94]` debits the true span");
         assert_eq!(
             st.free_pages.load(Ordering::Acquire),
             free_before + units_true,
-            "`:424` credits the true span"
+            "`[c95]` credits the true span"
         );
-        assert_eq!(st.tier_bytes[2].load(Ordering::Acquire), 0, "`:428` charges the true span");
+        assert_eq!(st.tier_bytes[2].load(Ordering::Acquire), 0, "`[c96]` charges the true span");
         release_teardown(w);
     }
 }
@@ -2255,8 +2255,8 @@ fn release_run_refuses_a_page_that_holds_no_run() {
         let free_before = st.free_pages.load(Ordering::Relaxed);
         let mask = (*w).tree.mask();
 
-        // `node == 0` is the "no run here" marker (`runs.rs:313`) and every upstream caller filters on it
-        // before calling (`:266`, `:289`). Releasing node 0 would hand back the forest root's block, so the
+        // `node == 0` is the "no run here" marker ([arena_test-release-run-refuses-a-pa-1]) and every upstream caller filters on it
+        // before calling ([arena_test-release-run-refuses-a-pa-2], [arena_test-release-run-refuses-a-pa-2]). Releasing node 0 would hand back the forest root's block, so the
         // debug build names the caller and the release build must change nothing.
         (*w).runs[3].node = 0;
         st.release_run(&mut *w, 3, false);
@@ -2279,7 +2279,7 @@ fn release_run_refuses_an_unknown_node_id_without_folding_it_into_range() {
         let free_before = st.free_pages.load(Ordering::Relaxed);
         let mask = (*w).tree.mask();
         let pages = (*w).pages_in_use;
-        // An id past the table. Upstream indexes `nodes[]` unconditionally (`:404`) and reads whatever is
+        // An id past the table. Upstream indexes `nodes[]` unconditionally ([arena_test-release-run-refuses-an-u-1]) and reads whatever is
         // beyond it; this port returns. The load-bearing part of the test is *which* wrong behaviour is
         // prevented: a `% nodes.len()` style fold would land on a plausible node and release a span that
         // belongs to somebody else, so state must be bit-for-bit unchanged rather than merely unchanged
@@ -2321,12 +2321,12 @@ fn release_run_keys_the_inventory_argument_on_tracked_not_on_frozen() {
     // SAFETY: one live window, unshared.
     unsafe {
         // The state production cannot reach: tracked **and** frozen. Deviation 4 proves the two are exact
-        // inverses upstream, so the `debug_assert` at `:2192` rejects the pair - that is half of this test.
+        // inverses upstream, so the `debug_assert` at [arena_test-release-run-keys-the-inv-1] rejects the pair - that is half of this test.
         // The other half only runs in a release build, where the assert is compiled out: it is the only place
         // the two candidate keys actually diverge, and therefore the only place a `!frozen`-driven
         // implementation can be caught. Keyed on `tracked`, the inventory is still credited and the tree stays
         // internally consistent. Keyed on `!frozen`, `release` would get `None` for a tracked tree and
-        // `check_inv` (`tree.rs:216`) would be silent in release, so the arena's counts would stop tracking the
+        // `check_inv` ([arena_test-release-run-keys-the-inv-2]) would be silent in release, so the arena's counts would stop tracking the
         // forest with no observable failure anywhere else in this file.
         let (w, id, page, units) = release_setup(&mut st, 4, 7, 2, true);
         (*w).region.frozen.store(true, Ordering::Relaxed);
@@ -2345,20 +2345,20 @@ fn release_run_keys_the_inventory_argument_on_tracked_not_on_frozen() {
             "a tracked window must still credit the inventory, whatever `frozen` says"
         );
         assert_eq!((*w).tree.state(id), crate::tree::state::AVAILABLE, "the node is free again");
-        // `frozen` still governs the accounting, per `:422` and `:430`.
+        // `frozen` still governs the accounting, per [arena_test-release-run-keys-the-inv-3] and [arena_test-release-run-keys-the-inv-3].
         assert_eq!(
             st.free_pages.load(Ordering::Acquire),
             free_before,
-            "`:422` is gated on `frozen`"
+            "`[c97]` is gated on `frozen`"
         );
-        assert_eq!(st.ranks[4], NonNull::new(w), "`:423` skipped `sync_ranks`");
+        assert_eq!(st.ranks[4], NonNull::new(w), "`[c98]` skipped `sync_ranks`");
         assert_ne!(st.rank_mask & (1 << 4), 0, "so the rank bit survives");
         assert_eq!(
             (*w).pages_in_use,
             0,
-            "`:426` is not gated upstream - it still debits the {units}-unit span"
+            "`[c99]` is not gated upstream - it still debits the {units}-unit span"
         );
-        assert_eq!(st.tier_bytes[2].load(Ordering::Acquire), 0, "nor is `:428`");
+        assert_eq!(st.tier_bytes[2].load(Ordering::Acquire), 0, "nor is `[c100]`");
         release_teardown(w);
     }
 }
@@ -2371,7 +2371,7 @@ fn release_run_keeps_an_unfrozen_untracked_window_on_the_untracked_path() {
     // SAFETY: one live window, unshared.
     unsafe {
         // The mirror image: untracked and *not* frozen, i.e. the transient a window passes through between
-        // `init` (`:182`) and `track` (`:194`). No `release_run` caller can see it - the window is not on
+        // `init` ([arena_test-release-run-keeps-an-unf-1]) and `track` ([arena_test-release-run-keeps-an-unf-1]). No `release_run` caller can see it - the window is not on
         // `windows` or `ranks` yet - so the assert rejects it, and `prepare_window`'s own rollback path is what
         // creates and destroys it. In a release build the behaviour must still be safe: `release(None)` is the
         // only argument `check_inv` accepts for an untracked tree, so the inventory must not move.
@@ -2401,14 +2401,14 @@ fn release_run_keeps_an_unfrozen_untracked_window_on_the_untracked_path() {
 #[test]
 fn release_run_discards_the_window_only_past_a_strict_count_limit() {
     let _s = serialise();
-    // `:430`: `discard_idle && !w.runs_in_use && (w.frozen || window_count > window_limit)`. This needs a
+    // [arena_test-release-run-discards-the-1]: `discard_idle && !w.runs_in_use && (w.frozen || window_count > window_limit)`. This needs a
     // real window, because the discard is the whole of `discard_window` - publish, untrack, unlink, unback,
     // debit. `window_count` is arena state rather than window state, so driving it directly tests the
     // comparison; the same approach `prepare_window_sets_trim_only_after_eight_windows_over_the_initial_count`
-    // uses for `:149`.
+    // uses for [arena_test-release-run-discards-the-2].
     //
     // Nothing below reads through the window after a release that *can* discard it: `discard_window` unbacks
-    // the mapping (`:391`) and leaves the object on `idle_window`, so a post-discard field read would be a
+    // the mapping ([arena_test-release-run-discards-the-3]) and leaves the object on `idle_window`, so a post-discard field read would be a
     // use-after-free the compiler cannot see. Post-discard assertions go through `st` only.
     let mut st = ArenaState::new();
     assert!(st.prepare_window(FIB_UNITS, MAX_RANK), "need a real provisioned window");
@@ -2463,7 +2463,7 @@ fn release_run_discards_the_window_only_past_a_strict_count_limit() {
         assert!(st.idle_window.is_none(), "and nothing was queued for reuse");
 
         // Over the limit but with `discard_idle` clear: must survive. This is the arm `reclaim_for` relies on
-        // when it calls `release_run(r, false)` (`:266`, `:289`) while still walking the sheet.
+        // when it calls `release_run(r, false)` ([arena_test-release-run-discards-the-4], [arena_test-release-run-discards-the-4]) while still walking the sheet.
         let w = st.windows.expect("still linked").as_mut();
         grant(w, &mut st);
         st.window_count = WINDOW_LIMIT + 1;
@@ -2477,10 +2477,10 @@ fn release_run_discards_the_window_only_past_a_strict_count_limit() {
         assert_eq!(grant(w, &mut st).0, id, "the same block, re-armed a third time");
         let id_after = id;
         st.release_run(w, page, true);
-        assert_eq!(st.window_count, WINDOW_LIMIT, "`:392` ran through `discard_window`");
+        assert_eq!(st.window_count, WINDOW_LIMIT, "`[c101]` ran through `discard_window`");
         assert!(st.windows.is_none(), "and the window left the list");
-        assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "`:395` debited the mapping");
-        assert!(st.idle_window.is_some(), "`:397` queued the object");
+        assert_eq!(st.mapped_bytes.load(Ordering::Acquire), 0, "`[c102]` debited the mapping");
+        assert!(st.idle_window.is_some(), "`[c103]` queued the object");
         assert_eq!(st.ranks[usize::from(MAX_RANK)], None, "`untrack_window` cleared the rank head");
         assert_eq!(st.rank_mask & (1 << MAX_RANK), 0, "and the mask bit with it");
         assert_eq!(st.tier_bytes[4].load(Ordering::Acquire), 0, "and the tier debit ran");
@@ -2491,22 +2491,22 @@ fn release_run_discards_the_window_only_past_a_strict_count_limit() {
 }
 
 // =============================================================================================
-// evict (`arena.hpp:1219`-`:1256`)
+// evict ([arena_test-release-run-discards-the-5])
 //
 // Two facts about this battery, both measured rather than assumed:
 //
 // * Upstream's predicate is `r->window == &w`, but `Run::window` is never assigned in this port - its
-//   only writer is `reserve_run` (`:328`), which has not landed. The port therefore tests slot
+//   only writer is `reserve_run` ([arena_test-release-run-discards-the-6]), which has not landed. The port therefore tests slot
 //   containment over `Window::runs`. An `r.window` predicate would silently match nothing, so the
 //   inside-the-window tests below are what would fail if someone switched the predicate back early:
 //   they assert a *change*, and a vacuous predicate produces no change.
-// * `Window::new()` leaves `layout` 0 (`runs.rs:539`) and `LAYOUTS[0].pages` is 15, while a rank-4
+// * `Window::new()` leaves `layout` 0 ([arena_test-release-run-discards-the-7]) and `LAYOUTS[0].pages` is 15, while a rank-4
 //   grant from `release_setup` sits at page 500. So a whole-form evict on a hand-built window walks
 //   pages `0..15` and touches nothing. Every whole-form test here raises the layout first; without
 //   that the whole suite would pass by exercising an empty range.
 // =============================================================================================
 
-/// Raise `w`'s layout to the widest one, so `evict`'s whole-form extent (`:1223` reads
+/// Raise `w`'s layout to the widest one, so `evict`'s whole-form extent ([arena_test-release-run-discards-the-8] reads
 /// `__fib_layouts[w.layout].pages`) actually covers the page under test. Returns the extent it produced.
 unsafe fn widen_layout(w: *mut Window, need: usize) -> usize {
     // SAFETY: `w` is live. Indexing the static `LAYOUTS` table by its last entry is in range by
@@ -2566,17 +2566,17 @@ fn evict_whole_forgets_a_hot_run_inside_the_window() {
 
         st.evict(&mut *w, true, 0, 0);
 
-        assert!(st.hot.run.is_none(), "`:1232` resets `hot` wholesale, not merely `available`");
+        assert!(st.hot.run.is_none(), "`[c104]` resets `hot` wholesale, not merely `available`");
         assert_eq!(
             st.hot.slot, 0,
-            "every member goes: `hot = {{}}` is an aggregate assignment (`:738`)"
+            "every member goes: `hot = {{}}` is an aggregate assignment (`[c105]`)"
         );
         assert!(!st.hot.available);
-        assert_eq!((*w).runs[page].used, 2, "`:1229` decrements `used` on the hot run");
+        assert_eq!((*w).runs[page].used, 2, "`[c106]` decrements `used` on the hot run");
         assert_eq!(
             (*w).runs[page].vacant_bits[0],
             1u64 << 5,
-            "`:1230` re-marks the checked-out slot vacant, since nothing can now return it: the run is
+            "`[c107]` re-marks the checked-out slot vacant, since nothing can now return it: the run is
              no longer reachable as a supplier, so a slot left clear would be handed out a second time"
         );
         assert_eq!(
@@ -2607,7 +2607,7 @@ fn evict_whole_leaves_a_hot_run_from_another_window_alone() {
 
         st.evict(&mut *w, true, 0, 0);
 
-        // `:1227` guards on membership, and it has to: `discard_window` (`:1258`) and `purge` (`:1327`)
+        // [arena_test-evict-whole-leaves-a-hot-1] guards on membership, and it has to: `discard_window` ([arena_test-evict-whole-leaves-a-hot-1]) and `purge` ([arena_test-evict-whole-leaves-a-hot-1])
         // evict one sheet at a time while the hot slot belongs to whichever window last supplied a slot.
         // A blanket reset would discard a perfectly good hot run on every unrelated teardown.
         assert_eq!(st.hot.run, Some(fr), "the hot slot still names the other window's run");
@@ -2635,8 +2635,8 @@ fn evict_whole_clears_hot_even_with_nothing_checked_out() {
         let me = NonNull::new(&mut (*w).runs[page]).unwrap();
         (*w).runs[page].used = 4;
         (*w).runs[page].vacant_bits[0] = 0b1010;
-        // `available` is false. Upstream's guard is on `hot.run`, not on `hot.available` (`:1227`);
-        // `available` only selects the bookkeeping update (`:1228`). A run can be hot with no slot
+        // `available` is false. Upstream's guard is on `hot.run`, not on `hot.available` ([arena_test-evict-whole-clears-hot-e-1]);
+        // `available` only selects the bookkeeping update ([arena_test-evict-whole-clears-hot-e-2]). A run can be hot with no slot
         // handed out, and it still has to be forgotten when its window goes.
         st.hot = HotSlot { ptr: core::ptr::null_mut(), run: Some(me), slot: 3, available: false };
 
@@ -2646,7 +2646,7 @@ fn evict_whole_clears_hot_even_with_nothing_checked_out() {
         assert_eq!(
             (*w).runs[page].used,
             4,
-            "but the decrement is (`:1228`), so no credit was taken"
+            "but the decrement is (`[c108]`), so no credit was taken"
         );
         assert_eq!((*w).runs[page].vacant_bits[0], 0b1010, "and no bit was set");
         release_teardown(w);
@@ -2664,18 +2664,18 @@ fn evict_whole_purges_the_entire_hint_table() {
         let here = NonNull::new(&mut (*w).runs[page]).unwrap();
         let elsewhere = boxed_runs(1);
         let far = NonNull::new(elsewhere[0]).unwrap();
-        // A const block, not a runtime assert: `HOT_ENABLED` is a const (`config.rs:352`) and `config.rs:469`
-        // already refuses to build with it off, so the same reasoning as `arena_test.rs:149` applies - a
+        // A const block, not a runtime assert: `HOT_ENABLED` is a const ([arena_test-evict-whole-purges-the-e-1]) and [arena_test-evict-whole-purges-the-e-1]
+        // already refuses to build with it off, so the same reasoning as [arena_test-evict-whole-purges-the-e-2] applies - a
         // runtime test on a constant can only ever be dead code, whereas this makes the dependency explicit
         // at the site that needs it (with the hint table compiled out the purge is unreachable and the test
         // below would prove nothing).
-        const { assert!(HOT_ENABLED, "the hint purge at `:1236` needs the hot arena path") };
+        const { assert!(HOT_ENABLED, "the hint purge at `[c109]` needs the hot arena path") };
         st.hints.slot(0).run = Some(here);
         st.hints.slot(1).run = Some(far);
 
         st.evict(&mut *w, true, 0, 0);
 
-        // Whole-table on purpose. `:1236` writes `for ( auto & hint : hints ) hint = {}`, not a scan for
+        // Whole-table on purpose. [arena_test-evict-whole-purges-the-e-3] writes `for ( auto & hint : hints ) hint = {}`, not a scan for
         // hints naming `w`. A `RunHint` holds a page tag and a run pointer and nothing that identifies a
         // sheet, so the code cannot tell which entries went stale; a stale hint that is later followed is
         // a pointer into possibly unmapped memory, while a lost hint only costs a re-lookup.
@@ -2698,8 +2698,8 @@ fn evict_partial_leaves_the_hint_table_alone() {
 
         st.evict(&mut *w, false, page, page + 1);
 
-        // `:1235` is `if constexpr ( hot_enabled && Whole )`, so the partial form never reaches the
-        // purge. That is sound rather than an oversight: `reclaim_subtree` (`:264`) frees runs inside a
+        // [arena_test-evict-partial-leaves-the-1] is `if constexpr ( hot_enabled && Whole )`, so the partial form never reaches the
+        // purge. That is sound rather than an oversight: `reclaim_subtree` ([arena_test-evict-partial-leaves-the-2]) frees runs inside a
         // window that stays mapped, so a hint naming that sheet still points at readable memory.
         assert_eq!(st.hints.peek(0).run, Some(me), "the partial form does not touch hints at all");
         release_teardown(w);
@@ -2725,13 +2725,13 @@ fn evict_whole_evicts_only_this_window_from_the_magazines() {
         // either `StackMagazine` or `BatchMagazine` depending on `RUN_BATCH` - the gate suite builds both
         // (`run-gates-sam.sh`, `--all-features`). An earlier version of this test put *two different runs*
         // in magazine 0 and expected two decrements, which is only true for the stack: `BatchMagazine::put`
-        // refuses a second run (`runs.rs:761`) rather than adopting it, so the foreign entry was silently
+        // refuses a second run ([arena_test-evict-whole-evicts-only-1]) rather than adopting it, so the foreign entry was silently [arena_test-evict-whole-evicts-only--1]
         // dropped and `mine` was visited once (5, not 4). Asserting every `put` is what turns that class of
         // mismatch into a failure instead of a wrong count.
         //
         // The shape both types agree on is one run occupying two magazines: the stack holds two entries and
-        // decrements twice (`fib_runs.hpp:225`-`:226`), the batch accumulates two bits in one magazine and
-        // decrements `popcount(bits)` once (`fib_runs.hpp:277`-`:278`, ported at `runs.rs:816`). Either way
+        // decrements twice ([arena_test-evict-whole-evicts-only-2]), the batch accumulates two bits in one magazine [arena_test-evict-whole-evicts-only--2]
+        // decrements `popcount(bits)` once ([arena_test-evict-whole-evicts-only-3], ported at [arena_test-evict-whole-evicts-only-3]). Either way [arena_test-evict-whole-evicts-only--3]
         // three slots leave three decrements, which is the point - the count is the same under both profiles.
         //
         // Three magazine positions, not two, because the two slots carry different burdens and putting them
@@ -2760,7 +2760,7 @@ fn evict_whole_evicts_only_this_window_from_the_magazines() {
 
         st.evict(&mut *w, true, 0, 0);
 
-        // `:1237` hands one predicate to every `recent[]` magazine. Three of `mine`'s slots go, across two
+        // [arena_test-evict-whole-evicts-only-4] hands one predicate to every `recent[]` magazine. Three of `mine`'s slots go, across two [arena_test-evict-whole-evicts-only--4]
         // magazines, so `used` counting the removals is the cheapest way to show no slot was visited twice
         // and none skipped - and that the tail magazine was reached at all.
         assert_eq!(
@@ -2771,7 +2771,7 @@ fn evict_whole_evicts_only_this_window_from_the_magazines() {
         assert_eq!(
             (*mine.as_ptr()).vacant_bits[0],
             (1u64 << 2) | (1u64 << 3) | (1u64 << 5),
-            "and all three slots went back to the pile (`fib_runs.hpp:226`, batch form `:277`)"
+            "and all three slots went back to the pile (`[c110]`, batch form `[c111]`)"
         );
         assert!(st.recent[0].empty(), "magazine 0 was emptied of this window's run");
         assert!(
@@ -2857,19 +2857,19 @@ fn evict_unlinks_a_listed_run_and_clears_the_class_slot_by_identity() {
 
         st.evict(&mut *w, true, 0, 0);
 
-        assert!(!(*me.as_ptr()).listed, "`:1240` unlinks the run");
+        assert!(!(*me.as_ptr()).listed, "`[c112]` unlinks the run");
         assert_eq!(st.active[7], None, "and the class head no longer names it");
         assert_eq!(
             st.vacant[7], None,
-            "`:1250` clears the class entry, because it named exactly this run"
+            "`[c113]` clears the class entry, because it named exactly this run"
         );
         assert_eq!(
             st.quarantined[4], None,
-            "`:1251` clears the rank bucket on the same identity test"
+            "`[c114]` clears the rank bucket on the same identity test"
         );
         // Both decoys sit in a *different* bucket holding a *different* pointer, so neither the index
         // change nor the identity compare should reach them. `release_run` has the same requirement at
-        // `:417` (`vacant[r.cls] == &r`), which is why these are identity tests and not value tests.
+        // [arena_test-evict-unlinks-a-listed-r-1] (`vacant[r.cls] == &r`), which is why these are identity tests and not value tests.
         assert_eq!(st.vacant[6], Some(other), "a different class's entry is untouched");
         assert_eq!(st.quarantined[3], Some(other), "and a different rank's");
         free_runs(&decoy);
@@ -2900,12 +2900,12 @@ fn evict_splices_a_parked_run_out_of_its_rank_chain() {
 
         st.evict(&mut *w, true, 0, 0);
 
-        // Only `page` holds a published run: the tail still has `node == 0`, so `:1239` skips it and the
+        // Only `page` holds a published run: the tail still has `node == 0`, so [arena_test-evict-splices-a-parked-r-1] skips it and the
         // splice must leave it as the new head rather than draining the chain.
-        assert!(!(*head.as_ptr()).parked, "`:1247` clears the flag");
-        assert_eq!(st.parked[4], Some(tail), "`:1245` re-points the head at the run it removed");
-        assert_eq!((*head.as_ptr()).next, None, "`:1246` clears the outgoing link");
-        assert_eq!(st.parked_count[4], 1, "`:1248` credits exactly one removal");
+        assert!(!(*head.as_ptr()).parked, "`[c115]` clears the flag");
+        assert_eq!(st.parked[4], Some(tail), "`[c116]` re-points the head at the run it removed");
+        assert_eq!((*head.as_ptr()).next, None, "`[c117]` clears the outgoing link");
+        assert_eq!(st.parked_count[4], 1, "`[c118]` credits exactly one removal");
         assert!(
             (*tail.as_ptr()).parked,
             "the skipped neighbour keeps its flag: it is still parked"
@@ -2938,15 +2938,15 @@ fn evict_clears_a_stale_parked_flag_without_touching_the_count() {
         // which made the "no splice happened" assertion vacuous: clearing an already-null link is
         // indistinguishable from not clearing it, so the mutant that nulls `next` unconditionally survived.
         // Pointing at the real chain occupant is the state upstream's unconditional `r.next = nullptr`
-        // (`:1246`) actually corrupts - a live list link thrown away by a function that never walked it.
+        // ([arena_test-evict-clears-a-stale-par-1]) actually corrupts - a live list link thrown away by a function that never walked it.
         (*me.as_ptr()).next = Some(decoy);
         assert_ne!(st.parked[4], Some(me), "and the run under test is genuinely not on that chain");
 
         st.evict(&mut *w, true, 0, 0);
 
-        // Upstream's `while ( *link != &r ) link = &(*link)->next;` (`:1244`) walks straight off the end of
+        // Upstream's `while ( *link != &r ) link = &(*link)->next;` ([arena_test-evict-clears-a-stale-par-2]) walks straight off the end of
         // this chain and then writes through the last link it read. The port stops at null and treats "not
-        // found" as "do not splice": the flag still clears, because `__is_cached` (`:1524`) reads it and the
+        // found" as "do not splice": the flag still clears, because `__is_cached` ([arena_test-evict-clears-a-stale-par-3]) reads it and the
         // run is gone either way, but a removal that did not happen is not credited and the real occupant is
         // not silently dropped from the list.
         assert!(!(*me.as_ptr()).parked, "the flag clears regardless of list membership");
@@ -2963,7 +2963,7 @@ fn evict_clears_a_stale_parked_flag_without_touching_the_count() {
         assert_eq!(
             (*me.as_ptr()).next,
             Some(decoy),
-            "and its link is kept: `:1246` nulls `next` only on the found path, because for an unfound \
+            "and its link is kept: `[c119]` nulls `next` only on the found path, because for an unfound \
              run that link may belong to a list this function has no claim on"
         );
         release_teardown(w);
@@ -3002,7 +3002,7 @@ fn evict_whole_clears_temporal_memos_inside_the_mapping_only() {
         assert_eq!(
             st.last_temporal[0].ptr,
             core::ptr::null_mut(),
-            "`:1254` clears a memo naming the sheet"
+            "`[c120]` clears a memo naming the sheet"
         );
         assert_eq!(st.last_temporal[0].len, 0, "and the whole entry, not just the pointer");
         assert_eq!(
@@ -3046,7 +3046,7 @@ fn evict_partial_leaves_temporal_memos_pointing_into_the_window() {
 
         st.evict(&mut *w, false, page, page + 1);
 
-        // `:1253`-`:1255` sit past the `Whole` gate. A partial eviction unmaps nothing, so a memo naming
+        // [arena_test-evict-partial-leaves-tem-1] sit past the `Whole` gate. A partial eviction unmaps nothing, so a memo naming
         // an address in the sheet is still a valid address and still a valid shortcut.
         assert_eq!(st.last_temporal[0].ptr, sheet.base(), "the temporal pass is whole-form only");
         assert_eq!(st.last_temporal[0].len, 8);
@@ -3069,7 +3069,7 @@ fn evict_skips_pages_holding_no_run() {
         st.vacant[7] = Some(real);
         st.quarantined[4] = Some(real);
         let ghost = NonNull::new(&mut (*w).runs[page + 1]).unwrap();
-        // The empty slot: `node == 0` is the "nothing here" marker (`runs.rs:313`, `FIB_NIL == 0`), so the
+        // The empty slot: `node == 0` is the "nothing here" marker ([arena_test-evict-skips-pages-holdin-1], `FIB_NIL == 0`), so the
         // walk has to skip it. It is planted in the same structures to make the skip observable, and in a
         // *different* class and rank bucket so it cannot be confused with the real run's own entries.
         (*ghost.as_ptr()).node = 0;
@@ -3084,7 +3084,7 @@ fn evict_skips_pages_holding_no_run() {
 
         assert_eq!(st.vacant[7], None, "the published run's class entry was cleared");
         assert_eq!(st.quarantined[4], None, "and its rank bucket");
-        assert_eq!(st.vacant[6], Some(ghost), "the empty slot's entry was never reached (`:1239`)");
+        assert_eq!(st.vacant[6], Some(ghost), "the empty slot's entry was never reached (`[c121]`)");
         assert!((*ghost.as_ptr()).parked, "nor was its parked flag touched");
         assert_eq!(st.parked_count[4], 1, "nor was a removal credited for it");
         release_teardown(w);
@@ -3099,7 +3099,7 @@ fn evict_partial_bounds_the_walk_and_leaves_pages_outside_the_range() {
     unsafe {
         let (w, id_a, page_a, _units) = release_setup(&mut st, 4, 7, 2, true);
         // A second published run one page along, deliberately outside the eviction range. It borrows the
-        // same node id, which is the state a partial reclaim reaches: `reclaim_subtree` (`:264`) evicts
+        // same node id, which is the state a partial reclaim reaches: `reclaim_subtree` ([arena_test-evict-partial-bounds-the-1]) evicts
         // `node.start..end` for one subtree while siblings in the same window stay live.
         let page_b = page_a + 1;
         (*w).runs[page_b].node = id_a;
@@ -3131,8 +3131,8 @@ fn evict_clears_the_class_and_rank_slots_by_identity_not_by_index() {
         widen_layout(w, page);
         let me = NonNull::new(&mut (*w).runs[page]).unwrap();
         // Same class index and same rank index as the evicted run, but a *different* pointer. An
-        // index-only clear would drop both of these; upstream's `vacant[r.cls] == &r` (`:1250`) and its
-        // quarantine twin (`:1251`) are identity tests precisely because a list head can legitimately
+        // index-only clear would drop both of these; upstream's `vacant[r.cls] == &r` ([arena_test-evict-clears-the-class-a-1]) and its
+        // quarantine twin ([arena_test-evict-clears-the-class-a-2]) are identity tests precisely because a list head can legitimately
         // name some other run while this one is being evicted.
         let decoy = boxed_runs(1);
         let other = NonNull::new(decoy[0]).unwrap();
@@ -3192,7 +3192,7 @@ fn evict_whole_stops_at_the_layout_extent_and_not_the_array_bound() {
         assert_eq!(
             st.vacant[8],
             Some(beyond),
-            "and the one past it was not. `:1223` sets `end = __fib_layouts[w.layout].pages`, not the array
+            "and the one past it was not. `[c122]` sets `end = __fib_layouts[w.layout].pages`, not the array
              bound: a window has only committed that many pages, so walking to `FIB_UNITS` would read run
              slots that were never initialised for this layout"
         );
@@ -3212,7 +3212,7 @@ fn evict_whole_resets_hot_after_updating_the_run() {
         (*w).runs[page].used = 2;
         (*w).runs[page].vacant_bits[0] = 0;
         // A non-default `ptr` as well as `run`, so the reset has four members to clear rather than the two
-        // the other hot tests would already notice. `:1232` is `hot = {}`, an aggregate assignment. The
+        // the other hot tests would already notice. [arena_test-evict-whole-resets-hot-a-1] is `hot = {}`, an aggregate assignment. The
         // address points at live memory - the array's own first slot - because `ptr` nominally names a
         // granted address inside the run, and a fabricated value would be a lie the test does not need.
         let live = (&raw mut (*w).runs[0]).cast::<u8>();
@@ -3221,7 +3221,7 @@ fn evict_whole_resets_hot_after_updating_the_run() {
 
         st.evict(&mut *w, true, 0, 0);
 
-        assert!(st.hot.run.is_none(), "`:1232`");
+        assert!(st.hot.run.is_none(), "`[c123]`");
         assert_eq!(
             st.hot.ptr,
             core::ptr::null_mut(),
@@ -3253,10 +3253,10 @@ fn evict_whole_resets_hot_after_updating_the_run() {
 fn evict_partial_leaves_a_hot_run_outside_the_range_alone() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // Upstream's `inside` (`arena.hpp:1224`) is `r->window == &w && (Whole || node.start - first < end -
-    // first)`, and `evict` applies that whole predicate to `hot.run` at `:1227`. So for the partial form the
+    // Upstream's inside ([arena_test-evict-partial-leaves-a-h-1]) is r->window == &w && (Whole || node.start - first < end
+    // first), and evict applies that whole predicate to hot.run at [arena_test-evict-partial-leaves-a-h-2]. So for the partial form the
     // *range* narrows the hot reset too: a hot run inside the window but outside `first..end` must survive.
-    // This is the state `reclaim_subtree` (`:264`) produces - it evicts one subtree while the window's other
+    // This is the state `reclaim_subtree` ([arena_test-evict-partial-leaves-a-h-3]) produces - it evicts one subtree while the window's other
     // runs, and possibly the hot one, stay live.
     // SAFETY: one live window; both hot pointers address elements of its inline array.
     unsafe {
@@ -3298,7 +3298,7 @@ fn evict_rejects_a_slot_aligned_address_beyond_the_run_array() {
     let _s = serialise();
     let mut st = ArenaState::new();
     // The bounds half of `classify` is what stops a one-past-the-array address from reading as "mine". Note
-    // this term has no counterpart in upstream's text: `inside` (`arena.hpp:1224`) tests `r->window == &w`,
+    // this term has no counterpart in upstream's text: `inside` ([arena_test-evict-rejects-a-slot-ali-1]) tests `r->window == &w`
     // a pointer identity that is trivially false for an address the window never held. Byte containment plus
     // slot alignment is this port's *encoding* of that identity, since `Run::window` is unwritten (see the
     // deviation note on `evict`). The unaligned-address test above exercises only the alignment half; a
@@ -3331,10 +3331,10 @@ fn evict_rejects_a_slot_aligned_address_beyond_the_run_array() {
 fn evict_takes_the_rank_from_the_node_and_not_the_run() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // `:1241` is `auto rank = __fib_topology.nodes[r.node].rank;`, and this port follows it at `:2497`, even
-    // though `Run::rank` carries the same value for any run `reserve_run` built (`:331`). The two tests
+    // [arena_test-evict-takes-the-rank-fro-1] is `auto rank = __fib_topology.nodes[r.node].rank;`, and this port follows it at [arena_test-evict-takes-the-rank-fro-1], even
+    // though `Run::rank` carries the same value for any run `reserve_run` built ([arena_test-evict-takes-the-rank-fro-2]). The two tests
     // below are what makes that a real choice rather than a comment: a run whose `rank` field disagrees
-    // with its node is handled under the *node's* rank. `park` reads `r.rank` (`arena.rs:2005`), so the
+    // with its node is handled under the *node's* rank. `park` reads `r.rank` ([arena_test-evict-takes-the-rank-fro-3]), so the
     // disagreement is reachable through the public API and is not a hand-fabricated state.
     // SAFETY: one live window; every pointer addresses an element of its inline array.
     unsafe {
@@ -3377,7 +3377,7 @@ fn evict_takes_the_rank_from_the_node_and_not_the_run() {
 }
 
 // =============================================================================================
-// reclaim_for (`arena.hpp:275`-`:293`)
+// reclaim_for ([arena_test-evict-takes-the-rank-fro-4])
 //
 // This is `evict` and `release_run`'s first production caller, so the shape under test is a real
 // window list reached through `ArenaState::windows`, which the two callees' own batteries never
@@ -3390,7 +3390,7 @@ fn evict_takes_the_rank_from_the_node_and_not_the_run() {
 // * Grant placement on a fresh depth-3 tree: rank 10 lands at page 0 (144 units), rank 11 at page 0
 //   (233 units), rank 4 at page ~487-500 (8 units). The two-run extent test uses the page-0 grant
 //   because it is the only large block that fits inside a narrow layout.
-// * `reclaim_subtree` (`:246`-`:273`) is not ported (`SUBTREE_RECLAIM` false, `config.rs:468`), so
+// * `reclaim_subtree` ([arena_test-evict-takes-the-rank-fro-5]) is not ported (`SUBTREE_RECLAIM` false, [arena_test-evict-takes-the-rank-fro-5]), so
 //   the `can_reclaim`-false arm always continues; there is no partial reclaim to reach.
 //
 // Teardown discipline: windows come from `release_setup` (a `Box<Window>`) and are linked into
@@ -3404,7 +3404,7 @@ fn evict_takes_the_rank_from_the_node_and_not_the_run() {
 
 /// Link `w` at the head of `st.windows`, keeping `head` as the tail of the built list.
 ///
-/// `reclaim_for` walks the list through `.next` only (`:279`), so this deliberately touches nothing
+/// `reclaim_for` walks the list through `.next` only ([arena_test-evict-takes-the-rank-fro-6]), so this deliberately touches nothing
 /// else: no `.prev`, no `window_count`, no rank lists. Those belong to `prepare_window`, and hand-
 /// built windows never ran it.
 unsafe fn reclaim_link(st: &mut ArenaState, w: *mut Window) {
@@ -3443,9 +3443,9 @@ unsafe fn reclaim_grant(st: &mut ArenaState, rank: u8, layout: usize) -> (*mut W
     (w, page)
 }
 
-/// Make a window's single run un-reclaimable without touching the eligibility filter at `:280`.
+/// Make a window's single run un-reclaimable without touching the eligibility filter at [arena_test-reclaim-grant-1].
 ///
-/// `retired` is read by `can_reclaim` (`:234`) but by nothing in that filter, so the window stays
+/// `retired` is read by `can_reclaim` ([arena_test-reclaim-grant-2]) but by nothing in that filter, so the window stays
 /// eligible and only fails the `can_reclaim` gate - which is the arm that distinguishes a real
 /// reclaim from a skipped candidate.
 unsafe fn reclaim_poison(w: *mut Window, page: usize) {
@@ -3476,7 +3476,7 @@ fn reclaim_for_releases_the_whole_of_an_eligible_window() {
 
         assert!(st.reclaim_for(4), "a clean eligible window must be reclaimed");
 
-        // `:289`: the run's node is voided, which is `release_run`'s `:429`, not `evict`'s work. It is
+        // [arena_test-reclaim-for-releases-the-1]: the run's node is voided, which is `release_run`'s [arena_test-reclaim-for-releases-the-1], not `evict`'s work. It is
         // the single observable that separates "evict ran" from "release ran".
         assert_eq!((*w).runs[page].node, 0, "the reclaim released the run");
         assert_eq!((*w).runs_in_use, 0, "and the last-run counter dropped with it");
@@ -3489,7 +3489,7 @@ fn reclaim_for_releases_the_whole_of_an_eligible_window() {
         assert_eq!(
             free_after - free_before,
             units,
-            "`release_run` credited the run's units back to `free_pages` (`:424`)"
+            "`release_run` credited the run's units back to `free_pages` (`[c124]`)"
         );
         // The window stays linked: `reclaim_for` passes `discard_idle` false, so an emptied sheet is
         // not discarded mid-reclaim (that is `release_run`'s own discard test, not this path).
@@ -3510,7 +3510,7 @@ fn reclaim_for_skips_a_frozen_window() {
         (*w).region.frozen.store(true, Ordering::Relaxed);
         reclaim_link(&mut st, w);
 
-        assert!(!st.reclaim_for(4), "`w->frozen` is skipped at `:280`");
+        assert!(!st.reclaim_for(4), "`w->frozen` is skipped at `[c125]`");
         assert_ne!((*w).runs[page].node, 0, "and its run is untouched, so the skip is real");
         assert_eq!(
             st.free_pages.load(Ordering::Relaxed),
@@ -3533,7 +3533,7 @@ fn reclaim_for_skips_a_trim_eligible_window() {
         (*w).trim = true;
         reclaim_link(&mut st, w);
 
-        assert!(!st.reclaim_for(4), "`w->trim` is skipped at `:280`");
+        assert!(!st.reclaim_for(4), "`w->trim` is skipped at `[c126]`");
         assert_ne!((*w).runs[page].node, 0, "the trim-eligible run survives");
         for p in reclaim_unlink(&mut st) {
             release_teardown(p);
@@ -3548,12 +3548,12 @@ fn reclaim_for_skips_a_window_with_no_runs_in_use() {
     // SAFETY: one live window, linked for the block.
     unsafe {
         let (w, page) = reclaim_grant(&mut st, 4, 3);
-        // `runs_in_use` 0 but a node still recorded: exactly the inconsistency `!w->runs_in_use` (`:280`)
+        // `runs_in_use` 0 but a node still recorded: exactly the inconsistency `!w->runs_in_use` ([arena_test-reclaim-for-skips-a-wind-1])
         // is there to exclude, and the reason reclaim must not be reached on it.
         (*w).runs_in_use = 0;
         reclaim_link(&mut st, w);
 
-        assert!(!st.reclaim_for(4), "an empty sheet is skipped at `:280`");
+        assert!(!st.reclaim_for(4), "an empty sheet is skipped at `[c127]`");
         assert_ne!((*w).runs[page].node, 0, "the recorded run is left alone");
         for p in reclaim_unlink(&mut st) {
             release_teardown(p);
@@ -3575,7 +3575,7 @@ fn reclaim_for_skips_a_window_whose_layout_is_too_narrow() {
         assert_eq!(page, 0, "setup: the grant must sit inside the 15-page extent we are testing");
 
         // `max_rank` 5 < 6: a sheet that cannot hold rank 6 is not worth evicting for it.
-        assert!(!st.reclaim_for(6), "`LAYOUTS[w.layout].max_rank < rank` is skipped at `:280`");
+        assert!(!st.reclaim_for(6), "`LAYOUTS[w.layout].max_rank < rank` is skipped at `[c128]`");
         assert_ne!((*w).runs[page].node, 0, "the too-narrow sheet keeps its run");
         // Same window, same rank available in its layout: reclaimed. The contrast pins the skip to the
         // `max_rank` term and not to some other reason.
@@ -3639,8 +3639,8 @@ fn reclaim_for_walks_the_whole_list_when_every_window_is_rejected() {
 fn reclaim_for_charges_the_candidate_budget_only_to_eligible_windows() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // `candidates = 2` (`:281`) counts eligible windows, and the loop guard `w && links && candidates`
-    // (`:279`) is tested at the TOP of each iteration. Two eligible-but-unreclaimable windows exhaust
+    // `candidates = 2` ([arena_test-reclaim-for-charges-the-1]) counts eligible windows, and the loop guard `w && links && candidates` [arena_test-reclaim-for-charges-the--1]
+    // ([arena_test-reclaim-for-charges-the-2]) is tested at the TOP of each iteration. Two eligible-but-unreclaimable windows exhaust [arena_test-reclaim-for-charges-the--2]
     // the budget, so a third *reclaimable* window further down the list is never reached.
     //
     // Batch-1's success test is the positive control that the same third window is reclaimed when it
@@ -3670,7 +3670,7 @@ fn reclaim_for_charges_the_candidate_budget_only_to_eligible_windows() {
 fn reclaim_for_skips_ineligible_windows_without_spending_candidates() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // The mirror of the candidate test: frozen windows are skipped by the filter at `:280` *before*
+    // The mirror of the candidate test: frozen windows are skipped by the filter at [arena_test-reclaim-for-skips-inelig-1] *before*
     // `--candidates`, so they draw down `links` but not the work budget. Eight ineligible windows burn
     // the whole link budget (`links = 8`, decremented on every `continue`), so a ninth *reclaimable*
     // window past them is never reached even though both candidates remain unspent.
@@ -3706,7 +3706,7 @@ fn reclaim_for_skips_a_window_with_an_out_of_range_layout() {
     let mut st = ArenaState::new();
     // `LAYOUTS.get(w.layout)` is the port's guard for upstream's otherwise-undefined
     // `__fib_layouts[w->layout]`. A hand-built window with a layout past `LAYOUTS` (which is length 4,
-    // `topology.rs:425`) is treated as skipped. The same window with a valid layout proves the skip is
+    // [arena_test-reclaim-for-skips-a-wind-2]) is treated as skipped. The same window with a valid layout proves the skip is
     // the guard and not some other disqualifier.
     // SAFETY: one live window, chained, torn down after.
     unsafe {
@@ -3735,8 +3735,8 @@ fn reclaim_for_skips_a_window_with_an_out_of_range_layout() {
 fn reclaim_for_extent_is_the_layout_page_count_not_the_run_array() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // The release loop at `:288` is bounded by `__fib_layouts[w->layout].pages`, the same extent as the
-    // `can_reclaim` scan, and `return true` at `:290` is unconditional. So a run sitting *past* that
+    // The release loop at [arena_test-reclaim-for-extent-is-th-1] is bounded by `__fib_layouts[w->layout].pages`, the same extent as the
+    // `can_reclaim` scan, and `return true` at [arena_test-reclaim-for-extent-is-th-2] is unconditional. So a run sitting *past* that
     // extent is neither checked nor released, yet the call still reports success. A window whose layout
     // is narrower than the run's actual position pins the bound to `pages`, not to `runs.len()`.
     // SAFETY: two live windows chained, torn down after.
@@ -3772,7 +3772,7 @@ fn reclaim_for_extent_is_the_layout_page_count_not_the_run_array() {
 fn reclaim_for_evicts_before_it_releases() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // `:287` runs `evict(*w)` and only then `:288-289` releases the runs. The order is load-bearing:
+    // [arena_test-reclaim-for-evicts-befor-1] runs `evict(*w)` and only then [arena_test-reclaim-for-evicts-befor-1] releases the runs. The order is load-bearing:
     // `evict`'s page walk skips a slot whose `node` is already 0 (`arena.rs` evict body), so if release
     // zeroed the node first, evict would never see the run and would leave it stranded on the parked
     // list. A run that is parked before the reclaim is therefore a direct witness of which order ran:
@@ -3813,13 +3813,13 @@ fn reclaim_for_evicts_before_it_releases() {
 fn reclaim_for_does_not_discard_the_window_it_releases() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // `:289` is `release_run(r, false)`. Upstream reclaims a whole sheet and *keeps* it: the next
+    // [arena_test-reclaim-for-does-not-dis-1] is `release_run(r, false)`. Upstream reclaims a whole sheet and *keeps* it: the next
     // `prepare_window` can grant from it again, and discarding mid-reclaim would also unlink the very
     // window whose `runs[]` the loop is still indexing. The flag is only observable past
-    // `WINDOW_LIMIT` (`arena.rs:2313`), because `discard_idle` ANDs the count test - which is why the
+    // `WINDOW_LIMIT` ([arena_test-reclaim-for-does-not-dis-2]), because `discard_idle` ANDs the count test - which is why the
     // release test above can leave `window_count` at 0 without hiding a flipped flag. Force the count
     // over the limit (same technique `release_run_discards_the_window_only_past_a_strict_count_limit`
-    // uses for the `:430` comparison, and for the same reason: a hand-set count tests the comparison
+    // uses for the [arena_test-reclaim-for-does-not-dis-3] comparison, and for the same reason: a hand-set count tests the comparison
     // directly, which is what is under test here).
     // SAFETY: one live window, chained, torn down after; `st.windows` is read before any teardown.
     unsafe {
@@ -3847,7 +3847,7 @@ fn reclaim_for_does_not_discard_the_window_it_releases() {
 
 // ====================================================================== reserve_run (U1a)
 //
-// Upstream arena.hpp:295-339 is the grant path. It has four arms, in this order:
+// Upstream [arena_test-reclaim-for-does-not-dis-4] is the grant path. It has four arms, in this order:
 //
 //   1. `possible != 0` -> take from `ranks[countr_zero(possible)]` directly.
 //   2. `possible == 0`, some parked rank >= this one has >= 2 runs -> release ONE victim
@@ -3910,20 +3910,20 @@ fn reserve_run_from_scratch_maps_a_window_and_grants_the_rank() {
         let (w, at, units) = grant_of(r);
         assert_eq!(st.window_count, 1, "arm 4 mapped exactly one window");
         assert_eq!(at, 14, "layout-0 rank-0 grant lands on unit 14 (probe A)");
-        assert_eq!(r.as_ref().rank, 0, ":330 stores the *requested* rank, not `chosen`=1");
+        assert_eq!(r.as_ref().rank, 0, "[c129] stores the *requested* rank, not `chosen`=1");
         assert_eq!(units, 1, "sizes[0]");
         assert_eq!((*w).layout, 0);
-        assert_eq!((*w).runs_in_use, 1, ":333");
-        assert_eq!((*w).pages_in_use, 1, ":334 moves by units, not by 1");
+        assert_eq!((*w).runs_in_use, 1, "[c130]");
+        assert_eq!((*w).pages_in_use, 1, "[c131] moves by units, not by 1");
         assert_eq!(
             st.free_pages.load(Ordering::Relaxed),
             14,
-            ":335 credits 15 pages, -:334 debits 1"
+            "[c132] credits 15 pages, -[c133] debits 1"
         );
         assert_eq!(
             core::ptr::addr_of!((*w).runs[at]),
             r.as_ptr(),
-            ":338 returns the slot it filled"
+            "[c134] returns the slot it filled"
         );
     }
     // SAFETY: `r` points at a run on a real mapped window; drain_windows owns the unmap.
@@ -3940,15 +3940,15 @@ fn reserve_run_grant_fills_every_field_the_cxx_sets_and_no_others() {
     unsafe {
         let (w, at, units) = grant_of(r);
         let run = r.as_ref();
-        // `:327`-`:331` in upstream order:
-        assert_eq!(run.window, NonNull::new(w), ":327 stores the window");
-        assert_eq!(run.trim, (*w).trim, ":328 copies w.trim");
-        assert_ne!(run.node, crate::config::FIB_NIL, ":329 records the taken node");
-        assert_eq!(run.rank, 6, ":330 records the *requested* rank, not node.rank");
-        assert_eq!(run.address, (*w).region.base.wrapping_add(at * FIB_UNIT), ":331");
-        // The reset at `:326` is `Run::new()`, so every other field is at its default.
-        assert!(run.next.is_none() && run.prev.is_none(), ":326 clears the links");
-        assert!(!run.listed && !run.parked && !run.temporal, ":326 clears every cached flag");
+        // [arena_test-reserve-run-grant-fills-1] in upstream order: [arena_test-reserve-run-grant-fills--1]
+        assert_eq!(run.window, NonNull::new(w), "[c135] stores the window");
+        assert_eq!(run.trim, (*w).trim, "[c136] copies w.trim");
+        assert_ne!(run.node, crate::config::FIB_NIL, "[c137] records the taken node");
+        assert_eq!(run.rank, 6, "[c138] records the *requested* rank, not node.rank");
+        assert_eq!(run.address, (*w).region.base.wrapping_add(at * FIB_UNIT), "[c139]");
+        // The reset at [arena_test-reserve-run-grant-fills-2] is `Run::new()`, so every other field is at its default. [arena_test-reserve-run-grant-fills--2]
+        assert!(run.next.is_none() && run.prev.is_none(), "[c140] clears the links");
+        assert!(!run.listed && !run.parked && !run.temporal, "[c141] clears every cached flag");
         assert_eq!(run.used, 0);
         assert_eq!(run.retired, 0);
         assert_eq!(run.cls, 0);
@@ -4003,7 +4003,7 @@ fn reserve_run_maps_a_second_window_when_the_first_rank_list_cannot_be_reused() 
     // which *does* trigger reclaim, so an equivalent test there reuses the same window and
     // would not prove what its name claims.
     let r1 = st.reserve_run(4).expect("first rank-4");
-    // The ladder cursor advances to layout 1 after the first window (`:200` `++next_layout`),
+    // The ladder cursor advances to layout 1 after the first window ([arena_test-reserve-run-maps-a-secon-1] `++next_layout`)
     // so the second window is 63 pages, not 15 - this is the number a stale comment here got
     // wrong, which is why it is measured, not reasoned.
     let r2 = st.reserve_run(4).expect("second rank-4");
@@ -4073,7 +4073,7 @@ fn reserve_run_parked_releases_the_second_element_not_the_head() {
     let _s = serialise();
     let mut st = ArenaState::new();
     // Park three rank-5 grants in three separate hand-built windows. `park` is a push at
-    // the head, so the list is [ws2, ws1, ws0]. Upstream `:304` reads `parked[i]->next`,
+    // the head, so the list is [ws2, ws1, ws0]. Upstream [arena_test-reserve-run-parked-relea-1] reads `parked[i]->next`
     // which is the SECOND element, and splices it out, keeping the head parked.
     unsafe {
         let mut ws = Vec::new();
@@ -4095,9 +4095,9 @@ fn reserve_run_parked_releases_the_second_element_not_the_head() {
         let (gw, _at, _u) = grant_of(r);
         // The released victim is ws[1] (the second parked element); head ws[2] is unchanged.
         assert_eq!(gw, ws[1], "the *second* parked run is the victim, not the head");
-        assert_eq!(st.parked_count[5], 2, ":306 debits by 1");
-        assert_eq!(st.parked[5], Some(head_run), ":305 splices the victim out, head stays put");
-        assert!(!(*gw).runs[_at].parked, ":307 clears the victim's parked flag");
+        assert_eq!(st.parked_count[5], 2, "[c142] debits by 1");
+        assert_eq!(st.parked[5], Some(head_run), "[c143] splices the victim out, head stays put");
+        assert!(!(*gw).runs[_at].parked, "[c144] clears the victim's parked flag");
         reclaim_teardown_all(&mut st, &mut ws);
     }
 }
@@ -4107,7 +4107,7 @@ fn reserve_run_parked_releases_at_most_one_victim_per_call() {
     let _s = serialise();
     let mut st = ArenaState::new();
     // Three parked rank-5 windows, mask forced to 0. One call to `reserve_run` must still
-    // release exactly ONE victim: upstream `:310` breaks out of the parked walk right after
+    // release exactly ONE victim: upstream [arena_test-reserve-run-parked-relea-2] breaks out of the parked walk right after
     // the first `release_run`, whatever the mask now says. The observable proof is
     // `parked_count[5]` going 3 -> 2, not 3 -> 0 or 3 -> 1-then-continue. `window_count`
     // stays 0 because the one release regrows the mask enough to grant.
@@ -4123,7 +4123,7 @@ fn reserve_run_parked_releases_at_most_one_victim_per_call() {
         reclaim_chain(&mut st, &ws);
         st.rank_mask = 0;
         let _r = st.reserve_run(5).expect("first parked release grants");
-        assert_eq!(st.parked_count[5], 2, ":310 breaks after exactly one release");
+        assert_eq!(st.parked_count[5], 2, "[c145] breaks after exactly one release");
         assert_eq!(st.window_count, 0);
         reclaim_teardown_all(&mut st, &mut ws);
     }
@@ -4157,7 +4157,7 @@ fn reserve_run_parked_walk_starts_at_the_requested_rank_not_at_zero() {
         st.rank_mask = 0;
         let _ = st.reserve_run(5).expect("rank-5 grant, victim from rank-7 parked list");
         // rank 3 was skipped: parked_count[3] is still 2.
-        assert_eq!(st.parked_count[3], 2, "the walk starts at `:302` i = rank, not 0");
+        assert_eq!(st.parked_count[3], 2, "the walk starts at `[c146]` i = rank, not 0");
         assert_eq!(st.parked_count[7], 1, "and stopped after one release at rank 7");
         reclaim_teardown_all(&mut st, &mut [w3, w3b, w7, w7b]);
     }
@@ -4167,7 +4167,7 @@ fn reserve_run_parked_walk_starts_at_the_requested_rank_not_at_zero() {
 fn reserve_run_parked_walk_needs_two_runs_before_it_spends_one() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // `:303` tests `parked_count[i] < 2`, not `< 1`. The point of parking is to keep one
+    // [arena_test-reserve-run-parked-walk-1] tests `parked_count[i] < 2`, not `< 1`. The point of parking is to keep one [arena_test-reserve-run-parked-walk--1]
     // grant cached per rank so alternating request sizes can reuse both without re-splitting,
     // so a *lone* parked run must survive the walk untouched. rank 4 is the rank to test this
     // on: it has sizes[4]=8, so it also skips the reclaim arm (which would otherwise release
@@ -4198,7 +4198,7 @@ fn reserve_run_parked_walk_needs_two_runs_before_it_spends_one() {
 fn reserve_run_takes_the_lowest_adequate_bit_when_two_rank_lists_differ() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // `:320` `ranks[countr_zero(possible)]` picks the SMALLEST adequate rank, which is a
+    // [arena_test-reserve-run-takes-the-lo-1] `ranks[countr_zero(possible)]` picks the SMALLEST adequate rank, which is a
     // fragmentation decision: taking from a just-big-enough window leaves the larger blocks
     // intact for later large requests. The fifteen tests above all reach selection through a
     // real single-window grant, where every advertised bit names the *same* window, so they
@@ -4206,8 +4206,8 @@ fn reserve_run_takes_the_lowest_adequate_bit_when_two_rank_lists_differ() {
     // onto two distinct rank lists with a mask that has both bits set, then checks the grant
     // came off the lower one. Under the highest-bit mutant the grant comes from `b` instead.
     // SAFETY: two hand-built windows (no mapping, so they bypass `drain_windows`), chained
-    // into `st.ranks` directly, dropped after. `free_pages` is credited because `:335` debits
-    // it and a hand-built window never ran the `prepare_window` credit at `:199`.
+    // into `st.ranks` directly, dropped after. `free_pages` is credited because [arena_test-reserve-run-takes-the-lo-2] debits
+    // it and a hand-built window never ran the `prepare_window` credit at [arena_test-reserve-run-takes-the-lo-3].
     unsafe {
         let a = Box::into_raw(Box::new(Window::new()));
         let b = Box::into_raw(Box::new(Window::new()));
@@ -4248,7 +4248,7 @@ fn reserve_run_rejects_a_rank_no_window_can_satisfy_in_debug() {
     // both profiles must reject, with different messages, and neither passes vacuously.
     // Without `should_panic` an earlier draft of this test ran the debug assert *and*
     // survived because the caller ignored the panic. Here the panic is the point: it is the
-    // proof that `debug_assert` at arena.rs:2936 actually fires for the grant entry too.
+    // proof that `debug_assert` at [arena_test-reserve-run-rejects-a-ra-1] actually fires for the grant entry too.
     let _ = st.reserve_run(MAX_RANK + 1);
     // Unreachable in both profiles; the drain keeps a hypothetical non-panicking profile
     // from leaking the mapped window into the next test's `mapped_bytes` baseline.
@@ -4258,9 +4258,9 @@ fn reserve_run_rejects_a_rank_no_window_can_satisfy_in_debug() {
 #[test]
 fn reserve_run_advances_the_window_only_when_provisioned() {
     let _s = serialise();
-    // `:336`-`:337` in the C++ is `if constexpr(!PERSISTENT_MODE) if (provisioned)`. Both
+    // [arena_test-reserve-run-advances-the-1] in the C++ is `if constexpr(!PERSISTENT_MODE) if (provisioned)`. Both
     // the compile-time and the runtime half must agree to run. This profile has
-    // PERSISTENT_MODE=false (config.rs:265), so `provisioned` alone gates the call.
+    // PERSISTENT_MODE=false ([arena_test-reserve-run-advances-the-2]), so `provisioned` alone gates the call.
     //
     // Fresh state has `provisioned == false`, so the other fourteen tests never reach
     // `advance_window` and could not tell its presence from its absence. This test is the
@@ -4271,8 +4271,8 @@ fn reserve_run_advances_the_window_only_when_provisioned() {
     // So a port that dropped the `provisioned` guard (always advances) fails the control half
     // below, and a port that dropped the call entirely fails the provisioned half.
     //
-    // The window `advance_window` reads is `w` with `:334` already applied, which is the
-    // order the comment at `:3019`-`:3023` says matters; a call hoisted above `pages_in_use
+    // The window `advance_window` reads is `w` with [arena_test-reserve-run-advances-the-3] already applied, which is the
+    // order the comment at [arena_test-reserve-run-advances-the-4] says matters; a call hoisted above pages_in_use
     // += units` would project the window as less committed and pre-touch a different amount.
 
     // Control: four grants with the flag clear, then the standby must still be null.
@@ -4314,7 +4314,7 @@ fn reserve_run_debits_free_pages_by_the_granted_extent() {
     let _r = st.reserve_run(5).expect("rank-5 grant");
     assert_eq!(st.free_pages.load(Ordering::Relaxed), 2);
     // Releasing the run restores the whole 13-page extent, and `prepare_window` originally
-    // credited 15 pages (region.bytes/FIB_UNIT at :199). So a grant+release cycle leaves
+    // credited 15 pages (region.bytes/FIB_UNIT at [arena_test-reserve-run-debits-free-1]). So a grant+release cycle leaves [arena_test-reserve-run-debits-free--1]
     // free_pages back at 15.
     unsafe {
         let (w, at, units) = grant_of(_r);
@@ -4330,7 +4330,7 @@ fn reserve_run_resets_a_recycled_page_so_no_stale_flag_survives() {
     let _s = serialise();
     let mut st = ArenaState::new();
     // A slot that already carries a run must not leak that run's flags into the new grant.
-    // Upstream's `:327` is `w.runs[at] = {}`. A Rust `*r = Run::new()` at :2991 does the
+    // Upstream's [arena_test-reserve-run-resets-a-rec-1] is `w.runs[at] = {}`. A Rust `*r = Run::new()` at [arena_test-reserve-run-resets-a-rec-1] does the
     // same. The observable half is: if a previous run on that slot had `parked`, `listed`,
     // `temporal`, `retired`, `cls`, `tier`, or a `next`/`prev` link, the new grant has none
     // of that. The way to force a collision is to release the first grant back into the
@@ -4349,10 +4349,10 @@ fn reserve_run_resets_a_recycled_page_so_no_stale_flag_survives() {
         st.release_run(&mut *w, at1, false);
         let r2 = st.reserve_run(0).expect("second on same slot");
         let (_w2, at2, _u2) = grant_of(r2);
-        assert_eq!(at1, at2, "same page came back (rank 0 is a single-unit block at :322)");
-        assert!(!r2.as_ref().parked, ":326 wipes the parked bit");
-        assert!(!r2.as_ref().listed, ":326 wipes the listed bit");
-        assert!(!r2.as_ref().temporal, ":326 wipes the temporal bit");
+        assert_eq!(at1, at2, "same page came back (rank 0 is a single-unit block at [c147])");
+        assert!(!r2.as_ref().parked, "[c148] wipes the parked bit");
+        assert!(!r2.as_ref().listed, "[c149] wipes the listed bit");
+        assert!(!r2.as_ref().temporal, "[c150] wipes the temporal bit");
         assert_eq!(r2.as_ref().retired, 0);
         assert_eq!(r2.as_ref().cls, 0);
         assert_eq!(r2.as_ref().tier, 0);
@@ -4365,14 +4365,14 @@ fn reserve_run_resets_a_recycled_page_so_no_stale_flag_survives() {
 fn reserve_run_sync_ranks_lifts_the_bit_only_if_the_taken_mask_changes() {
     let _s = serialise();
     let mut st = ArenaState::new();
-    // The `sync_ranks(before, after)` call at :322 is the whole reason rank_mask ever
+    // The `sync_ranks(before, after)` call at [arena_test-reserve-run-sync-ranks-l-1] is the whole reason rank_mask ever
     // loses or gains a bit. Before the take, the tree's mask has some set; after, it may
     // or may not. The invariant: `rank_mask` at bit `chosen` equals "any window in
     // `ranks[chosen]` still advertises that bit." The simplest way to check: after a rank-5
     // grant on a layout-0 window (mask 100010 = bits 1 and 5), bit 5 must be gone from
     // `rank_mask` because the tree has no rank-5 block left to advertise.
     let _ = st.reserve_run(5).expect("grant");
-    assert_eq!(st.rank_mask & (1 << 5), 0, ":323-:324 sync_ranks must have cleared bit 5");
+    assert_eq!(st.rank_mask & (1 << 5), 0, "[c151] sync_ranks must have cleared bit 5");
     // The bits that the split left behind must still be advertised, because the tree has
     // them: rank_mask now has {bit 1, bit 3} from the descent's left siblings (probe A).
     assert_ne!(st.rank_mask, 0, "split siblings are still advertised");
@@ -4402,9 +4402,9 @@ fn reserve_run_after_release_and_reserve_returns_the_page_to_the_tree() {
 
 // ---------------------------------------------------------------- take_parked battery
 //
-// The grant path out of the parked list (`arena.hpp:536-549`) and the three functions it pulls
-// into U3b to be self-contained: `spill_hot` (`:462`), `store_slot` (`:494`), `vacate_slot`
-// (`:470`). Values were measured with throwaway probes against this profile before any assertion
+// The grant path out of the parked list ([arena_test-reserve-run-after-releas-1]) and the three functions it pulls
+// into U3b to be self-contained: `spill_hot` ([arena_test-reserve-run-after-releas-2]), `store_slot` ([arena_test-reserve-run-after-releas-2]), `vacate_slot`
+// ([arena_test-reserve-run-after-releas-3]). Values were measured with throwaway probes against this profile before any assertion
 // was written; where a fact is profile-dependent (magazine shape, debug_assert) the test says so.
 
 /// Park a freshly granted run of `rank`, ready for `take_parked`. Returns the run handle and its
@@ -4442,25 +4442,25 @@ fn take_parked_pops_the_head_and_unflags_it() {
         let live_before = (*w).live_objects.load(Ordering::Relaxed);
         let chunk = st.take_parked(&mut (*w).runs[at], 4);
 
-        // `:538` head re-pointed to r.next (None for a single-run list).
+        // [arena_test-take-parked-pops-the-hea-1] head re-pointed to r.next (None for a single-run list).
         assert!(st.parked[4].is_none(), "the single-element list is emptied");
-        // `:539` count debited.
-        assert_eq!(st.parked_count[4], 0, ":539 --parked_count[rank]");
-        // `:540`-`:541` detached and unflagged.
-        assert!((*r.as_ptr()).next.is_none(), ":540 r.next = nullptr");
-        assert!(!(*r.as_ptr()).parked, ":541 r.parked = false");
-        // `:542` r.set(0, true): the liveness byte and the window's live_objects both move.
+        // [arena_test-take-parked-pops-the-hea-2] count debited.
+        assert_eq!(st.parked_count[4], 0, "[c152] --parked_count[rank]");
+        // [arena_test-take-parked-pops-the-hea-3] detached and unflagged.
+        assert!((*r.as_ptr()).next.is_none(), "[c153] r.next = nullptr");
+        assert!(!(*r.as_ptr()).parked, "[c154] r.parked = false");
+        // [arena_test-take-parked-pops-the-hea-4] r.set(0, true): the liveness byte and the window's live_objects both move.
         assert!((*r.as_ptr()).has(0), "slot 0 marked live by r.set(0, true)");
         assert_eq!(
             (*w).live_objects.load(Ordering::Relaxed),
             live_before + 1,
             "trim is on, so set(0,true) bumps live_objects"
         );
-        // `:543`.
-        assert_eq!((*r.as_ptr()).used, 1, ":543 used = 1 (one whole grant)");
-        // `:548` the returned chunk names the run's address and its (stamped) capacity.
-        assert_eq!(chunk.ptr, (*r.as_ptr()).address, ":548 chunk.ptr = r.address");
-        assert_eq!(chunk.len, cap as usize, ":548 chunk.len = r.capacity");
+        // [arena_test-take-parked-pops-the-hea-5].
+        assert_eq!((*r.as_ptr()).used, 1, "[c155] used = 1 (one whole grant)");
+        // [arena_test-take-parked-pops-the-hea-6] the returned chunk names the run's address and its (stamped) capacity.
+        assert_eq!(chunk.ptr, (*r.as_ptr()).address, "[c156] chunk.ptr = r.address");
+        assert_eq!(chunk.len, cap as usize, "[c157] chunk.len = r.capacity");
         drain_windows(&mut st);
     }
 }
@@ -4474,9 +4474,9 @@ fn take_parked_adopts_the_run_as_hot_not_available() {
         // Nothing hot yet.
         assert!(!st.hot.available && st.hot.run.is_none(), "fresh arena has an empty hot slot");
         let _ = st.take_parked(&mut (*w).runs[at], 4);
-        // `:546` hot = { r.address, &r, 0, false }: ptr and run point at the taken run, slot 0,
+        // [arena_test-take-parked-adopts-the-r-1] hot = { r.address, &r, 0, false }: ptr and run point at the taken run, slot 0
         // but `available` stays false - take_parked hands out the whole run without arming the
-        // one-slot fast path, matching take_slot's `{ ..., false }` at `:522`.
+        // one-slot fast path, matching take_slot's `{ ..., false }` at [arena_test-take-parked-adopts-the-r-2].
         assert_eq!(st.hot.ptr, (*r.as_ptr()).address, "hot.ptr = r.address");
         assert_eq!(st.hot.run, Some(r), "hot.run = &r");
         assert_eq!(st.hot.slot, 0, "hot.slot = 0");
@@ -4535,7 +4535,7 @@ fn take_parked_indexes_by_argument_not_by_run_rank() {
         assert_eq!(st.parked_count[4], 1, "park filed it under r.rank = 4");
         // Hand it back while naming rank 6. The bucket 6 count stays 0 and its head is untouched;
         // only the array slot 6 was read/written by the pop (head -> r.next). Bucket 4 is NOT
-        // decremented, because upstream uses the argument at `:538-539`, not r.rank.
+        // decremented, because upstream uses the argument at [arena_test-take-parked-indexes-by-a-1], not r.rank.
         let _ = st.take_parked(&mut (*w).runs[at], 6);
         assert_eq!(st.parked_count[4], 1, "bucket 4 count untouched: indexing is by argument");
         assert_eq!(
@@ -4574,9 +4574,9 @@ fn take_parked_releases_the_successor_chain_on_pop() {
         );
         assert_eq!(st.parked_count[4], 1, "one left in the bucket");
         assert!((*r1.as_ptr()).parked, "the survivor r1 is still parked");
-        // The popped run is detached, not merely de-listed: `:540` clears its own `next`, so it
+        // The popped run is detached, not merely de-listed: [arena_test-take-parked-releases-the-1] clears its own `next`, so it
         // cannot still name the successor it handed to the bucket. Without this the bucket update
-        // at `:538` and the detach at `:540` are the same observable fact for one of the two runs.
+        // at [arena_test-take-parked-releases-the-2] and the detach at [arena_test-take-parked-releases-the-2] are the same observable fact for one of the two runs.
         assert!((*r2.as_ptr()).next.is_none(), "the popped head r2 lost its parked link");
         assert!(!(*r2.as_ptr()).parked, "the popped head r2 is unflagged");
         drain_windows(&mut st);
@@ -4586,8 +4586,8 @@ fn take_parked_releases_the_successor_chain_on_pop() {
 #[cfg_attr(debug_assertions, should_panic(expected = "outside the 13-entry parked arrays"))]
 #[test]
 fn take_parked_rejects_an_out_of_range_rank() {
-    // The same double-profile guard `park` uses at the top of this file (`arena_test.rs:1775`).
-    // In debug the bound is a `debug_assert!`; upstream indexes a fixed array (`:538`) with no
+    // The same double-profile guard `park` uses at the top of this file ([arena_test-take-parked-rejects-an-o-1]).
+    // In debug the bound is a `debug_assert!`; upstream indexes a fixed array ([arena_test-take-parked-rejects-an-o-2]) with no
     // check at all, so a real caller cannot reach rank >= RANK_COUNT and the refusal path only
     // ever runs under a hand-built misuse.
     let _s = serialise();
@@ -4638,7 +4638,7 @@ fn store_slot_vacates_when_the_magazine_refuses() {
         st.vacant[0] = None;
         // Make magazine 0 refuse the *next* put, on either profile: the stack form only refuses
         // when full, the batch form when the cached bits name a different word (refusal is its
-        // design, `runs.rs:758`). Both shapes then take the same fall-through.
+        // design, [arena_test-store-slot-vacates-when-1]). Both shapes then take the same fall-through. [arena_test-store-slot-vacates-when--1]
         if RUN_BATCH {
             assert!(
                 st.recent[0].put(core::ptr::null_mut(), &*r.as_ptr(), 70),
@@ -4665,7 +4665,7 @@ fn store_slot_vacates_when_the_magazine_refuses() {
 #[cfg_attr(debug_assertions, should_panic(expected = "is outside the 25-entry recent array"))]
 #[test]
 fn store_slot_refuses_an_out_of_range_magazine() {
-    // Same double-profile shape as `park_refuses_an_out_of_range_rank` (`arena_test.rs:1776`).
+    // Same double-profile shape as `park_refuses_an_out_of_range_rank` ([arena_test-store-slot-refuses-an-ou-1]).
     // `r.magazine` is a raw u8 against CLASS_MAGAZINES (25) slots, and the array index cannot
     // fold; in release the guard means the slot is vacated instead of cached (a run with no
     // magazine should not be cached), asserted below for that profile.
@@ -4780,10 +4780,10 @@ fn vacate_slot_re_lists_an_unlisted_run_when_it_empties() {
         st.vacant[1] = None;
         st.active[1] = None;
         st.vacate_slot(&mut *r.as_ptr(), 5);
-        // `:478` filed the representative ...
+        // [arena_test-vacate-slot-re-lists-an-1] filed the representative... [arena_test-vacate-slot-re-lists-an--1]
         assert_eq!(st.vacant[1], Some(r), "emptied run is class 1's vacant representative");
-        // ... and `:480` then put it back on the class list, so `take_slot` can find it again.
-        assert!((*r.as_ptr()).listed, ":480 the unlisted run was re-listed");
+        // ... and [arena_test-vacate-slot-re-lists-an-2] then put it back on the class list, so `take_slot` can find it again. [arena_test-vacate-slot-re-lists-an--2]
+        assert!((*r.as_ptr()).listed, "[c158] the unlisted run was re-listed");
         assert_eq!(st.active[1], Some(r), "class 1's list head is the re-listed run");
         assert!((*r.as_ptr()).next.is_none(), "pushed onto an empty list, so no successor");
         assert!((*r.as_ptr()).prev.is_none(), "as the head it has no predecessor");
@@ -4810,8 +4810,8 @@ fn vacate_slot_leaves_an_already_listed_run_on_the_list_once() {
         st.vacate_slot(&mut *r.as_ptr(), 9);
         assert_eq!((*r.as_ptr()).used, 1, "used 2 -> 1");
         assert!(st.vacant[1].is_none(), "not emptied, so no representative was filed");
-        // `:480` is gated on `!listed`. Re-listing a run that is already linked would make it its
-        // own successor and predecessor (`list_run` is unconditional by design, `arena.rs:1879`),
+        // [arena_test-vacate-slot-leaves-an-al-1] is gated on `!listed`. Re-listing a run that is already linked would make it its
+        // own successor and predecessor (`list_run` is unconditional by design, [arena_test-vacate-slot-leaves-an-al-2])
         // dropping the old head's prefix - so the self-loop is the exact signature of the gate
         // being gone, and the null neighbours here are what prove the gate held.
         assert!((*r.as_ptr()).next.is_none(), "not re-listed: no self-loop");
@@ -4835,7 +4835,7 @@ fn vacate_slot_skips_an_out_of_range_class() {
         (*r.as_ptr()).cls = FIB_CLASSES as u8;
         (*r.as_ptr()).used = 1;
         (*r.as_ptr()).retired = 0;
-        // Unlisted, so the `:480` branch reaches `list_run`, which has its own bound (`arena.rs:1882`)
+        // Unlisted, so the [arena_test-vacate-slot-skips-an-out-1] branch reaches `list_run`, which has its own bound ([arena_test-vacate-slot-skips-an-out-1])
         // and returns without touching `active[129]`. A listed run would instead make the teardown
         // helper index `active` by the same out-of-range class.
         (*r.as_ptr()).listed = false;
@@ -4898,7 +4898,7 @@ fn vacate_slot_sets_a_bit_in_the_second_word() {
         assert_eq!(
             (*r.as_ptr()).vacant_bits[1],
             1u64 << 6,
-            ":472 word index is slot/64, not always 0"
+            "[c159] word index is slot/64, not always 0"
         );
         assert_eq!((*r.as_ptr()).vacant_bits[0], 0, "word 0 untouched");
         drain_windows(&mut st);
@@ -4984,7 +4984,7 @@ fn spill_hot_on_an_empty_slot_is_a_no_op() {
 // writing them a temporary probe swept `new_small` over every class on a fresh arena and printed the
 // window index, `at`, the whole `start[]` neighbourhood and the hint population. The numbers quoted in
 // these assertions come from that sweep, and the derived ones come from an independent transcription of
-// `arena.hpp:436`-`:451` plus `fib_runs.hpp:20`-`:39` written without reference to the Rust port, so a
+// [arena_test-spill-hot-on-an-empty-sl-1] plus [arena_test-spill-hot-on-an-empty-sl-1] written without reference to the Rust port, so a
 // mistake in the port cannot be confirmed by a mistake in the test.
 //
 // Measured anchors used below (fresh arena, this profile: `head = 0`, `rz = 0`, `FIB_UNIT = 4096`,
@@ -5126,7 +5126,7 @@ fn publish_run_two_runs_mark_their_own_spans() {
 #[cfg_attr(debug_assertions, should_panic(expected = "run node"))]
 #[test]
 fn publish_run_refuses_a_node_that_is_not_in_the_table() {
-    // Deviation 2's first arm. Upstream indexes `__fib_topology.nodes[r.node]` with no check (`:345`), so
+    // Deviation 2's first arm. Upstream indexes `__fib_topology.nodes[r.node]` with no check ([arena_test-publish-run-refuses-a-no-1]), so
     // a run whose node id was clobbered would turn the publish into a wild read feeding a wild write.
     // In debug the `debug_assert!` fires; in release the guard returns, which is what the trailing
     // assertions below observe. The table is 1023 entries (`NODE_COUNT`), so 9999 is past it.
@@ -5144,7 +5144,7 @@ fn publish_run_refuses_a_node_that_is_not_in_the_table() {
 #[test]
 fn publish_run_takes_its_extent_from_the_named_node_not_the_run_address() {
     // The other half of the same lookup: a node id that *is* in the table but names a different page
-    // must move the write, because `at` comes from `nodes[r.node].start` (`:345`) and not from the
+    // must move the write, because `at` comes from `nodes[r.node].start` ([arena_test-publish-run-takes-its-ex-1]) and not from the
     // run's address. Any node starting at least `sizes[4]` = 8 pages above this grant will do, and the
     // search takes the first one; the publish then lands on *that* page instead of the run's own.
     // Only the head page is asserted, since a node high in the window has its span clamped by
@@ -5179,7 +5179,7 @@ fn publish_run_takes_its_extent_from_the_named_node_not_the_run_address() {
 fn publish_run_refuses_a_rank_that_is_not_in_the_sizes_table() {
     // Deviation 2's second arm, and the one that matters most: an out-of-range rank does *not* panic in
     // this design, because the sizes array is 16 wide while only 13 entries are reachable ranks
-    // (`topology.rs:65`-`:71`). A 610 or a 987 would be read as a legitimate span length and the loop
+    // ([arena_test-publish-run-refuses-a-ra-1]). A 610 or a 987 would be read as a legitimate span length and the loop
     // would then run far past the 511-page window. Refusing is the correct response; borrowing a
     // neighbour's size would not be.
     let _s = serialise();
@@ -5197,7 +5197,7 @@ fn publish_run_refuses_a_rank_that_is_not_in_the_sizes_table() {
 #[test]
 fn publish_run_refuses_a_run_with_no_window() {
     // The `let Some(wp) = r.window else` arm. Upstream dereferences `r.window->start[i]` unconditionally
-    // (`:347`), so the C++ has no equivalent: a default-constructed run published by hand is a null
+    // ([arena_test-publish-run-refuses-a-ru-1]), so the C++ has no equivalent: a default-constructed run published by hand is a null
     // dereference there and a no-op here.
     let _s = serialise();
     let mut st = ArenaState::new();
@@ -5221,7 +5221,7 @@ fn publish_run_clamps_a_span_that_would_leave_the_window() {
     // table has `start + sizes[rank] > FIB_UNITS`, and the largest `start` is 510 - so this state only
     // arises from a run whose `rank` was clobbered to one wider than its node. That is precisely the
     // case the guard exists for: `sizes` is 16 wide and holds 610, 987 and 1597 past the last real rank
-    // (`topology.rs:72`-`:82`), so an unclamped loop would run far past `start[511]` (`runs.rs:505`).
+    // ([arena_test-publish-run-clamps-a-spa-1]), so an unclamped loop would run far past `start[511]` ([arena_test-publish-run-clamps-a-spa-1]).
     let _s = serialise();
     let mut st = ArenaState::new();
     unsafe {
@@ -5247,7 +5247,7 @@ fn publish_run_clamps_a_span_that_would_leave_the_window() {
 #[test]
 fn publish_run_is_idempotent_and_release_run_retracts_it() {
     // The publish/retract pair. `release_run` stores 0 across the *same* span computed the same way
-    // (`arena.rs:2240`-`:2244`), so the two must agree on which pages they own or a release would leave
+    // ([arena_test-publish-run-is-idempoten-1]), so the two must agree on which pages they own or a release would leave
     // markers behind. Publishing twice is what the upstream code never does but this pair must survive.
     let _s = serialise();
     let mut st = ArenaState::new();
@@ -5274,9 +5274,9 @@ fn publish_run_is_idempotent_and_release_run_retracts_it() {
 /// Expected `new_small` geometry for one class, transcribed independently from the C++.
 ///
 /// Deliberately *not* derived by calling the port's own helpers: the arithmetic below is a direct
-/// rendering of `arena.hpp:436`-`:451` and `fib_runs.hpp:20`-`:39`, so agreement between this and the
+/// rendering of [arena_test-publish-run-is-idempoten-2] and [arena_test-publish-run-is-idempoten-2], so agreement between this and the
 /// port is evidence rather than a tautology. The `sizes` sequence is the shifted Fibonacci the topology
-/// uses (`topology.rs:72`-`:82`, seeded `{1, 2}`), and the rank is the first whose span covers `pages`.
+/// uses ([arena_test-publish-run-is-idempoten-3], seeded `{1, 2}`), and the rank is the first whose span covers `pages`.
 #[derive(Debug, PartialEq, Eq)]
 struct ExpectedSmall {
     rank: u8,
@@ -5294,17 +5294,17 @@ struct ExpectedSmall {
 /// Derives every value `new_small` should write, from the C++ text.
 ///
 /// Kept in upstream's raw rounding spellings rather than `div_ceil`, for the same reason
-/// `stride_and_reciprocal_match_the_arena_formula` is (`runs_test.rs:256`-`:260`): rewriting the oracle in
+/// `stride_and_reciprocal_match_the_arena_formula` is ([arena_test-publish-run-is-idempoten-4]): rewriting the oracle in
 /// the port's own vocabulary would make the comparison check the implementation against itself.
 #[allow(
     clippy::manual_div_ceil,
-    reason = "upstream writes the ceiling as (x + d - 1) / d at arena.hpp:436, :438 and :445; keeping that \
+    reason = "upstream writes the ceiling as (x + d - 1) / d at [c160], [c161] and [c162]; keeping that \
               spelling here is the point, so the oracle is not the port's own div_ceil re-tested against itself"
 )]
 fn expected_small(cls: usize) -> ExpectedSmall {
     const SIZES: [usize; 13] = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377];
     const MEDIUM: [usize; 9] = [576, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096];
-    // `fib_runs.hpp:26`-`:37`: the capacity ladder, then magazine = number of distinct classes so far.
+    // [arena_test-expected-small-1]: the capacity ladder, then magazine = number of distinct classes so far.
     let mut mag = 0usize;
     let mut prev_cls = usize::MAX;
     for i in 0..cls {
@@ -5324,8 +5324,8 @@ fn expected_small(cls: usize) -> ExpectedSmall {
         }
         prev_cls = cls_of;
     }
-    let magazine = (mag - 1) as u8; // `result.count - 1` (`fib_runs.hpp:38`)
-    // `arena.hpp:436`-`:439`.
+    let magazine = (mag - 1) as u8; // `result.count - 1` (`[c163]`)
+    // [arena_test-expected-small-2].
     let stride = ((cls * 32 + FIB_HEAD + FIB_RZ + 31) / 32) * 32;
     let goal = if cls > 16 { 16 } else { 8 };
     let pages = ((stride * goal + FIB_UNIT - 1) / FIB_UNIT).min(SIZES[SIZES.len() - 1]);
@@ -5344,7 +5344,7 @@ fn expected_small(cls: usize) -> ExpectedSmall {
             0
         }
     };
-    // `arena.hpp:451` reads the tier from `capacity - 1`, not `capacity`.
+    // [arena_test-expected-small-3] reads the tier from `capacity - 1`, not `capacity`.
     let tier = if (capacity as usize - 1) <= CLASS_SMALL {
         0
     } else if (capacity as usize - 1) < CLASS_MEDIUM {
@@ -5374,7 +5374,7 @@ fn expected_small(cls: usize) -> ExpectedSmall {
 fn new_small_geometry_matches_the_upstream_formulas_for_every_class() {
     // The heart of this unit: all twelve fields `new_small` writes, for every class it accepts, checked
     // against values derived from the C++ text. Written as a sweep because the interesting failures here
-    // are boundary shifts - a `>` where `:437` has one, a rounding that moves one class - and a handful
+    // are boundary shifts - a `>` where [arena_test-new-small-geometry-match-1] has one, a rounding that moves one class - and a handful
     // of spot checks would each sit comfortably inside one region of the table.
     let _s = serialise();
     for cls in 1..=128usize {
@@ -5394,7 +5394,7 @@ fn new_small_geometry_matches_the_upstream_formulas_for_every_class() {
             assert_eq!(run.magazine, want.magazine, "magazine for cls={cls}");
             assert_eq!(run.tier, want.tier, "tier for cls={cls}");
             assert_eq!(run.vacant_bits, want.vacant, "vacant bits for cls={cls}");
-            // The publish ran for the whole grant, which `new_small`'s `:452` call is responsible for.
+            // The publish ran for the whole grant, which `new_small`'s [arena_test-new-small-geometry-match-2] call is responsible for.
             for i in at..at + units {
                 assert_eq!(
                     (*w).start[i].load(Ordering::Relaxed) as usize,
@@ -5439,7 +5439,7 @@ fn new_small_only_reaches_six_of_the_thirteen_ranks() {
 
 #[test]
 fn new_small_seeds_both_vacant_words_from_the_slot_count() {
-    // `:447`-`:448`. The two words are `r->allowed(0)` and `r->allowed(1)`, so a class with 22 slots
+    // [arena_test-new-small-seeds-both-vac-1]. The two words are `r->allowed(0)` and `r->allowed(1)`, so a class with 22 slots
     // must advertise 22 bits and no more: slot 22 does not exist, and a stray bit there would hand a
     // finder a slot outside the grant.
     let _s = serialise();
@@ -5464,8 +5464,8 @@ fn new_small_seeds_both_vacant_words_from_the_slot_count() {
 
 #[test]
 fn new_small_advances_the_address_past_the_header_after_sizing_the_extent() {
-    // `:449`-`:450`. `bytes` is the *whole* grant including the header, while `address` moves to the
-    // first payload slot. On this profile `FIB_HEAD` is 0 (`config.rs:125`-`:131`: doctor off, redzone
+    // [arena_test-new-small-advances-the-a-1]. `bytes` is the *whole* grant including the header, while `address` moves to the
+    // first payload slot. On this profile `FIB_HEAD` is 0 ([arena_test-new-small-advances-the-a-2]: doctor off, redzone
     // off), so the useful half of this test is that the pointer is still inside the grant and that the
     // tier accounting used the full extent rather than the payload remainder.
     let _s = serialise();
@@ -5491,7 +5491,7 @@ fn new_small_advances_the_address_past_the_header_after_sizing_the_extent() {
 
 #[test]
 fn new_small_tiers_from_capacity_minus_one() {
-    // `:451`: `r->tier = __fib_tier(r->capacity - 1)`. Class 128 is the one place in the table where
+    // [arena_test-new-small-tiers-from-cap-1]: `r->tier = __fib_tier(r->capacity - 1)`. Class 128 is the one place in the table where
     // this matters - capacity 4096 equals `CLASS_MEDIUM`, so `tier(capacity)` would be 2 while
     // `tier(capacity - 1)` is 1. The sweep checks all 128; this names the boundary case.
     let _s = serialise();
@@ -5513,7 +5513,7 @@ fn new_small_tiers_from_capacity_minus_one() {
 
 #[test]
 fn new_small_credits_tier_bytes_by_the_whole_extent() {
-    // `:453`: `account(tier_bytes[r->tier], tier_bytes[r->tier] + bytes)`. Two things to pin: the
+    // [arena_test-new-small-credits-tier-b-1]: `account(tier_bytes[r->tier], tier_bytes[r->tier] + bytes)`. Two things to pin: the
     // counter is the one the run's own tier names, and the amount is `units * FIB_UNIT`, i.e. the full
     // grant rather than the usable payload. A rank-2 grant is 3 pages, so charging `slots * stride`
     // (22 * 544 = 11968) instead of 12288 has to fail here.
@@ -5527,7 +5527,7 @@ fn new_small_credits_tier_bytes_by_the_whole_extent() {
         assert_eq!(bytes, 12288, "setup: 3 units");
         assert_eq!(st.tier_bytes[1].load(Ordering::Relaxed), bytes, "charged to the run's tier");
         assert_eq!(st.tier_bytes[0].load(Ordering::Relaxed), 0, "no other tier moved");
-        // `reserve_run` debits `free_pages` by the same extent (`arena.rs:3131`-`:3137`).
+        // `reserve_run` debits `free_pages` by the same extent ([arena_test-new-small-credits-tier-b-2]).
         let free = st.free_pages.load(Ordering::Relaxed);
         let win_pages = (*w).region.bytes / FIB_UNIT;
         assert_eq!(free, win_pages - units, "free_pages = window pages minus this grant's units");
@@ -5537,7 +5537,7 @@ fn new_small_credits_tier_bytes_by_the_whole_extent() {
 
 #[test]
 fn new_small_publishes_before_it_lists() {
-    // `:452`-`:454`. Upstream's comment at `:344` is the reason: a reader that finds the run through
+    // [arena_test-new-small-publishes-befo-1]. Upstream's comment at [arena_test-new-small-publishes-befo-1] is the reason: a reader that finds the run through
     // the class list or through `start[]` must see consistent geometry. Both effects are visible after
     // the call, so the order is pinned through the *state*, not through timing: after `new_small`
     // returns, the run is on its class list *and* its span is published. If listing came first and the
@@ -5579,9 +5579,9 @@ fn new_small_publishes_before_it_lists() {
 
 #[test]
 fn new_small_records_one_hint_per_page_of_the_grant() {
-    // `:455`-`:456`, inside `if constexpr ( hot_enabled )`, which is true on this profile. Upstream
+    // [arena_test-new-small-records-one-hi-1], inside `if constexpr ( hot_enabled )`, which is true on this profile. Upstream
     // steps `offset` by `__fib_unit` over `bytes`, so a 21-unit grant earns 21 hints, not one. Hint
-    // tags are *absolute* virtual pages (`arena.rs:360`: `tag: page + 1` from `p / FIB_UNIT`), so the
+    // tags are *absolute* virtual pages ([arena_test-new-small-records-one-hi-2]: `tag: page + 1` from `p / FIB_UNIT`), so the
     // expected range runs from the run's own page, not from the window base.
     let _s = serialise();
     let mut st = ArenaState::new();
@@ -5621,8 +5621,8 @@ fn new_small_records_one_hint_per_page_of_the_grant() {
 
 #[test]
 fn new_small_leaves_the_run_unmarked_for_any_other_state() {
-    // What `new_small` must *not* do. Upstream initialises exactly the twelve fields at `:442`-`:451`
-    // and nothing else; the run arrives from `reserve_run`, which value-initialises it (`arena.rs:3123`).
+    // What `new_small` must *not* do. Upstream initialises exactly the twelve fields at [arena_test-new-small-leaves-the-run-1]
+    // and nothing else; the run arrives from `reserve_run`, which value-initialises it ([arena_test-new-small-leaves-the-run-2]).
     // So `used`, `retired`, `dead`, `live`, `parked`, `trim` and the list back-links other than
     // `list_run`'s own must all still be at their grant-time values. A stray write here would make a
     // fresh run look partly consumed to the reclaim paths.
@@ -5652,10 +5652,10 @@ fn new_small_leaves_the_run_unmarked_for_any_other_state() {
 #[cfg_attr(debug_assertions, should_panic(expected = "class 0 has no capacity"))]
 #[test]
 fn new_small_refuses_class_zero() {
-    // Deviation 1. Upstream computes `entries[cls - 1]` (`:443`) with `cls` a `u8` that promotes to
+    // Deviation 1. Upstream computes `entries[cls - 1]` ([arena_test-new-small-refuses-class-1]) with `cls` a `u8` that promotes [arena_test-new-small-refuses-class--1]
     // `int`, so 0 reads `entries[-1]`; in Rust the same expression wraps to a huge index instead. Three
-    // call sites were checked (`allocate` at `:835`, `__hint_pop` at `:971`, `boot` via `hint_class` at
-    // `:43`/`:942`) and none can pass 0, so this arm only bites on misuse. In release the guard returns
+    // call sites were checked (`allocate` at [arena_test-new-small-refuses-class-2], `__hint_pop` at [arena_test-new-small-refuses-class-2], `boot` via `hint_class` at [arena_test-new-small-refuses-class--2]
+    // [arena_test-new-small-refuses-class-3]/[arena_test-new-small-refuses-class-3]) and none can pass 0, so this arm only bites on misuse. In release the guard returns [arena_test-new-small-refuses-class--3]
     // None without granting, which the assertions below observe.
     let _s = serialise();
     let mut st = ArenaState::new();
@@ -5689,8 +5689,8 @@ fn new_small_refuses_a_class_past_the_table() {
 fn new_small_grants_the_largest_class_and_stays_in_range() {
     // Deviation 2's measured bound, asserted rather than only argued: the largest `pages` any accepted
     // class asks for is 16, against a clamp of `sizes[max_rank]` = 377 and a 511-entry `RANKS` table.
-    // So `RANKS[pages]` cannot land in the table's documented out-of-range tail (`topology.rs:266`-
-    // `:271`, which returns 13 past 377 and would silently select a rank rather than panic).
+    // So `RANKS[pages]` cannot land in the table's documented out-of-range tail ([arena_test-new-small-grants-the-lar-1]
+    // [arena_test-new-small-grants-the-lar-2], which returns 13 past 377 and would silently select a rank rather than panic).
     let _s = serialise();
     let mut worst_pages = 0usize;
     let mut worst_stride = 0usize;
@@ -5728,11 +5728,11 @@ fn new_small_grants_the_largest_class_and_stays_in_range() {
 #[test]
 fn publish_run_refuses_the_nil_node_zero() {
     // Kills `pub: drop node-0 refusal`. Node 0 is the permanent nil sentinel (`FibNode::ZERO` at
-    // `topology.rs:59`-`:61`, start 0 / rank 0), so with only the length test left, a run carrying
+    // [arena_test-publish-run-refuses-the-1], start 0 / rank 0), so with only the length test left, a run carrying [arena_test-publish-run-refuses-the--1]
     // node 0 would publish sizes[0] = 1 page at `at = 0` with marker 1. That
     // is a *valid-looking* publish: it would claim a run begins at page 0 when the run begins
     // somewhere else entirely, which is exactly the corruption `release_run` refuses node 0 for at
-    // `arena.rs:2183`-`:2187`.
+    // [arena_test-publish-run-refuses-the-2]. [arena_test-publish-run-refuses-the--2]
     let _s = serialise();
     let mut st = ArenaState::new();
     unsafe {
@@ -5785,7 +5785,7 @@ fn publish_run_refuses_a_node_id_exactly_at_the_table_length() {
 #[test]
 fn publish_run_refuses_a_rank_exactly_at_the_sizes_length() {
     // Kills `pub: rank bound off by one`. `sizes` is 16 long while only 13 entries are real ranks
-    // (`topology.rs:65`-`:71`), so the guard must be `rank >= 16`, not `rank > 16`. Rank 16 is the
+    // ([arena_test-publish-run-refuses-a-ra-2]), so the guard must be `rank >= 16`, not `rank > 16`. Rank 16 is the
     // first index that does not exist, and it is the one case that separates the two.
     let _s = serialise();
     let mut st = ArenaState::new();
@@ -5800,7 +5800,7 @@ fn publish_run_refuses_a_rank_exactly_at_the_sizes_length() {
 
 #[test]
 fn new_small_tier_bytes_accumulate_across_grants() {
-    // Kills `small: overwrite not add`. Upstream passes the *sum* to `account` (`:453`:
+    // Kills `small: overwrite not add`. Upstream passes the *sum* to `account` ([arena_test-new-small-tier-bytes-acc-1]:
     // `account(tier_bytes[r->tier], tier_bytes[r->tier] + bytes)`), and `account` is a store, not an
     // add (`arena.rs` `account_stores_the_value_it_is_given`). So a single grant cannot tell
     // `charged + bytes` from a bare `bytes`: on a fresh arena `charged` is 0 and both give the same
@@ -5857,7 +5857,7 @@ fn publish_run_window_arm_cannot_be_inverted() {
 
 // ====================================================================== whole (U5)
 //
-// `whole` (`arena.hpp:576`-`:595`) grants a rank as a single-slot run. Expected values below come from
+// `whole` ([arena_test-publish-run-window-arm-c-1]) grants a rank as a single-slot run. Expected values below come from
 // two independent sources, per the U4 discipline: the C++ formulas re-implemented in `whole_oracle`
 // (tier boundaries 512/4096/32768/262144, `bytes = sizes[rank] * __fib_unit`, `__fib_diagnostic` = 0 in
 // this profile), and a measurement probe over all 13 ranks that was removed before landing. Both agree.
@@ -5892,7 +5892,7 @@ unsafe fn whole_grant(st: &ArenaState, c: &Chunk) -> (*mut Window, usize, *mut R
 #[test]
 fn whole_grants_the_requested_rank_for_every_rank() {
     // Kills `wh: units/sizes read the wrong table`. Upstream takes `bytes` from `sizes[rank]` for the
-    // *requested* rank (`:581`) and returns `r->capacity` (`:594`). Across all 13 ranks the returned
+    // *requested* rank ([arena_test-whole-grants-the-request-1]) and returns `r->capacity` ([arena_test-whole-grants-the-request-1]). Across all 13 ranks the returned
     // length must equal the oracle's `sizes[rank] * __fib_unit`, which is the whole Fibonacci extent
     // table exercised against an independent transcription, not against the Rust port.
     let _s = serialise();
@@ -5915,7 +5915,7 @@ fn whole_grants_the_requested_rank_for_every_rank() {
             assert_eq!(
                 (*rp).rank,
                 rank,
-                ":330 keeps the requested rank, which is what makes sizes[rank] the true extent"
+                "[c164] keeps the requested rank, which is what makes sizes[rank] the true extent"
             );
             drain_windows(&mut st);
         }
@@ -5924,14 +5924,14 @@ fn whole_grants_the_requested_rank_for_every_rank() {
 
 #[test]
 fn whole_marks_the_run_a_single_slot() {
-    // `:583` `r->slots = 1`. A whole grant is one slot covering the extent, which is why slot 0 is the
+    // [arena_test-whole-marks-the-run-a-si-1] `r->slots = 1`. A whole grant is one slot covering the extent, which is why slot 0 is the
     // only address that resolves. Kills a dropped or wrong-valued `slots = 1`.
     let _s = serialise();
     let mut st = ArenaState::new();
     let c = st.whole(3, 700_000);
     unsafe {
         let (_w, _at, rp) = whole_grant(&st, &c);
-        assert_eq!((*rp).slots, 1, ":583 one slot");
+        assert_eq!((*rp).slots, 1, "[c165] one slot");
         assert_eq!((*rp).index(c.ptr as *const u8), 0, "the grant address is slot 0");
         drain_windows(&mut st);
     }
@@ -5939,7 +5939,7 @@ fn whole_marks_the_run_a_single_slot() {
 
 #[test]
 fn whole_tiers_from_the_size_argument_not_the_extent() {
-    // `:584` `r->tier = __fib_tier(size)`. The tier comes from the caller's requested size, not the
+    // [arena_test-whole-tiers-from-the-siz-1] `r->tier = __fib_tier(size)`. The tier comes from the caller's requested size, not the
     // granted extent. rank 0 spans 4096 bytes; `tier(4096)` is 2 but `tier(512)` is 0. So size=512 on a
     // 4096-byte extent must yield tier 0. The reverse pairing (size 700000 -> tier 4 on the same
     // 4096-byte extent) rules out "tier is always the extent's".
@@ -5968,7 +5968,7 @@ fn whole_tiers_from_the_size_argument_not_the_extent() {
 
 #[test]
 fn whole_credits_tier_bytes_by_the_extent_not_the_size() {
-    // `:585` credits `bytes` (the Fibonacci extent) to `tier_bytes[tier]`, not the requested `size`.
+    // [arena_test-whole-credits-tier-bytes-1] credits `bytes` (the Fibonacci extent) to `tier_bytes[tier]`, not the requested `size`.
     // rank 3 spans 5 units = 20480 bytes; with size=700000 the two disagree by a factor of 34, so this
     // kills a `credit size instead of bytes` mutant. The credit lands on the tier the size selected.
     let _s = serialise();
@@ -6010,16 +6010,16 @@ fn whole_tier_bytes_accumulate_across_grants() {
 
 #[test]
 fn whole_marks_slot_zero_live_and_counts_used() {
-    // `:586`-`:587`: `set(0, true)` stores the liveness byte and `used = 1`. The window's
-    // `live_objects` bump is gated on `trim` (`runs.rs:419`), which these layouts do not set, so the
+    // [arena_test-whole-marks-slot-zero-li-1]: `set(0, true)` stores the liveness byte and `used = 1`. The window's
+    // `live_objects` bump is gated on `trim` ([arena_test-whole-marks-slot-zero-li-2]), which these layouts do not set, so the
     // byte store is the observable half that does not depend on trim, and `used` is the direct read.
     let _s = serialise();
     let mut st = ArenaState::new();
     let c = st.whole(5, 700_000);
     unsafe {
         let (_w, _at, rp) = whole_grant(&st, &c);
-        assert!((*rp).has(0), ":586 slot 0 is live");
-        assert_eq!((*rp).used, 1, ":587 one live unit");
+        assert!((*rp).has(0), "[c166] slot 0 is live");
+        assert_eq!((*rp).used, 1, "[c167] one live unit");
         assert_eq!((*rp).retired, 0, "nothing retired on a fresh grant");
         drain_windows(&mut st);
     }
@@ -6027,7 +6027,7 @@ fn whole_marks_slot_zero_live_and_counts_used() {
 
 #[test]
 fn whole_publishes_the_extent_via_publish_run() {
-    // `:588` calls `publish_run`, which seeds `start[at..at+units]` with `at + 1`. rank 9 spans 89
+    // [arena_test-whole-publishes-the-exte-1] calls `publish_run`, which seeds `start[at..at+units]` with `at + 1`. rank 9 spans 89
     // units, so this checks a wide span, not a single page: every page of the grant must carry the
     // run's start marker, and the page just past it must not.
     let _s = serialise();
@@ -6055,7 +6055,7 @@ fn whole_publishes_the_extent_via_publish_run() {
 
 #[test]
 fn whole_arms_hot_with_the_grant_and_one_hint() {
-    // `:589`-`:593`: hot becomes `{ address, r, 0, false }` and a single hint is written at the base
+    // [arena_test-whole-arms-hot-with-the-1]: hot becomes `{ address, r, 0, false }` and a single hint is written at the base [arena_test-whole-arms-hot-with-the--1]
     // page. Distinct from `new_small`, which writes one hint per page of the extent, so the count of
     // table slots naming this run must be exactly 1. Kills a whole-vs-small hint-density confusion and
     // a wrong hot.slot/hot.available.
@@ -6079,7 +6079,7 @@ fn whole_arms_hot_with_the_grant_and_one_hint() {
 
 #[test]
 fn whole_flushes_a_prior_hot_owner_before_adopting() {
-    // Exercises the `if (hot.available) spill_hot()` arm (`:590`). Without it the prior owner's cached
+    // Exercises the `if (hot.available) spill_hot()` arm ([arena_test-whole-flushes-a-prior-ho-1]). Without it the prior owner's cached
     // slot is silently dropped. Mirrors the take_parked flush test's construction.
     let _s = serialise();
     let mut st = ArenaState::new();
@@ -6103,7 +6103,7 @@ fn whole_flushes_a_prior_hot_owner_before_adopting() {
 
 #[test]
 fn whole_flushes_only_an_available_hot_owner() {
-    // The other half of `:590`. A hot slot whose `available` is false holds a run but no outstanding
+    // The other half of [arena_test-whole-flushes-only-an-av-1]. A hot slot whose `available` is false holds a run but no outstanding
     // hand: nothing was taken from it, so there is nothing to spill back. Flushing unconditionally would
     // push a slot nobody owns into its magazine, which the empty-magazine assertion below catches.
     //
@@ -6149,10 +6149,10 @@ fn whole_flushes_only_an_available_hot_owner() {
 
 #[test]
 fn whole_hints_the_base_page_of_the_grant() {
-    // `:593` writes one hint at `r->address`. Counting the table slots that name the run (as
+    // [arena_test-whole-hints-the-base-pag-1] writes one hint at `r->address`. Counting the table slots that name the run (as
     // whole_arms_hot_with_the_grant_and_one_hint does) pins the *density* but is blind to *where*: a hint
     // written one page off still names the same run and still counts as one. The tag is the discriminating
-    // field, because `remember_hint` stores `page + 1` for the page it was handed (`arena.rs:360`).
+    // field, because `remember_hint` stores `page + 1` for the page it was handed ([arena_test-whole-hints-the-base-pag-2]).
     let _s = serialise();
     let mut st = ArenaState::new();
     let c = st.whole(10, 700_000); // 144 units, so an off-by-one page is well inside the extent
@@ -6186,7 +6186,7 @@ fn whole_hints_the_base_page_of_the_grant() {
 
 #[test]
 fn whole_prefers_a_parked_run_over_a_fresh_grant() {
-    // `:578`: a parked run of the rank is handed to `take_parked` and no new run is reserved. The
+    // [arena_test-whole-prefers-a-parked-r-1]: a parked run of the rank is handed to `take_parked` and no new run is reserved. The
     // tell is the capacity: `park_a_grant` stores a sentinel capacity, and a parked short-circuit
     // returns *that*, whereas falling through to `reserve_run` would return `sizes[rank] * FIB_UNIT`.
     let _s = serialise();
@@ -6280,7 +6280,7 @@ fn whole_credits_tier_zero_when_the_size_is_small() {
 }
 
 // ---------------------------------------------------------------------------
-// U5 `bin` (`:597`-`:601`), the C++ `static unsigned bin(usize)`.
+// U5 `bin` ([arena_test-whole-credits-tier-zero-1]), the C++ `static unsigned bin(usize)`. [arena_test-whole-credits-tier-zero--1]
 //
 // The header's own body is one call to `micron::log2_floor`, which is itself `bit_width(x) - 1`, so the
 // interesting properties are all at the edges: zero, exact powers of two, and whether the width of the
@@ -6370,7 +6370,7 @@ fn bin_is_the_floor_of_log2_over_a_dense_sweep() {
     }
 }
 
-/// `dedicated` (`:622`) uses the value as an array index and `:632` scales a step by `1 << index`, so a
+/// `dedicated` ([arena_test-bin-is-the-floor-of-log2-1]) uses the value as an array index and [arena_test-bin-is-the-floor-of-log2-1] scales a step by `1 << index`, so a
 /// non-monotonic bin would let a larger request pick a smaller bucket than a smaller one. Two walks,
 /// each restarting from its own low anchor: a dense one where a boundary can only be crossed by
 /// incrementing, and a boundary one that visits `2^k - 1, 2^k, 2^k + 1` in increasing order.
@@ -6413,7 +6413,7 @@ fn bin_never_decreases_across_power_boundaries() {
 }
 
 /// The in-bounds property that makes the value usable as an index at all: every nonzero size maps inside
-/// `direct_cache`, whose length is `DIRECT_CACHE_BINS` (`arena.rs:155`). Checked over the low range, over
+/// `direct_cache`, whose length is `DIRECT_CACHE_BINS` ([arena_test-bin-never-decreases-acro-1]). Checked over the low range, over
 /// every power of two, and at `usize::MAX`. Zero is deliberately excluded - it is the one input whose
 /// `bin` is out of bounds, which is deviation 1 in the doc and tested above.
 #[test]
@@ -6437,7 +6437,7 @@ fn bin_of_every_nonzero_size_indexes_direct_cache() {
     assert_eq!(ArenaState::bin(usize::MAX), (DIRECT_CACHE_BINS - 1) as u32);
 }
 
-/// `dedicated` is only reached for `n > FIB_DIRECT_LIMIT` (`:836`), so the bins `direct_cache` is actually
+/// `dedicated` is only reached for `n > FIB_DIRECT_LIMIT` ([arena_test-bin-of-every-nonzero-siz-1]), so the bins `direct_cache` is actually
 /// consulted through are a narrow band with a floor. Pinning the floor catches a mutation that biases the
 /// result downward, which the general boundary tests would still pass.
 #[test]
@@ -6496,7 +6496,7 @@ fn bin_is_const_callable() {
 }
 
 // ---------------------------------------------------------------------------
-// U6 `temporal_key` (`:687`-`:694`), the C++ `unsigned temporal_key(usize) const`.
+// U6 `temporal_key` ([arena_test-bin-is-const-callable-1]), the C++ `unsigned temporal_key(usize) const`.
 //
 // Unlike `bin` this is not a single-expression floor; it is a three-band dispatch over two different
 // tables, and the properties worth pinning are the band *boundaries* and the *disjointness* of the
@@ -6686,7 +6686,7 @@ fn temporal_key_spare_arm_is_constant_past_the_limit() {
 /// `temporal_key(0)` is undefined in C++ (it reads `entries[usize::MAX / 32]`), so this port turns it
 /// into a debug-asserted contract violation rather than a silent OOB read. Both profiles must abort, with
 /// the message naming the caller in debug and the bounds check firing in release, mirroring the
-/// `prepare_window` precedent at `arena_test.rs:1123`: no bare `should_panic`, because an empty expected
+/// `prepare_window` precedent at [arena_test-temporal-key-spare-arm-i-1]: no bare `should_panic`, because an empty expected
 /// would pass on the wrong mechanism.
 #[test]
 #[cfg_attr(debug_assertions, should_panic(expected = "the caller must reject an empty request"))]
@@ -6697,7 +6697,7 @@ fn temporal_key_zero_is_a_contract_violation() {
 }
 
 // ---------------------------------------------------------------------------
-// U7: run_at (arena.hpp:665-:672)
+// U7: run_at ([arena_test-temporal-key-zero-is-a-c-1])
 // ---------------------------------------------------------------------------
 
 /// A window with a fake but self-consistent backing. `region.base` points at a real allocation of
@@ -6726,7 +6726,7 @@ impl BackedWindow {
     }
 
     /// Write the publish marker for a run starting at page `at` and spanning `units` pages, exactly as
-    /// `publish_run` (`arena.rs:3470`) does: the value `at + 1` across `[at, at + units)`.
+    /// `publish_run` ([arena_test-new-1]) does: the value `at + 1` across `[at, at + units)`.
     fn mark(&mut self, at: usize, units: usize) {
         for slot in &mut self.w.start[at..at + units] {
             slot.store((at + 1) as u16, Ordering::Relaxed);
@@ -7009,9 +7009,9 @@ fn window_of_walks_back_to_the_enclosing_window() {
     );
 }
 
-/// `Direct` is the other half. `runs.rs:555` still has no `impl Direct`, so this test builds its value from
+/// `Direct` is the other half. [arena_test-window-of-walks-back-to-1] still has no `impl Direct`, so this test builds its value from [arena_test-window-of-walks-back-to--1]
 /// a field literal, which needs no change to `runs.rs` and claims nothing about a production constructor.
-/// The `{}` state itself is settled by `impl ValueInitialised for Direct` at `arena.rs:546`, not here.
+/// The `{}` state itself is settled by `impl ValueInitialised for Direct` at [arena_test-window-of-walks-back-to-2], not here. [arena_test-window-of-walks-back-to--2]
 /// A literal is used instead of casting raw bytes because Miri rejected that: the earlier draft leaked a
 /// `vec![0u8; size_of::<Direct>()]` and cast it, and Miri reported "accessing memory based on pointer with
 /// alignment 4, but alignment 8 is required" - byte storage cannot carry `Direct`'s alignment, so the very first
@@ -7044,7 +7044,7 @@ fn direct_of_walks_back_to_the_enclosing_direct() {
     assert!(!unsafe { (*derived).temporal }, "narrowed Direct is dereferenceable");
 }
 
-/// Null maps to null. Upstream would dereference null at `arena.hpp:668`; the port is total so a caller that
+/// Null maps to null. Upstream would dereference null at [arena_test-direct-of-walks-back-to-1]; the port is total so a caller that [arena_test-direct-of-walks-back-to--1]
 /// forwards an untested `lookup` result gets a null window it must reject, not an address it can read.
 #[test]
 fn narrowing_null_is_null() {
@@ -7109,10 +7109,10 @@ fn lookup_then_narrow_reaches_the_published_window() {
     }
 }
 
-// --------------------------------------------------------------------------- U9: extent (`arena.hpp:674`-`:685`)
+// - U9: extent ([arena_test-lookup-then-narrow-reach-1])
 //
 // `extent` answers "how many bytes is the allocation at p", with 0 standing for "not ours". It is the first
-// real consumer of U8's narrowing helpers, and it is reached from `__size_of_alloc` (`:1131`), which takes no
+// real consumer of U8's narrowing helpers, and it is reached from `__size_of_alloc` ([arena_test-lookup-then-narrow-reach-2]), which takes no
 // gate. So the fixtures here deliberately avoid `&mut` access to the window where the port's own contract does
 // not need it: `run_at_shared` is exercised through `&Window`, and the tests below compare it against the
 // mutable `run_at` to keep the two from drifting apart.
@@ -7257,7 +7257,7 @@ fn extent_null_region_is_zero() {
     assert_eq!(unsafe { ArenaState::extent(core::ptr::null(), buf.as_ptr()) }, 0);
 }
 
-/// The direct arm, live case: `p == d->base` and `live` set gives `capacity` (`:679`).
+/// The direct arm, live case: `p == d->base` and `live` set gives `capacity` ([arena_test-extent-null-region-is-ze-1]).
 #[test]
 fn extent_direct_live_base_returns_capacity() {
     let mut buf = [0u8; 64];
@@ -7306,7 +7306,7 @@ fn extent_direct_interior_address_is_zero() {
     }
 }
 
-/// A window with no published run answers 0 (`:682`). Uses the narrowing path end to end: a raw field address
+/// A window with no published run answers 0 ([arena_test-extent-direct-interior-a-1]). Uses the narrowing path end to end: a raw field address
 /// in, container-of inside `extent`, run lookup out.
 #[test]
 fn extent_unpublished_window_is_zero() {
@@ -7333,7 +7333,7 @@ fn shape_run(r: &mut Run, address: *mut u8, cls: u8, slots: u16) {
     r.capacity = stride as u32;
 }
 
-/// A classed, live slot reports `capacity` (`:684` true arm). Every slot start resolves, and a byte *inside* a
+/// A classed, live slot reports `capacity` ([arena_test-shape-run-1] true arm). Every slot start resolves, and a byte *inside* a
 /// slot does not, which is the `index` exact-offset test showing up through `extent`.
 ///
 /// `capacity` is then deliberately set to a value no other field can produce, because in this profile
@@ -7384,8 +7384,8 @@ fn extent_classed_run_reports_capacity_per_slot() {
     );
 }
 
-/// `cls == 0` is the whole-grant shape, where `capacity` is the extent less the diagnostic (`:581`) rather
-/// than a per-class size, and `slots` is 1 (`:583`). With redzones off both arms of the length expression
+/// `cls == 0` is the whole-grant shape, where `capacity` is the extent less the diagnostic ([arena_test-extent-classed-run-repor-1]) rather
+/// than a per-class size, and `slots` is 1 ([arena_test-extent-classed-run-repor-2]). With redzones off both arms of the length expression
 /// agree today; this pins the `cls` test itself, which is the part that survives a redzone switch.
 #[test]
 fn extent_whole_grant_reports_full_extent() {
@@ -7427,7 +7427,7 @@ fn extent_whole_grant_reports_full_extent() {
 
 /// The case that forced `Run::index` to wrap: a pointer *before* a run's first slot address but still on a
 /// page that run marked. `start[page]` resolves the run, then the difference is negative. Upstream's unsigned
-/// `usize d = uintptr_t(p) - uintptr_t(address)` (`fib_runs.hpp:168`) turns that into a huge offset that fails
+/// `usize d = uintptr_t(p) - uintptr_t(address)` ([arena_test-extent-whole-grant-repor-1]) turns that into a huge offset that fails
 /// the exact-offset test, so extent is 0; the port panicked on it before the fix. `HEAD_GAP` stands in for
 /// `FIB_HEAD`, which is 0 in this profile (`REDZONE` false, `DOCTOR` off), so the header band has to be
 /// manufactured rather than inherited.
@@ -7465,13 +7465,13 @@ fn extent_below_the_run_address_is_zero() {
 }
 
 /// End to end against a genuinely published window: `lookup` + `extent` must report the class capacity,
-/// which is exactly how `__size_of_alloc` (`:1134`) uses it. Uses the real mapping path, so it stays on the
+/// which is exactly how `__size_of_alloc` ([arena_test-extent-below-the-run-add-1]) uses it. Uses the real mapping path, so it stays on the
 /// native runner and out of the Miri filter.
 ///
 /// The middle assertion is the one that was wrong in the first draft, and it is the reason this test exists
 /// rather than being a rerun of the fixture cases. `new_small` reserves a run and publishes it, but it does
-/// *not* claim slot 0: upstream's `new_small` (`:433`-`:458`) has no `r->set` at all, and liveness belongs to
-/// the granting caller (`:586` in `whole`, and the `small`/`take_slot` path). A freshly granted run is
+/// *not* claim slot 0: upstream's `new_small` ([arena_test-extent-below-the-run-add-2]) has no `r->set` at all, and liveness belongs
+/// the granting caller ([arena_test-extent-below-the-run-add-3] in `whole`, and the `small`/`take_slot` path). A freshly granted run is
 /// therefore a *published page whose slot is unclaimed*, and `extent` correctly reports 0 for it. Asserting
 /// the capacity straight after `new_small` measures nothing about the liveness arm; asserting both halves
 /// measures it, which is the arm a mutant can otherwise drop.
@@ -7515,14 +7515,14 @@ fn extent_matches_a_published_small_grant() {
 
 // ========================================================================= U3/U4 pull-forward: purge
 //
-// `purge` (`:1325`-`:1332`) belongs to U11, which U12's remote free path depends on, and none of its six callsites
+// `purge` ([arena_test-extent-matches-a-publish-1]) belongs to U11, which U12's remote free path depends on, and none of its six callsites
 // has landed yet - `whole` is not one of them, because it allocates and never frees. It is ported here anyway because
 // it is the head of the blocked chain, and because `drain_windows` already relies on its shape (`evict` then
 // `discard_window`).
 //
 // The tests below drive real grants rather than hand-built windows. `release_setup` cannot be used: it constructs a
 // `Window` with `Box::new` and never links it into `st.windows`, and `discard_window` debug-asserts list membership
-// (`arena.rs:1718`) because it unlinks and unmaps. So every purge test goes through `whole`, which calls
+// ([arena_test-extent-matches-a-publish-2]) because it unlinks and unmaps. So every purge test goes through `whole`, which calls
 // `reserve_run`, which calls `prepare_window`, and lands on a genuinely linked window.
 //
 // Measured facts these tests rely on, from `whole` on a fresh arena (not assumed, probed):
@@ -7568,37 +7568,37 @@ fn purge_forgets_refs_debits_tier_bytes_and_discards_the_window() {
         let count_before = st.window_count;
         // Read the window's own shape *before* purging it. `discard_window` unbacks the region and `untrack_window`
         // resets the tree, so both numbers below are dead after the call - reading them afterwards would lean on
-        // memory upstream declares unsafe to touch past `:379`.
+        // memory upstream declares unsafe to touch past [arena_test-purge-forgets-refs-debit-1].
         let region_bytes = (*w).region.bytes;
         let held_pages = usize::from((*w).pages_in_use);
 
         // SAFETY: `w` is the live head of `st.windows` on the owner thread, which is purge's stated precondition.
         st.purge(&mut *w, false);
 
-        // `:1330` debited both runs, so tier 0 is back to empty rather than merely smaller.
+        // [arena_test-purge-forgets-refs-debit-2] debited both runs, so tier 0 is back to empty rather than merely smaller.
         assert_eq!(st.tier_bytes[0].load(Ordering::Relaxed), 0, "both tier-0 charges are gone");
-        // `:1327` ran ahead of the discard, so the arena no longer names a run inside it.
+        // [arena_test-purge-forgets-refs-debit-3] ran ahead of the discard, so the arena no longer names a run inside it.
         assert!(st.hot.run.is_none(), "evict must run before the discard, or `hot` dangles");
-        // `:1331` forwarded: the window left `windows` and landed on `idle_window`.
-        assert_eq!(st.window_count, count_before - 1, "`:392` ran");
+        // [arena_test-purge-forgets-refs-debit-4] forwarded: the window left `windows` and landed on `idle_window`.
+        assert_eq!(st.window_count, count_before - 1, "`[c168]` ran");
         assert_eq!(
             st.mapped_bytes.load(Ordering::Relaxed),
             mapped_before - region_bytes,
-            "`:395` debited exactly the window's own bytes"
+            "`[c169]` debited exactly the window's own bytes"
         );
         assert!(
             st.idle_window.is_some(),
             "the object went to the idle list, not straight to unmap"
         );
         // `free_pages` goes *down*, which is the opposite of what "we just gave the window back" suggests.
-        // `prepare_window` credited the whole span at `:199`, and `untrack_window` takes back only the part the
-        // runs did not hold (`:373`, `w.bytes / __fib_unit - w.pages_in_use`); `purge` never calls `release_run`,
+        // `prepare_window` credited the whole span at [arena_test-purge-forgets-refs-debit-5], and `untrack_window` takes back only the part the
+        // runs did not hold ([arena_test-purge-forgets-refs-debit-6], `w.bytes / __fib_unit - w.pages_in_use`); `purge` never calls `release_run`
         // so the runs' own pages are never credited. The net is therefore a debit, and it has to be exact - a
         // purge that also released each run would double-count and come out ahead.
         assert_eq!(
             st.free_pages.load(Ordering::Relaxed),
             free_before - (region_bytes / FIB_UNIT - held_pages),
-            "only `:373`'s unused-span debit moves this counter"
+            "only `[c170]`'s unused-span debit moves this counter"
         );
         drain_windows(&mut st);
     }
@@ -7607,8 +7607,8 @@ fn purge_forgets_refs_debits_tier_bytes_and_discards_the_window() {
 #[test]
 fn purge_sizes_the_debit_from_the_topology_node_and_not_from_the_run() {
     let _s = serialise();
-    // Same trap `release_run` had (`arena_test.rs:2196`): `Run` carries a `rank` that `reserve_run` fills in, so
-    // `sizes[run.rank]` looks right and agrees with `sizes[nodes[run.node].rank]` for every real grant. `:1330`
+    // Same trap `release_run` had ([arena_test-purge-sizes-the-debit-fr-1]): `Run` carries a `rank` that `reserve_run` fills in, so
+    // `sizes[run.rank]` looks right and agrees with `sizes[nodes[run.node].rank]` for every real grant. [arena_test-purge-sizes-the-debit-fr-2]
     // reads the node. A test that leaves the two equal cannot tell the two expressions apart, so break it here.
     // `account` saturates, so a debit that overshoots is indistinguishable from an exact one if the assertion is
     // simply "the counter reached zero". Parking an unrelated charge of the same size as the run's own means the
@@ -7653,8 +7653,8 @@ fn purge_sizes_the_debit_from_the_topology_node_and_not_from_the_run() {
 #[test]
 fn purge_debits_only_runs_that_still_have_a_node() {
     let _s = serialise();
-    // `if ( run.node )` (`:1329`) is what stops the loop charging back bytes a `release_run` already returned
-    // (`:428`, which zeroes `node` at `:429` for exactly this reason). With `account` saturating, a stray extra
+    // `if ( run.node )` ([arena_test-purge-debits-only-runs-t-1]) is what stops the loop charging back bytes a `release_run` already returned
+    // ([arena_test-purge-debits-only-runs-t-2], which zeroes `node` at [arena_test-purge-debits-only-runs-t-2] for exactly this reason). With `account` saturating, a stray extra
     // debit into an empty counter is invisible, so the test parks a charge of its own in tier 0 that belongs to no
     // run of this window: the correct result is that amount untouched, and *any* extra debit shows up as a shortfall.
     const OTHER_WINDOWS: usize = 20_000;
@@ -7667,7 +7667,7 @@ fn purge_debits_only_runs_that_still_have_a_node() {
         let runs = live_runs(w);
         assert_eq!(runs.len(), 2);
 
-        // Release the *bigger* run first: `:428` debits 8192, leaving 4096 for the run purge must still debit.
+        // Release the *bigger* run first: [arena_test-purge-debits-only-runs-t-3] debits 8192, leaving 4096 for the run purge must still debit.
         let released = runs
             .iter()
             .find(|(_, n)| usize::from(crate::topology::TOPOLOGY.nodes[usize::from(*n)].rank) == 1)
@@ -7697,8 +7697,8 @@ fn purge_debits_only_runs_that_still_have_a_node() {
             "purge debited the surviving run and skipped the released one"
         );
         // The skipped run's pages must not move this counter a second time either; that credit belongs to
-        // `release_run` (`:423`), which already ran, and purge itself only ever debits `free_pages` once, inside
-        // `untrack_window` (`:373`).
+        // `release_run` ([arena_test-purge-debits-only-runs-t-4]), which already ran, and purge itself only ever debits `free_pages` once, inside
+        // `untrack_window` ([arena_test-purge-debits-only-runs-t-5]).
         assert_eq!(
             st.free_pages.load(Ordering::Relaxed),
             free_after_release - (region_bytes / FIB_UNIT - held_pages),
@@ -7711,24 +7711,24 @@ fn purge_debits_only_runs_that_still_have_a_node() {
 #[test]
 fn purge_forwards_recycle_to_the_discard() {
     let _s = serialise();
-    // `purge(w, recycle)` (`:1325`) is the only way its callers reach `discard_window`'s spare arm (`:388`), and two
-    // of the six callsites pass `false` (`:921`, `:1321`). A purge that hardcoded either default would be
+    // `purge(w, recycle)` ([arena_test-purge-forwards-recycle-t-1]) is the only way its callers reach `discard_window`'s spare arm ([arena_test-purge-forwards-recycle-t-1]), and two
+    // of the six callsites pass `false` ([arena_test-purge-forwards-recycle-t-2], [arena_test-purge-forwards-recycle-t-2]). A purge that hardcoded either default would be
     // indistinguishable from correct without this. `trim` is set by hand because the *rule* that sets it is already
     // pinned by `prepare_window_sets_trim_only_after_eight_windows_over_the_initial_count`; re-driving nine windows
     // here would test that rule again rather than the forwarding.
     let mut st = ArenaState::new();
     unsafe {
-        // A full window, because `:390` demands `bytes == __fib_units * __fib_unit`. A grant cannot produce one:
+        // A full window, because [arena_test-purge-forwards-recycle-t-3] demands `bytes == __fib_units * __fib_unit`. A grant cannot produce one:
         // `whole(0, 8)` goes through `reserve_run`, which picks layout 0 and provisions a 61440-byte window
         // (measured), so the arm would be unreachable for reasons unrelated to `recycle`.
         assert!(st.prepare_window(FIB_UNITS, MAX_RANK), "a full window must provision");
         let mut w = st.windows.expect("the window must be linked");
         // SAFETY: the head window, live, owner thread.
         let win = w.as_mut();
-        assert_eq!(win.region.bytes, FIB_UNITS * FIB_UNIT, "the shape `:390` tests for");
+        assert_eq!(win.region.bytes, FIB_UNITS * FIB_UNIT, "the shape `[c171]` tests for");
         assert!(
             !win.trim,
-            "`:149` must not have trimmed this one, so the write below is the only cause"
+            "`[c172]` must not have trimmed this one, so the write below is the only cause"
         );
         assert!(st.spare.base.is_null(), "the spare must start empty for the arm to be reachable");
         win.trim = true;
@@ -7736,7 +7736,7 @@ fn purge_forwards_recycle_to_the_discard() {
         // SAFETY: live window in `st.windows`.
         st.purge(win, true);
 
-        // `:388`-`:391`: the backing moved to `spare` instead of being unbacked, so the region is still mapped.
+        // [arena_test-purge-forwards-recycle-t-4]: the backing moved to `spare` instead of being unbacked, so the region is still mapped.
         assert!(
             !st.spare.base.is_null() && st.spare.base == (*w.as_ptr()).region.base,
             "recycle: true must hand the region to the spare"
@@ -7764,13 +7764,13 @@ fn purge_forwards_recycle_to_the_discard() {
 //   on this profile (`config.rs`), so `stride_for` rounds `cls * 32` up from a zero header. The slot count is
 //   then `bytes / stride` of the granted run, which is why it is *not* 128 or the obvious `pages * unit / stride`.
 //   - a run granted on a fresh arena has `trim == false` and its window has `live_objects == 0`, because
-//     `prepare_window` sets trim only after eight windows over the initial count (`arena_test.rs:1017`). So
+//     `prepare_window` sets trim only after eight windows over the initial count ([arena_test-purge-forwards-recycle-t-5]). So
 //     `Run::set` reports "not empty" for every free and `cache_slot` takes the caching arm by construction
 //     unless a test forces the state.
 
 /// The four tests below this point assert *stack-magazine* bookkeeping, so they are gated off under
-/// `run-batch` rather than weakened. `BatchMagazine::refill` adopts a whole word (`runs.rs:792`, upstream
-/// `fib_runs.hpp:264-267`), which is the shape upstream itself asserts (`run_batch.cpp:17`, `used == cached ?
+/// `run-batch` rather than weakened. `BatchMagazine::refill` adopts a whole word ([arena_test-purge-forwards-recycle-t-6], upstream
+/// [arena_test-purge-forwards-recycle-t-7]), which is the shape upstream itself asserts ([arena_test-purge-forwards-recycle-t-7], used == cached ?
 /// 64 : 1`): the first grant leaves the run with `used` charged by the popcount and its bitmap word cleared.
 /// Batch behaviour is covered by the `batch_*` tests in `runs_test.rs` and by the profile-agnostic eviction
 /// test above, so gating here loses no coverage; it only declines to assert the wrong profile's numbers.
@@ -7783,17 +7783,17 @@ fn small_grants_the_first_slot_of_a_new_run_and_lists_it() {
         let c = st.small(41, 40);
         assert!(!c.ptr.is_null(), "a fresh class is served by a new grant");
         assert_eq!(c.len, 1312, "the length is the run capacity, not the 40 bytes requested");
-        let r = st.active[41].expect(":515 leaves a run with free slots on the list");
+        let r = st.active[41].expect("[c173] leaves a run with free slots on the list");
         assert_eq!((*r.as_ptr()).address.cast_const(), c.ptr, "slot 0 is the payload base");
-        assert_eq!((*r.as_ptr()).used, 1, ":514 counted the one live slot");
-        assert!((*r.as_ptr()).has(0), ":513 marked slot 0 live");
+        assert_eq!((*r.as_ptr()).used, 1, "[c174] counted the one live slot");
+        assert!((*r.as_ptr()).has(0), "[c175] marked slot 0 live");
         assert!(!(*r.as_ptr()).has(1), "and only slot 0");
-        // allowed(0) for 24 slots is the 24 low bits (`runs.rs:381`, `allowed(&self, word: usize)`), and taking
+        // allowed(0) for 24 slots is the 24 low bits ([arena_test-small-grants-the-first-s-1], `allowed(&self, word: usize)`), and taking
         // Kernighan's `bits & (bits - 1)`. The run is not batch-cached here because RUN_BATCH is off on
-        // this profile (`config.rs:146`, `RUN_BATCH: bool`), so refill takes the plain write-back arm.
+        // this profile ([arena_test-small-grants-the-first-s-2], `RUN_BATCH: bool`), so refill takes the plain write-back arm.
         assert_eq!((*r.as_ptr()).vacant_bits[0], 0x00ff_fffe, "24 slots minus the one granted");
         assert_eq!((*r.as_ptr()).vacant_bits[1], 0, "24 slots never reach word 1");
-        assert_eq!(st.vacant[41], None, ":501 had no representative to clear on a brand-new run");
+        assert_eq!(st.vacant[41], None, "[c176] had no representative to clear on a brand-new run");
         drain_windows(&mut st);
     }
 }
@@ -7822,7 +7822,7 @@ fn take_slot_hands_out_every_slot_and_unlinks_the_run_when_none_remain() {
             0,
             "nothing left free"
         );
-        assert_ne!(st.active[41], Some(r), ":515 unlinked a run with no vacancy");
+        assert_ne!(st.active[41], Some(r), "[c177] unlinked a run with no vacancy");
         assert!(!(*r.as_ptr()).listed, "and its own flag went with it");
         drain_windows(&mut st);
     }
@@ -7832,11 +7832,11 @@ fn take_slot_hands_out_every_slot_and_unlinks_the_run_when_none_remain() {
 /// call that is supposed to complain, and the window teardown still runs in the release profile.
 ///
 /// Only meaningful on the stack magazine. Under `run-batch` the first `take_slot` adoption clears the run's word
-/// and moves ownership into the magazine (`runs.rs:792`), so this loop exhausts the bitmap after one take while
+/// and moves ownership into the magazine ([arena_test-take-slot-hands-out-ever-1]), so this loop exhausts the bitmap after one take while
 /// slots remain cached, and the assert below fires as setup rather than as the refusal it is meant to observe.
 /// The same profile makes the `debug_assert` unreachable in the arm being tested, because `bits == 0` returns
 /// `Chunk::EMPTY` before it. Gating loses no coverage: `batch_refill_adopts_a_whole_word_only_when_empty`
-/// (`runs_test.rs:450`) asserts the adoption the stack profile does not have.
+/// ([arena_test-take-slot-hands-out-ever-2]) asserts the adoption the stack profile does not have.
 #[cfg(not(feature = "run-batch"))]
 unsafe fn take_one_slot_too_many(st: &mut ArenaState) {
     let mut r = st.new_small(3).expect("a class-3 grant");
@@ -7902,7 +7902,7 @@ fn cache_slot_returns_a_slot_to_its_run_without_touching_the_window() {
         let mag = usize::from((*r.as_ptr()).magazine);
         assert!(st.recent[mag].empty(), "setup: that magazine is untouched");
         let bits_before = (*r.as_ptr()).vacant_bits;
-        assert!(st.cache_slot(b.ptr, r.as_mut(), 1), ":490 is an unconditional true");
+        assert!(st.cache_slot(b.ptr, r.as_mut(), 1), "[c178] is an unconditional true");
         assert!(!(*r.as_ptr()).has(1), "the liveness byte cleared");
         assert!(!st.recent[mag].empty(), "the slot went to its magazine");
         assert_eq!((*r.as_ptr()).used, 2, "a cached slot is not vacated, so used stands");
@@ -7923,7 +7923,7 @@ fn cache_slot_returns_a_slot_to_its_run_without_touching_the_window() {
 fn cache_slot_purges_a_trimming_window_the_free_empties() {
     // Deviation 2 is the whole point of this test: `purge` is reached only when `Run::set` says the window
     // became empty, and `set` says that only when `r.trim` is set. A fresh arena is not trim-marked
-    // (`prepare_window` sets it eight windows past the initial count, `arena_test.rs:1017`), so the state
+    // (`prepare_window` sets it eight windows past the initial count, [arena_test-cache-slot-purges-a-trim-1]), so the state
     // this test needs is the one a *mature* arena is in, and it is forced rather than waited for.
     //
     // `live_objects` is then maintained by hand on both sides of the free, because `Run::set` is the only
@@ -7942,7 +7942,7 @@ fn cache_slot_purges_a_trimming_window_the_free_empties() {
         (*w.as_ptr()).live_objects.store(1, Ordering::Relaxed);
         // The window has exactly one live object, which is the slot about to be freed.
         assert!(st.cache_slot(c.ptr, r.as_mut(), 0), "the free succeeds either way");
-        assert_eq!(st.window_count, 0, ":487 purged the emptied window whole");
+        assert_eq!(st.window_count, 0, "[c179] purged the emptied window whole");
         assert!(crate::region::lookup(base).is_null(), "and the purged region no longer resolves");
         let mag = usize::from((*r.as_ptr()).magazine);
         assert!(
@@ -7952,7 +7952,7 @@ fn cache_slot_purges_a_trimming_window_the_free_empties() {
         // Deliberately *not* asserted: the run's own vacancy bits. `purge` does not clear them, and the
         // C++ does not either. That is safe rather than sloppy, because a page handed back to the tree is
         // fully re-initialised before it can be granted again - `reserve_run` writes `*r = Run::new()`
-        // (`arena.rs:3123`, `Run::new()`), which erases a recycled run's vacant_bits, used, listed and parked
+        // ([arena_test-cache-slot-purges-a-trim-2], `Run::new()`), which erases a recycled run's vacant_bits, used, listed and parked
         // together. A run that is no longer in a live window has no reachable stale state.
     }
 }
@@ -7982,7 +7982,7 @@ fn cache_slot_without_a_window_stores_the_slot_rather_than_unmapping() {
 
 #[test]
 fn cache_whole_parks_a_clean_run_on_its_rank_list() {
-    // `:566`-`:571`. Slot 0 is the whole grant; clearing it empties the run, and because the window is not
+    // [arena_test-cache-whole-parks-a-clea-1]. Slot 0 is the whole grant; clearing it empties the run, and because the window is not
     // being trimmed (`trim` is false on a fresh grant, measured) `set` reports "not empty" and the run is
     // worth keeping: used back to 0, and on the parked list for `take_parked` to hand out again.
     let _s = serialise();
@@ -8000,9 +8000,9 @@ fn cache_whole_parks_a_clean_run_on_its_rank_list() {
         );
         assert_eq!(r.used, 1, "the grant used its one slot");
         assert!(!r.parked, "setup: not parked yet");
-        assert!(st.cache_whole(r), "`:572`");
-        assert_eq!(r.used, 0, "`:569`");
-        assert!(r.parked, "`:570` put it on the list");
+        assert!(st.cache_whole(r), "`[c180]`");
+        assert_eq!(r.used, 0, "`[c181]`");
+        assert!(r.parked, "`[c182]` put it on the list");
         assert_eq!(st.parked_count[1], 1, "the rank counter rose");
         assert_eq!(
             st.parked[1].map(|p| p.as_ptr()),
@@ -8012,17 +8012,17 @@ fn cache_whole_parks_a_clean_run_on_its_rank_list() {
         assert_eq!(st.window_count, 1, "parking is not reclaiming: the window stays");
         assert!(
             st.hot.run.is_some(),
-            "and the hot slot is left alone, as upstream `:569`-`:571` does"
+            "and the hot slot is left alone, as upstream `[c183]` does"
         );
     }
 }
 
 #[test]
 fn cache_whole_purges_when_clearing_the_slot_empties_a_trim_eligible_window() {
-    // `:566`-`:567`. `Run::set` only reports emptiness when the window is trim eligible, so this is the one
+    // [arena_test-cache-whole-purges-when-1]. `Run::set` only reports emptiness when the window is trim eligible, so this is the one [arena_test-cache-whole-purges-when--1]
     // way the purge arm is reachable, and it is the arm the older notes meant when they said `cache_whole`
     // waited on `purge`. No assertion touches `r` after the call, and that is deliberate: upstream keeps the
-    // runs inside the window (`fib_runs.hpp:288`, `__fib_run runs[__fib_units]`), so once `purge` releases it
+    // runs inside the window ([arena_test-cache-whole-purges-when-2], `__fib_run runs[__fib_units]`), so once `purge` releases it [arena_test-cache-whole-purges-when--2]
     // this `&mut Run` points at freed memory. Everything asserted afterwards is arena state. That is
     // deviation 5 of the function, and reading `r` here would be testing freed memory rather than the port.
     let _s = serialise();
@@ -8039,9 +8039,9 @@ fn cache_whole_purges_when_clearing_the_slot_empties_a_trim_eligible_window() {
         (*w.as_ptr()).runs[page].trim = true;
         (*w.as_ptr()).live_objects.store(1, Ordering::Relaxed);
         let r = &mut (*w.as_ptr()).runs[page];
-        assert_eq!(r.tier, 0, "so the tier test at `:565` cannot be what stops this path");
+        assert_eq!(r.tier, 0, "so the tier test at `[c184]` cannot be what stops this path");
         let ret = st.cache_whole(r);
-        assert!(ret, "the purge arm also reports true at `:572`");
+        assert!(ret, "the purge arm also reports true at `[c185]`");
         assert_eq!(st.window_count, before - 1, "purge ran, and discarded the window");
         assert_eq!(st.window_count, 0, "it was the only one");
         assert!(st.windows.is_none(), "and the list is empty behind it");
@@ -8050,19 +8050,19 @@ fn cache_whole_purges_when_clearing_the_slot_empties_a_trim_eligible_window() {
         assert_eq!(
             st.tier_bytes[0].load(Ordering::Relaxed),
             0,
-            "purge debits the tier from the node's span (`:1330`)"
+            "purge debits the tier from the node's span (`[c186]`)"
         );
-        assert!(st.hot.run.is_none(), "evict dropped the reference `whole` armed at `:591`");
+        assert!(st.hot.run.is_none(), "evict dropped the reference `whole` armed at `[c187]`");
         assert!(!st.hot.available, "and the hot slot is not offered as usable");
     }
 }
 
 #[test]
 fn cache_whole_refuses_tier_four() {
-    // `:565`, first half. Cache policy, not correctness: a tier 4 run is large enough that a parked-list slot
+    // [arena_test-cache-whole-refuses-tier-1], first half. Cache policy, not correctness: a tier 4 run is large enough that a parked-list slot
     // is not worth it, and `take_parked` would walk a list holding multi-hundred-KB runs. Every `whole` grant
     // with a size above CLASS_HUGE lands here, because `whole` derives the tier from the *requested size*
-    // (`:584`) rather than from the extent it actually handed out.
+    // ([arena_test-cache-whole-refuses-tier-2]) rather than from the extent it actually handed out.
     let _s = serialise();
     let mut st = ArenaState::new();
     unsafe {
@@ -8071,8 +8071,8 @@ fn cache_whole_refuses_tier_four() {
         let page =
             (*w.as_ptr()).runs.iter().position(|r| r.address == c.ptr).expect("the grant's run");
         let r = &mut (*w.as_ptr()).runs[page];
-        assert_eq!(r.tier, 4, "700_000 is past CLASS_HUGE, so `:584` puts it in the refused tier");
-        assert!(!st.cache_whole(r), "`:565` refuses it");
+        assert_eq!(r.tier, 4, "700_000 is past CLASS_HUGE, so `[c188]` puts it in the refused tier");
+        assert!(!st.cache_whole(r), "`[c189]` refuses it");
         assert_eq!(r.used, 1, "and touches nothing: no clear, no park");
         assert!(!r.parked, "not parked");
         assert_eq!(st.parked_count[4], 0, "the rank counter stays down");
@@ -8083,7 +8083,7 @@ fn cache_whole_refuses_tier_four() {
 
 #[test]
 fn cache_whole_refuses_a_rank_list_at_the_cap() {
-    // `:565`, second half. Without this a rank's list grows without bound, which costs `take_parked` a linear
+    // [arena_test-cache-whole-refuses-a-ra-1], second half. Without this a rank's list grows without bound, which costs `take_parked` a linear
     // walk of everything parked at that rank.
     let _s = serialise();
     let mut st = ArenaState::new();
@@ -8105,9 +8105,9 @@ fn cache_whole_refuses_a_rank_list_at_the_cap() {
 #[test]
 #[cfg_attr(debug_assertions, should_panic(expected = "outside the 13-entry parked arrays"))]
 fn cache_whole_refuses_a_rank_past_the_tables() {
-    // Deviation 1: upstream indexes `parked_count[rank]` with the raw `u8` (`:564`), which for a corrupted
+    // Deviation 1: upstream indexes `parked_count[rank]` with the raw `u8` ([arena_test-cache-whole-refuses-a-ra-2]), which for a corrupted
     // rank reads up to 243 bytes past a 13-entry array. The bound is checked here rather than left to
-    // `park`'s own test (`arena.rs:2005`), because that one runs after `:565` has already indexed. Debug
+    // `park`'s own test ([arena_test-cache-whole-refuses-a-ra-3]), because that one runs after [arena_test-cache-whole-refuses-a-ra-3] has already indexed. Debug
     // builds take the debug_assert path (the loud half, which is why nothing below it runs there); the
     // assertions are the release half.
     let _s = serialise();
@@ -8129,7 +8129,7 @@ fn cache_whole_refuses_a_rank_past_the_tables() {
 #[test]
 fn cache_whole_parks_a_windowless_run_and_reports_success() {
     // Deviation 2. A run whose window is gone cannot be shown empty, so it is not purgeable - and upstream
-    // has no such run to worry about, because `:566` would dereference a null `r.window` and crash. The
+    // has no such run to worry about, because [arena_test-cache-whole-parks-a-wind-1] would dereference a null `r.window` and crash. The
     // port parks it instead, with `used` cleared, for the same reason `cache_slot` deviation 1 gives: the
     // caller's free succeeded either way, and a run that cannot be identified must not go back on a list
     // where `take_parked` would hand it out as reusable. `whole` never produces a windowless run, so
@@ -8144,7 +8144,7 @@ fn cache_whole_parks_a_windowless_run_and_reports_success() {
     unsafe {
         let r = &mut (*w.as_ptr()).runs[page];
         r.window = None;
-        assert!(st.cache_whole(r), "`:572` still reports the run was taken");
+        assert!(st.cache_whole(r), "`[c190]` still reports the run was taken");
         assert_eq!(r.used, 0, "parked clean rather than purged");
         assert!(r.parked, "and on the list");
         assert_eq!(st.parked_count[1], 1, "the counter rose for the rank");
@@ -8154,7 +8154,7 @@ fn cache_whole_parks_a_windowless_run_and_reports_success() {
 
 #[test]
 fn dedicated_grants_a_region_of_its_own_and_accounts_the_rounded_length() {
-    // `:657`-`:662`. The grant goes on the `large` list and the accounting takes the *rounded* `bytes`,
+    // [arena_test-dedicated-grants-a-regio-1]. The grant goes on the `large` list and the accounting takes the *rounded* `bytes`
     // not the granted capacity. They coincide here only because this profile has `FIB_DIAGNOSTIC` 0; the
     // descriptor's own `region.bytes` is what `drop_direct` will later subtract, so the pair has to agree.
     let _s = serialise();
@@ -8166,12 +8166,12 @@ fn dedicated_grants_a_region_of_its_own_and_accounts_the_rounded_length() {
         assert_eq!(
             st.mapped_bytes.load(Ordering::Relaxed),
             c.len,
-            "mapped_bytes charges the rounded bytes, `:660`"
+            "mapped_bytes charges the rounded bytes, `[c191]`"
         );
         assert_eq!(
             st.tier_bytes[4].load(Ordering::Relaxed),
             c.len,
-            "and the tier-4 counter charges the same amount, `:661`"
+            "and the tier-4 counter charges the same amount, `[c192]`"
         );
         let d = st.large.expect("the grant must be linked into large");
         // The descriptor is metadata in a separate mapping from the range it describes, so the chunk
@@ -8186,11 +8186,11 @@ fn dedicated_grants_a_region_of_its_own_and_accounts_the_rounded_length() {
         assert_eq!(
             (*d.as_ptr()).cache_bin,
             usize::try_from(ArenaState::bin(700_000)).unwrap(),
-            "`:646` records the bin"
+            "`[c193]` records the bin"
         );
         assert!(
             (*d.as_ptr()).live.load(Ordering::Relaxed),
-            "`:647` marks it live before publishing"
+            "`[c194]` marks it live before publishing"
         );
         assert!((*d.as_ptr()).prev.is_none(), "the head has no backward link");
         assert!((*d.as_ptr()).next.is_none(), "and it is the only entry");
@@ -8200,7 +8200,7 @@ fn dedicated_grants_a_region_of_its_own_and_accounts_the_rounded_length() {
 
 #[test]
 fn dedicated_links_successive_grants_head_first() {
-    // `:657`-`:659`: push, back-link the old head, then re-point `large`. A `prev` that is left stale
+    // [arena_test-dedicated-links-successi-1]: push, back-link the old head, then re-point `large`. A `prev` that is left stale
     // would make `drop_direct` unlink the wrong node.
     let _s = serialise();
     let mut st = ArenaState::new();
@@ -8230,8 +8230,8 @@ fn dedicated_links_successive_grants_head_first() {
 
 #[test]
 fn dedicated_reuses_a_cached_direct_of_sufficient_capacity() {
-    // `:624`-`:629`. The cache hit must not touch the mapping: no accounting change, no re-linking into
-    // `large`, and the release store at `:627` is what makes the descriptor visible again to finders.
+    // [arena_test-dedicated-reuses-a-cache-1]. The cache hit must not touch the mapping: no accounting change, no re-linking into
+    // `large`, and the release store at [arena_test-dedicated-reuses-a-cache-2] is what makes the descriptor visible again to finders.
     let _s = serialise();
     let mut st = ArenaState::new();
     unsafe {
@@ -8246,19 +8246,19 @@ fn dedicated_reuses_a_cached_direct_of_sufficient_capacity() {
         let c = st.dedicated(700_000);
         assert_eq!(c.ptr, first.ptr, "the cached descriptor is handed back, not a fresh one");
         assert_eq!(c.len, first.len, "with the capacity it already had");
-        assert!(st.direct_cache[bin].is_none(), "`:625` clears the bin before the capacity test");
+        assert!(st.direct_cache[bin].is_none(), "`[c195]` clears the bin before the capacity test");
         assert!(st.large.is_none(), "a cache hit does not re-link into large");
         assert_eq!(st.mapped_bytes.load(Ordering::Relaxed), mapped, "and does not re-account");
         assert!(
             (*d.as_ptr()).live.load(Ordering::Relaxed),
-            "`:627` stores live=true with release ordering"
+            "`[c196]` stores live=true with release ordering"
         );
     }
 }
 
 #[test]
 fn dedicated_drops_a_cached_direct_that_is_too_small() {
-    // `:630`. Same bin is not the same as big enough: bin is only the power-of-two index, so 530_000 and
+    // [arena_test-dedicated-drops-a-cached-1]. Same bin is not the same as big enough: bin is only the power-of-two index, so 530_000
     // 600_000 share bin 19 while the first rounds to 557_056. The cached descriptor has to be retired
     // through `drop_direct` rather than handed out short.
     let _s = serialise();
@@ -8281,8 +8281,8 @@ fn dedicated_drops_a_cached_direct_that_is_too_small() {
         assert!(small.len < 600_000, "setup: the cached descriptor really was too small");
         assert_ne!(c.len, small.len, "so this is a differently sized grant, not the cached one");
         // Measured, and the reason the assertions below are about identity rather than difference: the drop
-        // puts the descriptor on `idle_direct` (`:616`), and the very next grant pops it back off (`:637`-
-        // `:640`), resets it, and re-backs it. So `d` and the new head are the same object, and its
+        // puts the descriptor on `idle_direct` ([arena_test-dedicated-drops-a-cached-2]), and the very next grant pops it back off ([arena_test-dedicated-drops-a-cached-2]
+        // [arena_test-dedicated-drops-a-cached-3]), resets it, and re-backs it. So `d` and the new head are the same object, and its
         // capacity is the new one. `drop_direct` also unbacks, so the new range can even be the same
         // virtual address; pointer inequality proves nothing here, but the grant being large enough for
         // 600_000 while the cached capacity was not does prove the too-small descriptor was retired.
@@ -8290,7 +8290,7 @@ fn dedicated_drops_a_cached_direct_that_is_too_small() {
         assert_eq!(c.len, 622_592, "bin 19's 32768 step rounds 600_000 up to 622_592");
         assert!(small.len < 600_000, "setup: what was cached really was too small");
         let head = st.large.expect("the fresh grant links into large");
-        assert_eq!(head.as_ptr(), d.as_ptr(), "`:637`-`:640` reused the idle descriptor");
+        assert_eq!(head.as_ptr(), d.as_ptr(), "`[c197]` reused the idle descriptor");
         assert_eq!((*head.as_ptr()).region.base, c.ptr);
         assert!(st.idle_direct.is_none(), "the idle list was consumed");
     }
@@ -8299,7 +8299,7 @@ fn dedicated_drops_a_cached_direct_that_is_too_small() {
 #[test]
 #[cfg_attr(debug_assertions, should_panic(expected = "is outside direct_cache"))]
 fn dedicated_refuses_size_zero_before_indexing_the_cache() {
-    // Deviation 1. `bin(0)` is `u32::MAX` by the signedness documented at `arena.rs:4184`-`:4188`, which
+    // Deviation 1. `bin(0)` is `u32::MAX` by the signedness documented at [arena_test-dedicated-refuses-size-z-1], which
     // upstream would use to index a 64-entry array. The port bounds-checks first, so a zero request is a
     // refusal that leaves every list and counter untouched. Debug builds take the debug_assert path (the
     // loud half, which is why nothing below runs there); the assertions are the release half.
@@ -8316,7 +8316,7 @@ fn dedicated_refuses_size_zero_before_indexing_the_cache() {
 
 #[test]
 fn dedicated_refuses_an_unmappable_request_and_parks_the_descriptor() {
-    // `:648`-`:656`. When `back` fails the descriptor is *not* discarded: it goes onto `idle_direct` for
+    // [arena_test-dedicated-refuses-an-unm-1]. When `back` fails the descriptor is *not* discarded: it goes onto `idle_direct` for
     // reuse, which is why the failure path has to reset it rather than leak it. `mapped_bytes` must not
     // move, because nothing was mapped.
     let _s = serialise();
@@ -8330,13 +8330,13 @@ fn dedicated_refuses_an_unmappable_request_and_parks_the_descriptor() {
         "the failed grant accounts nothing"
     );
     assert!(st.large.is_none(), "and links nothing into large");
-    assert!(st.idle_direct.is_some(), "`:653`-`:654` recycled the descriptor");
+    assert!(st.idle_direct.is_some(), "`[c198]` recycled the descriptor");
 }
 
 #[test]
 fn drop_direct_unlinks_accounts_and_recycles() {
-    // `:606`-`:617`, and the order the function documents: unpublish, unlink, account, unback, recycle.
-    // Dropping the head of a two-element list proves the `:610` arm (head reassignment) and the `:611`
+    // [arena_test-drop-direct-unlinks-acco-1], and the order the function documents: unpublish, unlink, account, unback, recycle.
+    // Dropping the head of a two-element list proves the [arena_test-drop-direct-unlinks-acco-2] arm (head reassignment) and the [arena_test-drop-direct-unlinks-acco-2]
     // arm (fixing the successor's `prev`) at the same time.
     let _s = serialise();
     let mut st = ArenaState::new();
@@ -8359,12 +8359,12 @@ fn drop_direct_unlinks_accounts_and_recycles() {
         assert_eq!(
             st.mapped_bytes.load(Ordering::Relaxed),
             a_bytes,
-            "`:612` subtracts exactly what `:660` added"
+            "`[c199]` subtracts exactly what `[c200]` added"
         );
         assert_eq!(
             st.tier_bytes[4].load(Ordering::Relaxed),
             a_bytes,
-            "`:613` does the same to the tier-4 counter"
+            "`[c201]` does the same to the tier-4 counter"
         );
         assert_eq!(st.large.map(|p| p.as_ptr()), Some(tail.as_ptr()), "the successor becomes head");
         assert_eq!(
@@ -8372,10 +8372,10 @@ fn drop_direct_unlinks_accounts_and_recycles() {
             None,
             "and its backward link is cleared, not left pointing at the dropped node"
         );
-        assert_eq!(st.idle_direct.map(|p| p.as_ptr()), Some(head.as_ptr()), "`:615`-`:616`");
-        // `:606` clears the *directory* entries; it does not touch `live`. Upstream's `__fib_publish`
-        // (`fib_region.hpp:76`-`:89`) writes only `__fib_regions`, and the release-store of `live=false`
-        // belongs to `release` (`arena.hpp:756`). So a dropped-but-idle descriptor still reads live here,
+        assert_eq!(st.idle_direct.map(|p| p.as_ptr()), Some(head.as_ptr()), "`[c202]`");
+        // [arena_test-drop-direct-unlinks-acco-3] clears the *directory* entries; it does not touch `live`. Upstream's `__fib_publish`
+        // ([arena_test-drop-direct-unlinks-acco-4]) writes only `__fib_regions`, and the release-store of `live=false`
+        // belongs to `release` ([arena_test-drop-direct-unlinks-acco-5]). So a dropped-but-idle descriptor still reads live here
         // and that is faithful rather than a bug: reachability comes from the directory and the lists.
         assert!(
             (*head.as_ptr()).live.load(Ordering::Relaxed),
@@ -8398,8 +8398,8 @@ fn drop_direct_unlinks_accounts_and_recycles() {
 
 #[test]
 fn drop_direct_of_the_only_entry_leaves_no_stale_links() {
-    // The `:610` arm on its own: `prev` null means `large` itself moves, and with nothing behind it the
-    // `:611` test must not run at all.
+    // The [arena_test-drop-direct-of-the-only-1] arm on its own: `prev` null means `large` itself moves, and with nothing behind it the [arena_test-drop-direct-of-the-only--1]
+    // [arena_test-drop-direct-of-the-only-2] test must not run at all. [arena_test-drop-direct-of-the-only--2]
     let _s = serialise();
     let mut st = ArenaState::new();
     unsafe {
@@ -8418,23 +8418,23 @@ fn drop_direct_of_the_only_entry_leaves_no_stale_links() {
 
 // =========================================================================== U6a: forget_temporal / quarantine_run
 //
-// `forget_temporal` (`arena.hpp:697`-`:705`) and `quarantine_run` (`:707`-`:713`). Both are small enough to
+// `forget_temporal` ([arena_test-drop-direct-of-the-only-3]) and `quarantine_run` ([arena_test-drop-direct-of-the-only-3]). Both are small enough [arena_test-drop-direct-of-the-only--3]
 // state completely, and both were probed on the running code before any expectation below was written: the
 // grant shape, the rank, the page, and the `can_reclaim` transitions are all observed values, not inferred
 // from the C++. Where a deviation makes debug and release differ, the test follows
-// `park_refuses_an_out_of_range_rank_without_touching_state` (`:1774`): `should_panic` under
+// `park_refuses_an_out_of_range_rank_without_touching_state` ([arena_test-drop-direct-of-the-only-4]): `should_panic` under [arena_test-drop-direct-of-the-only--4]
 // `debug_assertions`, and the body asserts the release behaviour, which is the half that has to hold in the
 // shipped binary.
 
-/// `last.ptr` null is the documented legal input (`:704` is unconditional), so the memo is normalised and
+/// `last.ptr` null is the documented legal input ([arena_test-drop-direct-of-the-only-5] is unconditional), so the memo is normalised [arena_test-drop-direct-of-the-only--5]
 /// nothing is dereferenced. Upstream never reaches `forget_temporal` with a null memo - every call site is
-/// behind `if ( last.ptr )` (`:906`, `:1079`) or an equality test (`:1269`) - so this pins the port's own
+/// behind `if ( last.ptr )` ([arena_test-drop-direct-of-the-only-6], [arena_test-drop-direct-of-the-only-6]) or an equality test ([arena_test-drop-direct-of-the-only-6]) - so this pins the port's own [arena_test-drop-direct-of-the-only--6]
 /// total-function choice rather than a C++ path.
 #[test]
 fn forget_temporal_on_an_empty_memo_only_normalises_it() {
     // `st` is not `mut`: `forget_temporal` is a static function that takes only the memo, which is the
     // whole point of the null-memo case - no arena state is consulted, so a fresh arena is untouched by it.
-    // The field is an `AtomicUsize` (`arena.rs:846`), read the way the accounting tests read it.
+    // The field is an `AtomicUsize` ([arena_test-forget-temporal-on-an-em-1]), read the way the accounting tests read it.
     let st = ArenaState::new();
     let mut last = Chunk { ptr: core::ptr::null_mut(), len: 4096 };
     unsafe { ArenaState::forget_temporal(&mut last) };
@@ -8450,7 +8450,7 @@ fn forget_temporal_on_an_empty_memo_only_normalises_it() {
     );
 }
 
-/// The window arm (`:703`): a grant's `Run.temporal` is cleared and the memo is emptied, through the real
+/// The window arm ([arena_test-forget-temporal-on-an-em-2]): a grant's `Run.temporal` is cleared and the memo is emptied, through the real
 /// publication path. `new_small(41)` yields rank 4 at page 0 with `node != 0`, measured; the address it
 /// returns is one `region::lookup` resolves, which is what makes this end to end rather than a hand-made
 /// fixture.
@@ -8463,7 +8463,7 @@ fn forget_temporal_clears_the_run_flag_through_a_real_grant() {
         let run = &mut *r.as_ptr();
         run.temporal = true;
         let addr = run.address;
-        // Set by the test, because the grant path that would set it (`launder`, `:1082`) is still ahead of
+        // Set by the test, because the grant path that would set it (`launder`, [arena_test-forget-temporal-clears-t-1]) is still ahead of
         // U6a. Asserting it here is what makes the later assertion non-vacuous.
         assert!(
             !crate::region::lookup(addr.cast_const()).is_null(),
@@ -8475,7 +8475,7 @@ fn forget_temporal_clears_the_run_flag_through_a_real_grant() {
         ArenaState::forget_temporal(&mut last);
 
         assert!(!(*r.as_ptr()).temporal, "the run that carries last.ptr loses its temporal flag");
-        assert!(last.ptr.is_null() && last.len == 0, "`:704` empties the memo unconditionally");
+        assert!(last.ptr.is_null() && last.len == 0, "`[c203]` empties the memo unconditionally");
         // Only the flag on this run changed: the grant is still listed and still owns its node, because
         // clearing a memo flag is not a release.
         assert_ne!((*r.as_ptr()).node, 0, "forgetting the memo does not release the run");
@@ -8505,8 +8505,8 @@ fn forget_temporal_on_an_unresolvable_pointer_still_clears_the_memo() {
     assert!(last.ptr.is_null() && last.len == 0, "release: the memo is forgotten regardless");
 }
 
-/// `quarantine_run` (`:711`) makes the run the sole occupant of its rank slot. One entry per rank
-/// (`arena.hpp:33`) is the invariant this pins: a second install at the same rank must not coexist.
+/// `quarantine_run` ([arena_test-forget-temporal-on-an-un-1]) makes the run the sole occupant of its rank slot. One entry per rank
+/// ([arena_test-forget-temporal-on-an-un-2]) is the invariant this pins: a second install at the same rank must not coexist.
 #[test]
 fn quarantine_run_makes_the_run_the_head_of_its_rank() {
     let _s = serialise();
@@ -8535,7 +8535,7 @@ fn quarantine_run_makes_the_run_the_head_of_its_rank() {
 /// displaced, and that release is what returns the displaced run's memory to the tree. Also pins the
 /// ordering consequence - while `r1` is the head, `can_reclaim` refuses its range, and once `r2` displaces
 /// it the same range becomes reclaimable again. That flip is the whole reason `can_reclaim`
-/// (`arena.rs:1950`) tests `quarantined[r.rank] == &r`.
+/// ([arena_test-quarantine-run-makes-the-1]) tests `quarantined[r.rank] == &r`.
 #[test]
 fn quarantine_run_releases_the_displaced_head_and_undoes_its_reclaim_block() {
     let _s = serialise();
@@ -8550,7 +8550,7 @@ fn quarantine_run_releases_the_displaced_head_and_undoes_its_reclaim_block() {
         assert!(
             !st.can_reclaim(&*w1, at1, at1 + 1),
             "being the quarantined head is itself a reclaim blocker, which is the deferral upstream \
-             `:707`-`:713` exists to provide"
+             `[c204]` exists to provide"
         );
 
         let r2 = st.new_small(41).expect("second grant, same rank");
@@ -8574,7 +8574,7 @@ fn quarantine_run_releases_the_displaced_head_and_undoes_its_reclaim_block() {
     }
 }
 
-/// Deviation 1: `r.rank` is a raw `u8` and upstream indexes `quarantined` unchecked (`:710`), which would
+/// Deviation 1: `r.rank` is a raw `u8` and upstream indexes `quarantined` unchecked ([arena_test-quarantine-run-releases-1]), which would [arena_test-quarantine-run-releases--1]
 /// read and write past a 13-entry array. Here a run that cannot name a slot cannot occupy one, so the
 /// whole operation is inert - including for the neighbouring slot, which an off-by-one would corrupt.
 #[test]
@@ -8587,15 +8587,15 @@ fn quarantine_run_refuses_a_rank_outside_the_array() {
         (*p).rank = RANK_COUNT as u8;
         st.quarantine_run(&mut *p);
         // The load-bearing witness is the array itself: the guard returns before the indexed read and write
-        // at `:710`/`:711`, so every entry must still be empty. Note this is also what keeps release safe by
+        // at [arena_test-quarantine-run-refuses-a-1]/[arena_test-quarantine-run-refuses-a-1], so every entry must still be empty. Note this is also what keeps release safe by
         // construction - `quarantined` is a plain Rust array, so removing the guard would turn the release
         // path into an index-out-of-bounds panic rather than silent corruption.
         for (i, slot) in st.quarantined.iter().enumerate() {
             assert_eq!(*slot, None, "slot {i} untouched: a refused rank must not write any entry");
         }
         // Deliberately no claim about the run having "not been released". A boxed synthetic run starts at
-        // `node: 0` (`runs.rs:357`), and `release_run_for` (`arena.rs:3188`) already refuses a node-0 run on
-        // its own account (`arena.rs:3203`), so that field would read unchanged whether or not the rank guard
+        // `node: 0` ([arena_test-quarantine-run-refuses-a-2]), and `release_run_for` ([arena_test-quarantine-run-refuses-a-2]) already refuses a node-0 run on
+        // its own account ([arena_test-quarantine-run-refuses-a-3]), so that field would read unchanged whether or not the rank guard
         // existed. Asserting it would be a test that passes for the wrong reason; the displacement release
         // behaviour is covered by `quarantine_run_releases_the_displaced_head_and_undoes_its_reclaim_block`
         // instead, on a real grant that does hold a node.
@@ -8634,13 +8634,13 @@ fn quarantine_run_does_not_release_a_run_it_already_holds() {
 
 // ========================================================================= U6b: release
 //
-// `release` (`arena.hpp:716`-`:822`) is the free path, and these tests drive it through grants the arena
+// `release` ([arena_test-quarantine-run-does-not-1]) is the free path, and these tests drive it through grants the arena [arena_test-quarantine-run-does-not--1]
 // actually made rather than hand-built runs, for the reason `dedicated_grants_a_region_of_its_own_and_accounts_the_rounded_length`
 // gives: a synthetic descriptor can be made to agree with whatever the code under test does, while a real
 // one cannot. Every case below starts from `dedicated` or `whole`/`new_small` on a `prepare_window`'d
 // arena, so the region, the owner token, the page markers and the run fields all come from production.
 
-/// Release a pointer that resolves to no reservation at all. This is the `:719` answer, and it is the
+/// Release a pointer that resolves to no reservation at all. This is the [arena_test-quarantine-run-does-not-2] answer, and it is the [arena_test-quarantine-run-does-not--2]
 /// only way `free` on a foreign pointer can be observed: there is no region to inspect, so the function
 /// must decide from the lookup alone.
 #[test]
@@ -8651,14 +8651,14 @@ fn release_refuses_a_pointer_in_no_reservation() {
     let bogus = 0x1000usize as *mut u8;
     assert!(!st.release(bogus, 0, false, None), "an unmapped address is not ours either");
     // Nothing was claimed, so no state moved at all. This is the witness that the early return
-    // precedes the `:738` hot-slot clear rather than following it.
+    // precedes the [arena_test-release-refuses-a-pointe-1] hot-slot clear rather than following it.
     st.hot.ptr = bogus;
     assert!(!st.release(bogus, 0, false, None), "still not ours");
     assert!(!st.hot.ptr.is_null(), "a refused free must not touch the hot slot");
 }
 
 /// A region owned by another arena is refused, and refused without disturbing the owner. Upstream's
-/// `range->owner != this` (`:719`) is the whole of the cross-arena protection, so this is the case that
+/// `range->owner != this` ([arena_test-release-refuses-a-pointe-2]) is the whole of the cross-arena protection, so this is the case that
 /// pins it: were the test dropped, `b` would be able to move `a`'s descriptor onto its own free cache.
 #[test]
 fn release_refuses_a_region_owned_by_another_arena() {
@@ -8677,7 +8677,7 @@ fn release_refuses_a_region_owned_by_another_arena() {
     }
 }
 
-/// The direct path, end to end: `:725`'s two tests, then `:756`-`:771`.
+/// The direct path, end to end: [arena_test-release-refuses-a-region-1]'s two tests, then [arena_test-release-refuses-a-region-1].
 ///
 /// The interesting half is what a *second* free of the same direct does. The descriptor stays findable
 /// once cached - `drop_direct` unlinks the region but nothing clears `live` but this function - so a
@@ -8692,25 +8692,25 @@ fn release_on_a_direct_grant_caches_it_and_refuses_a_second_free() {
         assert_eq!(bin, 19, "the request rounds to bin 19, which is what the cache index is");
         assert!(st.release(c.ptr, c.len, false, None), "the owner's free is accepted");
         let d = &*direct_of(crate::region::lookup(c.ptr).cast_mut());
-        assert!(!d.live.load(Ordering::Acquire), "`:756` cleared liveness");
-        assert!(!d.temporal, "`:758` cleared the temporal flag");
+        assert!(!d.live.load(Ordering::Acquire), "`[c205]` cleared liveness");
+        assert!(!d.temporal, "`[c206]` cleared the temporal flag");
         // The cached handle is the metadata descriptor, which is a different mapping from the payload
         // `c.ptr` names, so the comparison has to go through `direct_of` rather than the chunk pointer.
         assert_eq!(
             st.direct_cache[bin].map(|p| p.as_ptr()),
             Some(direct_of(crate::region::lookup(c.ptr).cast_mut()).cast_mut()),
-            "`:771` cached this exact descriptor"
+            "`[c207]` cached this exact descriptor"
         );
         assert!(
             !st.release(c.ptr, c.len, false, None),
             "a second free of a dead direct is refused"
         );
-        // The `:725` base test: an interior pointer resolves to the same region but is not its base.
+        // The [arena_test-release-on-a-direct-gran-1] base test: an interior pointer resolves to the same region but is not its base.
         assert!(st.direct_cache[bin].is_some(), "the refusal above left the cache alone");
     }
 }
 
-/// `:725`'s base equality is the only thing separating a direct grant from an interior pointer into it.
+/// [arena_test-release-on-a-direct-gran-2]'s base equality is the only thing separating a direct grant from an interior pointer into it.
 /// A window run gets this protection from `index`; a direct has one slot at its base and no index to
 /// consult, so the pointer must match exactly or the free is not ours.
 #[test]
@@ -8730,7 +8730,7 @@ fn release_refuses_an_interior_pointer_into_a_direct() {
     }
 }
 
-/// A retiring direct goes to the single `retired_direct` slot (`:760`-`:764`), not to the size cache, and
+/// A retiring direct goes to the single `retired_direct` slot ([arena_test-release-refuses-an-inter-1]), not to the size cache
 /// a second retirement displaces the first by dropping it. Both halves matter: taking the bin path
 /// instead would make the object immediately reusable, which is exactly what a retire request forbids.
 #[test]
@@ -8743,14 +8743,14 @@ fn release_retiring_a_direct_parks_it_aside_and_displaces_the_previous_one() {
         assert_eq!(
             st.retired_direct.map(|p| p.as_ptr()),
             Some(direct_of(crate::region::lookup(first.ptr).cast_mut()).cast_mut()),
-            "`:763` recorded this descriptor"
+            "`[c208]` recorded this descriptor"
         );
         assert!(st.direct_cache.iter().all(|x| x.is_none()), "and did not put it in a bin");
         let second = st.dedicated(3_000_000);
         let first_d = direct_of(crate::region::lookup(first.ptr).cast_mut()).cast_mut();
         let second_d = direct_of(crate::region::lookup(second.ptr).cast_mut()).cast_mut();
         assert!(st.release(second.ptr, second.len, true, None), "second retiring free");
-        assert_eq!(st.retired_direct.map(|p| p.as_ptr()), Some(second_d), "`:763` replaced it");
+        assert_eq!(st.retired_direct.map(|p| p.as_ptr()), Some(second_d), "`[c209]` replaced it");
         assert!(!(*first_d).live.load(Ordering::Acquire), "the first stayed freed");
         // The witness that the displaced descriptor really was released, and not merely unlisted from
         // the retired slot: drop_direct splices it out of the doubly-linked large list and debits
@@ -8766,11 +8766,11 @@ fn release_retiring_a_direct_parks_it_aside_and_displaces_the_previous_one() {
             cur = q.as_ref().next;
         }
         assert_eq!(seen, 1, "only the second direct is still on the large list");
-        assert!(!found_first, "`:762` dropped the displaced descriptor through drop_direct");
+        assert!(!found_first, "`[c210]` dropped the displaced descriptor through drop_direct");
     }
 }
 
-/// `:765`-`:768`: a frozen direct is dropped instead of cached. Upstream reads the flag twice here and
+/// [arena_test-release-retiring-a-direc-1]: a frozen direct is dropped instead of cached. Upstream reads the flag twice here
 /// the second read is what decides; the port reads it from the descriptor's own region.
 #[test]
 fn release_drops_a_frozen_direct_instead_of_caching_it() {
@@ -8790,7 +8790,7 @@ fn release_drops_a_frozen_direct_instead_of_caching_it() {
     }
 }
 
-/// Deviation 5. Upstream subscripts `direct_cache[d.cache_bin]` unguarded (`:769`); a bin outside the
+/// Deviation 5. Upstream subscripts `direct_cache[d.cache_bin]` unguarded ([arena_test-release-drops-a-frozen-d-1]); a bin outside the
 /// 64-entry array is an out-of-bounds write in the C++. The port refuses it and drops the descriptor,
 /// so the debug build asserts and the release build still frees correctly.
 #[cfg_attr(debug_assertions, should_panic(expected = "outside the 64-entry cache"))]
@@ -8807,8 +8807,8 @@ fn release_refuses_a_cache_bin_outside_the_array() {
     }
 }
 
-/// The window path, end to end on a whole grant: `:728`-`:733` locate the run, `:738` drops the hot
-/// slot, `:783` clears the only slot, and because the run is unclassed and tier 2 the `:807` park branch
+/// The window path, end to end on a whole grant: [arena_test-release-refuses-a-cache-1] locate the run, [arena_test-release-refuses-a-cache-1] drops the hot [arena_test-release-refuses-a-cache--1]
+/// slot, [arena_test-release-refuses-a-cache-2] clears the only slot, and because the run is unclassed and tier 2 the [arena_test-release-refuses-a-cache-2] park branch [arena_test-release-refuses-a-cache--2]
 /// takes it. The second free must fail on `has` rather than silently re-park the same run.
 #[test]
 fn release_of_a_whole_grant_parks_the_run_and_invalidates_the_hot_slot() {
@@ -8826,34 +8826,34 @@ fn release_of_a_whole_grant_parks_the_run_and_invalidates_the_hot_slot() {
         assert_eq!(rp.as_ref().slots, 1, "and has exactly one slot");
         assert_eq!(rp.as_ref().used, 1, "which is live");
 
-        // `:738`. Park the pointer in the hot slot so the clear is observable, and give the temporal
+        // [arena_test-release-of-a-whole-grant-1]. Park the pointer in the hot slot so the clear is observable, and give the temporal
         // memo a value that is not ours so the park path cannot be confused with a memo drop.
         st.hot.ptr = ch.ptr;
         st.last_temporal[0] = Chunk { ptr: 0x1234 as *mut u8, len: 1 };
 
         assert!(st.release(ch.ptr, ch.len, false, None), "the arena frees its own grant");
-        assert_eq!(rp.as_ref().used, 0, "`:787` debited the run");
-        assert!(!rp.as_ref().has(0), "`:783` cleared the slot");
-        assert!(st.hot.ptr.is_null(), "`:738` invalidated the hot slot");
+        assert_eq!(rp.as_ref().used, 0, "`[c211]` debited the run");
+        assert!(!rp.as_ref().has(0), "`[c212]` cleared the slot");
+        assert!(st.hot.ptr.is_null(), "`[c213]` invalidated the hot slot");
         assert_eq!(
             st.last_temporal[0].ptr as usize, 0x1234,
-            "the memo did not name this pointer, so `:738`-`:782` must leave it alone"
+            "the memo did not name this pointer, so `[c214]` must leave it alone"
         );
         assert_eq!(
             st.parked[rank].map(|p| p.as_ptr()),
             Some(rp.as_ptr()),
-            "`:812` parked the run on its rank"
+            "`[c215]` parked the run on its rank"
         );
         assert!(st.quarantined[rank].is_none(), "and did not quarantine it");
         assert!(
             !st.release(ch.ptr, ch.len, false, None),
-            "a second free is refused: the slot is no longer live, which is the `:732` test doing the work"
+            "a second free is refused: the slot is no longer live, which is the `[c216]` test doing the work"
         );
         drain_windows(&mut st);
     }
 }
 
-/// `:807` excludes tier 4, so a huge whole grant reaches `:815` and `TOMBSTONE_HUGE` quarantines it
+/// [arena_test-release-of-a-whole-grant-2] excludes tier 4, so a huge whole grant reaches [arena_test-release-of-a-whole-grant-2] and `TOMBSTONE_HUGE` quarantines it
 /// without any retire request. This is the branch that makes the tombstone constants load-bearing, and
 /// it is the reason U6b needed them at all.
 #[test]
@@ -8874,15 +8874,15 @@ fn release_quarantines_a_huge_whole_grant_without_being_asked_to() {
         assert_eq!(
             st.quarantined[rank].map(|p| p.as_ptr()),
             Some(rp.as_ptr()),
-            "`:818` quarantined it on `:815`'s tier clause, not on `retire`"
+            "`[c217]` quarantined it on `[c218]`'s tier clause, not on `retire`"
         );
         assert!(st.parked[rank].is_none(), "a quarantined run is not also parked");
         drain_windows(&mut st);
     }
 }
 
-/// Measured, and the reason the tombstone `tier == 3` clause at `:815` cannot decide anything here: a
-/// tier-3 whole grant is taken by the `:807` park branch first, because `tier <= 3` passes and
+/// Measured, and the reason the tombstone `tier == 3` clause at [arena_test-release-quarantines-a-hu-1] cannot decide anything here: a
+/// tier-3 whole grant is taken by the [arena_test-release-quarantines-a-hu-2] park branch first, because `tier <= 3` passes
 /// `PER_CLASS_FREE_CACHE` holds. The test pins the *actual* outcome rather than the one the constant
 /// appears to ask for, so a future change to either flag shows up here instead of as a silent
 /// behavioural flip.
@@ -8906,14 +8906,14 @@ fn release_parks_a_large_whole_grant_rather_than_quarantining_it() {
         assert_eq!(
             st.parked[rank].map(|p| p.as_ptr()),
             Some(rp.as_ptr()),
-            "`:812` won: the run is parked"
+            "`[c219]` won: the run is parked"
         );
-        assert!(st.quarantined[rank].is_none(), "so `:818` never ran for it");
+        assert!(st.quarantined[rank].is_none(), "so `[c220]` never ran for it");
         drain_windows(&mut st);
     }
 }
 
-/// `:808`-`:811`: once a rank's parked list is at `parked_limit` a release stops growing it and goes back
+/// [arena_test-release-parks-a-large-wh-1]: once a rank's parked list is at `parked_limit` a release stops growing it and goes back
 /// to releasing the run. `release_run_for` returning the pages is what makes this visible, so the test
 /// reads `pages_in_use` rather than trusting a list.
 #[test]
@@ -8930,14 +8930,14 @@ fn release_releases_instead_of_parking_when_the_rank_is_at_the_limit() {
         st.parked_count[rank] = PARKED_LIMIT as u32;
 
         assert!(st.release(ch.ptr, ch.len, false, None), "accepted");
-        assert!(st.parked[rank].is_none(), "`:812` must not have parked it");
-        assert_eq!((*vw).pages_in_use, 0, "`:810`'s release_run returned the grant's pages");
+        assert!(st.parked[rank].is_none(), "`[c221]` must not have parked it");
+        assert_eq!((*vw).pages_in_use, 0, "`[c222]`'s release_run returned the grant's pages");
         drain_windows(&mut st);
     }
 }
 
-/// `:816` with `retire` set: a retiring whole grant quarantines at any tombstone tier, including tier 2
-/// where no flag asks for it. The `retire` half of `:815` is what fires, and the run must not be parked.
+/// [arena_test-release-releases-instead-1] with `retire` set: a retiring whole grant quarantines at any tombstone tier, including tier 2
+/// where no flag asks for it. The `retire` half of [arena_test-release-releases-instead-2] is what fires, and the run must not be parked.
 #[test]
 fn release_retiring_a_whole_grant_quarantines_it() {
     let _s = serialise();
@@ -8953,15 +8953,15 @@ fn release_retiring_a_whole_grant_quarantines_it() {
         assert_eq!(
             st.quarantined[rank].map(|p| p.as_ptr()),
             Some(rp.as_ptr()),
-            "`:815`'s `retire` clause fired"
+            "`[c223]`'s `retire` clause fired"
         );
-        assert!(st.parked[rank].is_none(), "`:807`'s branch was skipped because retire is set");
+        assert!(st.parked[rank].is_none(), "`[c224]`'s branch was skipped because retire is set");
         drain_windows(&mut st);
     }
 }
 
 /// A classed run whose last user goes, with another run already representing the class, is redundant:
-/// `:798`-`:801` release it rather than keep two idle runs for one size. `runs_in_use` falling is the
+/// [arena_test-release-retiring-a-whole-1] release it rather than keep two idle runs for one size. `runs_in_use` falling is the
 /// witness - it is `release_run_for`'s own debit - and `listed` going false is `unlink_run`'s.
 #[test]
 fn release_releases_a_classed_run_that_duplicates_its_class_vacant_entry() {
@@ -8988,10 +8988,10 @@ fn release_releases_a_classed_run_that_duplicates_its_class_vacant_entry() {
         let stride = usize::from(rp.as_ref().stride);
 
         assert!(st.release(base.add(stride), 0, false, None), "accepted");
-        assert_eq!(rp.as_ref().used, 0, "`:787` debited the last user");
-        assert_eq!(rp.as_ref().vacant_bits[0], 1 << 1, "`:789` set the freed slot bit");
+        assert_eq!(rp.as_ref().used, 0, "`[c225]` debited the last user");
+        assert_eq!(rp.as_ref().vacant_bits[0], 1 << 1, "`[c226]` set the freed slot bit");
         assert!(!rp.as_ref().listed, "and `release_run_for` unlinked it");
-        assert_eq!((*winp.as_ptr()).runs_in_use, 0, "`:799` really returned this run to the tree");
+        assert_eq!((*winp.as_ptr()).runs_in_use, 0, "`[c227]` really returned this run to the tree");
         // Clear the competitor before its stack slot goes away, so no later step can follow a dangling
         // `vacant` entry while the arena tears down.
         st.vacant[cls] = None;
@@ -8999,9 +8999,9 @@ fn release_releases_a_classed_run_that_duplicates_its_class_vacant_entry() {
     }
 }
 
-/// `:802`: an idle run that is the first to represent its class becomes the class's vacant entry, and
+/// [arena_test-release-releases-a-class-1]: an idle run that is the first to represent its class becomes the class's vacant entry
 /// stays listed. This is the other side of the previous test - same shape, no competitor, different
-/// outcome - so the pair shows the `vacant[cls] != r` disambiguation in `:798` is doing real work.
+/// outcome - so the pair shows the `vacant[cls] != r` disambiguation in [arena_test-release-releases-a-class-2] is doing real work.
 #[test]
 fn release_makes_an_idle_classed_run_the_vacant_entry_for_its_class() {
     let _s = serialise();
@@ -9022,18 +9022,18 @@ fn release_makes_an_idle_classed_run_the_vacant_entry_for_its_class() {
         let stride = usize::from(rp.as_ref().stride);
 
         assert!(st.release(base.add(stride), 0, false, None), "accepted");
-        assert_eq!(rp.as_ref().used, 0, "`:787` debited the last user");
+        assert_eq!(rp.as_ref().used, 0, "`[c228]` debited the last user");
         assert_eq!(
             st.vacant[cls].map(|p| p.as_ptr()),
             Some(rp.as_ptr()),
-            "`:802` recorded this run as its class's vacant entry"
+            "`[c229]` recorded this run as its class's vacant entry"
         );
-        assert!(rp.as_ref().listed, "`:803` left it listed, since it is still usable");
+        assert!(rp.as_ref().listed, "`[c230]` left it listed, since it is still usable");
         drain_windows(&mut st);
     }
 }
 
-/// `:803`: a run that still has live work and is not on any list gets re-listed. Unlisting it first is
+/// [arena_test-release-makes-an-idle-cl-1]: a run that still has live work and is not on any list gets re-listed. Unlisting it first is
 /// the only way to reach the branch, and `unlink_run` is the production way to do it.
 #[test]
 fn release_re_lists_a_classed_run_that_still_has_live_slots() {
@@ -9052,14 +9052,14 @@ fn release_re_lists_a_classed_run_that_still_has_live_slots() {
         rp.as_mut().vacant_bits = [0, 0];
         assert!(rp.as_ref().listed, "`new_small` lists the run it returns");
         st.unlink_run(rp.as_mut());
-        assert!(!rp.as_ref().listed, "off-list now, which is the `:803` precondition");
+        assert!(!rp.as_ref().listed, "off-list now, which is the `[c231]` precondition");
         let base = rp.as_ref().address;
         let stride = usize::from(rp.as_ref().stride);
         let p1 = base.add(stride);
 
         assert!(st.release(p1, 0, false, None), "first free accepted");
-        assert_eq!(rp.as_ref().used, 1, "`:787` debited one user");
-        assert!(rp.as_ref().listed, "`:803` re-listed it, since it still has work");
+        assert_eq!(rp.as_ref().used, 1, "`[c232]` debited one user");
+        assert!(rp.as_ref().listed, "`[c233]` re-listed it, since it still has work");
         assert_eq!(rp.as_ref().vacant_bits[0], 1 << 1, "and the freed slot is vacant");
         assert!(!st.release(p1, 0, false, None), "the same slot cannot be freed twice");
         assert_eq!(rp.as_ref().used, 1, "and the refusal did not debit again");
@@ -9068,7 +9068,7 @@ fn release_re_lists_a_classed_run_that_still_has_live_slots() {
     }
 }
 
-/// `:790`-`:797`: retiring every slot of a classed run marks them dead, counts them, and once the count
+/// [arena_test-release-re-lists-a-class-1]: retiring every slot of a classed run marks them dead, counts them, and once the count
 /// reaches `slots` the run is quarantined. The loop is the point - one retirement must not quarantine a
 /// run that still has live allocations.
 #[test]
@@ -9092,7 +9092,7 @@ fn release_retiring_every_slot_of_a_classed_run_quarantines_it() {
         for i in 0..slots {
             let p = base.add(i * stride);
             assert!(st.release(p, 0, true, None), "slot {i} accepted for retirement");
-            assert_eq!(usize::from(rp.as_ref().retired), i + 1, "`:792` counted it");
+            assert_eq!(usize::from(rp.as_ref().retired), i + 1, "`[c234]` counted it");
             if i + 1 < slots {
                 assert!(
                     st.quarantined[rank].is_none(),
@@ -9103,17 +9103,17 @@ fn release_retiring_every_slot_of_a_classed_run_quarantines_it() {
             }
         }
         assert_eq!(rp.as_ref().used, 0, "and every user was debited");
-        assert_eq!(rp.as_ref().dead[0], (1u64 << slots) - 1, "`:791` marked all of them dead");
+        assert_eq!(rp.as_ref().dead[0], (1u64 << slots) - 1, "`[c235]` marked all of them dead");
         assert_eq!(
             st.quarantined[rank].map(|p| p.as_ptr()),
             Some(rp.as_ptr()),
-            "`:796` fired once `retired == slots`"
+            "`[c236]` fired once `retired == slots`"
         );
         drain_windows(&mut st);
     }
 }
 
-/// `:783`-`:785`: clearing the slot that empties the window takes the purge branch and returns, so the
+/// [arena_test-release-retiring-every-s-1]: clearing the slot that empties the window takes the purge branch and returns, so the
 /// run is never debited, never parked and never quarantined. `purge` dropping the window is the visible
 /// consequence, which is why this test reads `window_count` rather than a list head.
 #[test]
@@ -9128,7 +9128,7 @@ fn release_purges_when_clearing_the_slot_empties_the_window() {
         let slots = usize::from(rp.as_ref().slots);
         let winp = rp.as_ref().window.expect("a granted run names its window");
         // A window that believes it holds exactly one live object, and a run whose only live slot is the
-        // one being freed: `Run::set` then reports the window empty, which is `:783`'s trigger.
+        // one being freed: `Run::set` then reports the window empty, which is [arena_test-release-purges-when-clea-1]'s trigger.
         for i in 0..slots {
             rp.as_mut().live[i].store(0, Ordering::Release);
         }
@@ -9147,14 +9147,14 @@ fn release_purges_when_clearing_the_slot_empties_the_window() {
             0,
             "and the count drained"
         );
-        assert_eq!(rp.as_ref().used, 1, "the `:784` return skips the `:787` debit entirely");
+        assert_eq!(rp.as_ref().used, 1, "the `[c237]` return skips the `[c238]` debit entirely");
         assert!(st.parked[rank].is_none(), "and none of the reuse branches ran");
         assert!(st.quarantined[rank].is_none(), "not the quarantine either");
         assert!(st.vacant.get(cls).is_none_or(|v| v.is_none()), "nor the vacant entry");
     }
 }
 
-/// `:776`-`:782`: a run flagged temporal drops the memo entry only when that entry names *this* pointer,
+/// [arena_test-release-purges-when-clea-2]: a run flagged temporal drops the memo entry only when that entry names *this* pointer
 /// and clears its own flag when it does. Both halves are tested because the outer `if` and the inner one
 /// are separate conditions, and collapsing them is the plausible wrong port.
 #[test]
@@ -9162,7 +9162,7 @@ fn release_clears_the_temporal_memo_only_for_the_pointer_it_records() {
     let _s = serialise();
     let mut st = ArenaState::new();
     unsafe {
-        // Matching memo: key is the class for a classed run (`:777`).
+        // Matching memo: key is the class for a classed run ([arena_test-release-clears-the-tempo-1]).
         assert!(st.prepare_window(FIB_UNITS, 0), "need a real window");
         let mut rp = st.new_small(5).expect("class 5 must be grantable");
         let cls = usize::from(rp.as_ref().cls);
@@ -9179,8 +9179,8 @@ fn release_clears_the_temporal_memo_only_for_the_pointer_it_records() {
         st.last_temporal[cls] = Chunk { ptr: p1, len: 1 };
 
         assert!(st.release(p1, 0, false, None), "accepted");
-        assert_eq!(st.last_temporal[cls], Chunk::EMPTY, "`:779` cleared the entry");
-        assert!(!rp.as_ref().temporal, "`:780` cleared the flag with it");
+        assert_eq!(st.last_temporal[cls], Chunk::EMPTY, "`[c239]` cleared the entry");
+        assert!(!rp.as_ref().temporal, "`[c240]` cleared the flag with it");
 
         // Non-matching memo: the pointer is not the recorded one, so neither changes.
         let mut rp2 = st.new_small(6).expect("class 6 must be grantable");
@@ -9200,13 +9200,13 @@ fn release_clears_the_temporal_memo_only_for_the_pointer_it_records() {
 
         assert!(st.release(q1, 0, false, None), "accepted");
         assert_eq!(st.last_temporal[cls2].ptr, decoy, "the memo still names the decoy");
-        assert!(rp2.as_ref().temporal, "and the flag survives, since `:778` did not hold");
+        assert!(rp2.as_ref().temporal, "and the flag survives, since `[c241]` did not hold");
         drain_windows(&mut st);
     }
 }
 
 /// The `range` argument of deviation 1: a caller that already resolved the region hands it straight in
-/// and the function must behave identically. This matters for `__pop_known` (`:1044`), whose whole point
+/// and the function must behave identically. This matters for `__pop_known` ([arena_test-release-clears-the-tempo-2]), whose whole point
 /// is not repeating a lookup it just did.
 #[test]
 fn release_accepts_a_pre_resolved_region_and_skips_the_lookup() {
@@ -9232,7 +9232,7 @@ fn release_of_a_short_claim_frees_the_whole_grant_anyway() {
         let d = &*direct_of(crate::region::lookup(c.ptr).cast_mut());
         assert!(
             !d.live.load(Ordering::Acquire),
-            "`:756` cleared it regardless of the claim length"
+            "`[c242]` cleared it regardless of the claim length"
         );
         assert!(st.direct_cache[19].is_some(), "and the bin path ran");
     }
@@ -9260,8 +9260,8 @@ fn release_refuses_a_region_with_no_owner() {
 }
 
 // ---------------------------------------------------------------------------
-// U7a: `allocate` (`arena.hpp:825`-`:856`), `boot` (`arena.hpp:936`-`:952`), and `__release_spare`
-// (`arena.hpp:890`-`:896`). Every
+// U7a: `allocate` ([arena_test-release-refuses-a-region-2]), `boot` ([arena_test-release-refuses-a-region-2]), and `__release_spare`
+// ([arena_test-release-refuses-a-region-3]). Every
 // expected number below came from a probe run against this tree rather than from reading the C++ by eye; the
 // probes are gone from the file but each value names its cause inline.
 // ---------------------------------------------------------------------------
@@ -9272,7 +9272,7 @@ fn boot_provisions_one_window_and_leaves_the_demand_loop_at_the_end() {
     // `provisioned=true wc=1 hint_class=129 hint_filled=0 mapped_bytes=61440`.
     //
     // `hint_class` landing on `FIB_CLASSES` rather than staying at 1 is the point. The pre-provisioning loop at
-    // `:942` has no other effect on this profile - `CLASS_DEMAND` is all zeros (`config.rs:225`), so the inner
+    // [arena_test-boot-provisions-one-wind-1] has no other effect on this profile - `CLASS_DEMAND` is all zeros ([arena_test-boot-provisions-one-wind-1]), so the inner
     // `while` never runs and `new_small` is never called - but it still advances the counter. A `boot` that
     // skipped the loop because "it does nothing" would leave `hint_class` at 1, and the first real `push` would
     // then pre-provision classes that are already provisioned. Asserting the end state, not the number of
@@ -9281,20 +9281,20 @@ fn boot_provisions_one_window_and_leaves_the_demand_loop_at_the_end() {
     let mut a = Arena::new();
     assert!(
         !a.state.provisioned,
-        "`:42` `provisioned{{}}` default-initialises it false, so boot has work to do"
+        "`[c243]` `provisioned{{}}` default-initialises it false, so boot has work to do"
     );
     assert_eq!(a.state.window_count, 0);
-    assert_eq!(a.state.hint_class, 1, "`:43` starts the hint at 1, not 0");
+    assert_eq!(a.state.hint_class, 1, "`[c244]` starts the hint at 1, not 0");
     assert_eq!(a.state.hint_filled, 0);
 
     assert!(a.boot(), "booting an empty arena must succeed");
-    assert!(a.state.provisioned, "`:950`");
-    assert_eq!(a.state.window_count, 1, "`INITIAL_WINDOWS` is 1 (`config.rs:372`)");
-    assert_eq!(a.state.hint_class, FIB_CLASSES as u32, "the `:942` loop runs to `__fib_classes`");
-    assert_eq!(a.state.hint_filled, 0, "`:948` resets it once per class, so the last class is 0");
+    assert!(a.state.provisioned, "`[c245]`");
+    assert_eq!(a.state.window_count, 1, "`INITIAL_WINDOWS` is 1 (`[c246]`)");
+    assert_eq!(a.state.hint_class, FIB_CLASSES as u32, "the `[c247]` loop runs to `__fib_classes`");
+    assert_eq!(a.state.hint_filled, 0, "`[c248]` resets it once per class, so the last class is 0");
     assert_eq!(a.state.mapped_bytes.load(Ordering::Relaxed), 61440, "one layout-0 window");
 
-    // `:939` is a memo on `provisioned` alone, so a second call must return without re-running anything.
+    // [arena_test-boot-provisions-one-wind-2] is a memo on `provisioned` alone, so a second call must return without re-running anything.
     let mapped = a.state.mapped_bytes.load(Ordering::Relaxed);
     assert!(a.boot(), "a second boot is true, not a failure");
     assert_eq!(a.state.window_count, 1, "and it provisions nothing further");
@@ -9304,22 +9304,22 @@ fn boot_provisions_one_window_and_leaves_the_demand_loop_at_the_end() {
 
 #[test]
 fn allocate_refuses_zero_and_oversize_before_it_boots() {
-    // The order of `:827`-`:830` is load-bearing and this is its only witness. Measured:
+    // The order of [arena_test-allocate-refuses-zero-an-1] is load-bearing and this is its only witness. Measured:
     //   `allocate(usize::MAX)`   -> `provisioned=false window_count=0`
     //   `allocate(usize::MAX/2)` -> `provisioned=true  window_count=1`
-    // so the constraint at `:828` is evaluated *before* the `!provisioned && !boot()` test at `:830`: an
+    // so the constraint at [arena_test-allocate-refuses-zero-an-2] is evaluated *before* the `!provisioned && !boot()` test at [arena_test-allocate-refuses-zero-an-2]: an
     // impossible request cannot make a fresh arena pay for provisioning. Asserting only "returns empty" would
-    // pass with the guard deleted, because `dedicated` refuses the size anyway (`arena.rs:4565`), which is what
+    // pass with the guard deleted, because `dedicated` refuses the size anyway ([arena_test-allocate-refuses-zero-an-3]), which is what
     // the probe showed - the side effect is the only thing that distinguishes the two orderings.
     let _s = serialise();
     for n in [0usize, usize::MAX] {
         let mut a = Arena::new();
         let c = a.allocate(n);
-        assert!(c.ptr.is_null() && c.len == 0, "`:827`/`:828` must give the empty chunk for n={n}");
+        assert!(c.ptr.is_null() && c.len == 0, "`[c249]`/`[c250]` must give the empty chunk for n={n}");
         assert!(!a.state.provisioned, "and must not boot the arena for n={n}");
         assert_eq!(a.state.window_count, 0, "nor provision a window for n={n}");
     }
-    // The comparison is `>`, not `>=` (`harden.hpp:73`), so exactly half the address space gets through the
+    // The comparison is `>`, not `>=` ([arena_test-allocate-refuses-zero-an-4]), so exactly half the address space gets through the
     // guard and boots the arena before `dedicated` refuses it.
     let mut a = Arena::new();
     let c = a.allocate(usize::MAX >> 1);
@@ -9331,7 +9331,7 @@ fn allocate_refuses_zero_and_oversize_before_it_boots() {
 
 #[test]
 fn allocate_tier_boundaries_are_exclusive_then_inclusive() {
-    // `:834` is `< __fib_unit` and `:836` is `<= __fib_direct_limit - __fib_diagnostic`. Measured lengths:
+    // [arena_test-allocate-tier-boundaries-1] is `< __fib_unit` and [arena_test-allocate-tier-boundaries-1] is `<= __fib_direct_limit - __fib_diagnostic`. Measured lengths:
     //   1 -> 32      (class 0)          32 -> 32
     //   4095 -> 4096 (last `small`)     4096 -> 4096 (first `whole`)
     //   4097 -> 8192 262144 -> 364544 (last `whole`)
@@ -9340,7 +9340,7 @@ fn allocate_tier_boundaries_are_exclusive_then_inclusive() {
     // rather than three round numbers: an off-by-one moves a chunk to another grant path while still returning
     // non-null, so only the length distinguishes it. At the top boundary the paths really do disagree: `whole`
     // gives 364544 but `dedicated(262144)` gives 262144 exactly (both measured), because the size rounds to the
-    // bin step unchanged at `arena.rs:4582`-`:4592`. That disagreement is what catches `<` where `:836` has `<=`,
+    // bin step unchanged at [arena_test-allocate-tier-boundaries-2]. That disagreement is what catches `<` where [arena_test-allocate-tier-boundaries-2] has `<=`
     // and it is the reason the pair below is 262144/262145 rather than two round numbers.
     let _s = serialise();
     let mut a = Arena::new();
@@ -9359,16 +9359,16 @@ fn allocate_tier_boundaries_are_exclusive_then_inclusive() {
         let c = a.allocate(n);
         assert!(!c.ptr.is_null(), "a legitimate request must not fail in an idle arena (n={n})");
         assert_eq!(c.len, len, "rounded length for n={n}");
-        assert!(c.len >= n, "`:834`-`:839` must never under-provision (n={n})");
+        assert!(c.len >= n, "`[c251]` must never under-provision (n={n})");
     }
     // `FIB_UNIT` needs a witness the other sizes do not: `small(128, 4096)` and `whole(0, 4096)` both return
-    // `len == 4096` (measured), so no length distinguishes the two paths at that boundary and flipping `:834`
+    // `len == 4096` (measured), so no length distinguishes the two paths at that boundary and flipping [arena_test-allocate-tier-boundaries-3]
     // to `<=` passes every assertion above. The grant *state* does differ, and `mapped_bytes` is the field that
     // does so in *both* magazine profiles: measured on freshly booted arenas, `small` alone maps 319488 and
     // `whole` alone 61440, identically under default and `--all-features`, while `active[cls]` only separates
     // them without batching. So `mapped_bytes` is the differential below and `active` is its default-only aid.
     let cls = usize::from(crate::runs::CLASSES_BY_SIZE[(FIB_UNIT - 1) / 32].cls);
-    assert_eq!(cls, 128, "the class `:835` would use for n = FIB_UNIT");
+    assert_eq!(cls, 128, "the class `[c252]` would use for n = FIB_UNIT");
     let mut w = Arena::new();
     assert!(w.boot());
     let _ = w.state.small(cls as u8, FIB_UNIT);
@@ -9386,7 +9386,7 @@ fn allocate_tier_boundaries_are_exclusive_then_inclusive() {
     assert_eq!(
         x.state.mapped_bytes.load(Ordering::Relaxed),
         61_440,
-        "so `n == FIB_UNIT` must have gone to `whole` (`:834` is `<`), not `small`"
+        "so `n == FIB_UNIT` must have gone to `whole` (`[c253]` is `<`), not `small`"
     );
     // The same size through the path it must NOT take, to prove the boundary value above is discriminating and
     // not a coincidence of two paths agreeing.
@@ -9401,7 +9401,7 @@ fn allocate_tier_boundaries_are_exclusive_then_inclusive() {
     unsafe {
         drain_windows(&mut a.state);
         drain_windows(&mut b.state);
-        // `w` and `x` exist only for the `:834` differential. `w` is the one that matters: `small` had to
+        // `w` and `x` exist only for the [arena_test-allocate-tier-boundaries-4] differential. `w` is the one that matters: `small` had
         // provision a run, so leaving its window mapped would bias a later test's `mapped_bytes` baseline.
         drain_windows(&mut w.state);
         drain_windows(&mut x.state);
@@ -9410,7 +9410,7 @@ fn allocate_tier_boundaries_are_exclusive_then_inclusive() {
 
 #[test]
 fn cadence_advances_only_while_a_standby_exists() {
-    // `:832` is `standby && !(++cadence & 31)`, so the short-circuit makes `cadence` a count of *requests made
+    // [arena_test-cadence-advances-only-wh-1] is `standby && !(++cadence & 31)`, so the short-circuit makes `cadence` a count of *requests made
     // while a standby was alive*, not of allocations. Measured: a booted arena with no standby stays at
     // `cadence=0` after an `allocate`; with a standby, `cadence` went 5 -> 75 over 70 `allocate` calls. A port
     // that incremented outside the `standby` test returns identical chunks and nothing else would notice; this is
@@ -9420,10 +9420,10 @@ fn cadence_advances_only_while_a_standby_exists() {
     assert!(a.boot());
     // The chunk is not the subject here, the counter is, so the return value is deliberately discarded.
     let _ = a.allocate(FIB_UNIT);
-    assert_eq!(a.state.cadence, 0, "no standby, so no increment (`:832` short-circuits)");
-    assert!(a.state.standby.is_none(), "and a successful full window closes the seam (`:202`)");
+    assert_eq!(a.state.cadence, 0, "no standby, so no increment (`[c254]` short-circuits)");
+    assert!(a.state.standby.is_none(), "and a successful full window closes the seam (`[c255]`)");
 
-    // `prepare_window(8, 0)` is the production way to hold a standby: a partial request returns at `:181` with
+    // `prepare_window(8, 0)` is the production way to hold a standby: a partial request returns at [arena_test-cadence-advances-only-wh-2]
     // the window left on `standby` and no counter moved (measured `touched=1`).
     assert!(a.state.prepare_window(8, 0), "partial progress still reports success");
     assert!(a.state.standby.is_some(), "the partial leaves a standby");
@@ -9440,7 +9440,7 @@ fn cadence_fires_prepare_window_at_the_thirty_two_boundary() {
     // The differential the `& 31` needs. `prepare_window(8, 0)` on a standby at `touched=1` extends it, so the
     // arm's effect is observable without reaching into internals. Measured:
     //   cadence 30 -> 31: `touched` 1 -> 6   (the request's own `whole` pass only)
-    //   cadence 31 -> 32: `touched` 1 -> 13  (6 plus 7 from `:832`'s `prepare_window(8)`)
+    //   cadence 31 -> 32: `touched` 1 -> 13 (6 plus 7 from [arena_test-cadence-fires-prepare-wi-1]'s `prepare_window(8)`)
     // The increment is a *pre*increment (`!(++cadence & 31)`), so it is the post-increment value that is masked.
     // Both directions are asserted, because a post-increment port fires one request later and would pass a test
     // that checked only the firing case. Confirmed by mutation: moving the increment after the test fails here.
@@ -9479,22 +9479,22 @@ fn cadence_fires_prepare_window_at_the_thirty_two_boundary() {
 
 #[test]
 fn release_spare_drops_the_retained_mapping() {
-    // `:890`-`:896`: take the owner gate, then `drop_spare()`. Measured: after `purge(w, true)` on a full trimmed
+    // [arena_test-release-spare-drops-the-1]: take the owner gate, then `drop_spare()`. Measured: after `purge(w, true)` on a full trimmed [arena_test-release-spare-drops-the--1]
     // window, `spare.base` is non-null with `bytes=2093056` (`FIB_UNITS * FIB_UNIT`); after `release_spare`,
     // `spare.base` is null with `bytes=0`.
     //
-    // The fill has to come from `purge(w, recycle: true)`, because `discard_window` (`arena.rs:1714`) only takes
-    // the backing at `:1756`-`:1761`, which demands `HOT_ENABLED && recycle && w.trim && !frozen && spare empty
+    // The fill has to come from `purge(w, recycle: true)`, because `discard_window` ([arena_test-release-spare-drops-the-2]) only takes [arena_test-release-spare-drops-the--2]
+    // the backing at [arena_test-release-spare-drops-the-3], which demands HOT_ENABLED && recycle && w.trim && !frozen && spare empty [arena_test-release-spare-drops-the--3]
     // && bytes == FIB_UNITS * FIB_UNIT`. Merely a
     // bare `prepare_window(FIB_UNITS, 0)` gives `bytes=258048` with `trim=false` (both measured) - the arm is
     // simply not reachable that way. `trim` is set by hand for the same reason `purge_forwards_recycle_to_the_
     // discard` sets it: the rule that computes `trim` is pinned there, and re-driving nine windows here would test
     // that rule again rather than this wrapper.
     //
-    // What this test does NOT establish: that the `owner` acquisition at `:893` happens. Single-threaded, an
+    // What this test does NOT establish: that the `owner` acquisition at [arena_test-release-spare-drops-the-4] happens. Single-threaded, an [arena_test-release-spare-drops-the--4]
     // acquire and a no-op leave `is_active()` false once the guard drops and change no field, so no in-process
     // assertion distinguishes them; deleting the `acquire` was confirmed to leave all U7a tests passing. The gate
-    // is ported for fidelity with `:893` and because it is the serialisation point for the real `Arena::free`
+    // is ported for fidelity with [arena_test-release-spare-drops-the-5] and because it is the serialisation point for the real `Arena::free` [arena_test-release-spare-drops-the--5]
     // callers in U8, where a competing borrower exists to be excluded.
     let _s = serialise();
     let mut a = Arena::new();
@@ -9503,7 +9503,7 @@ fn release_spare_drops_the_retained_mapping() {
         let mut w = a.state.windows.expect("the window must be linked");
         // SAFETY: head window, live, owner thread.
         let win = w.as_mut();
-        assert_eq!(win.region.bytes, FIB_UNITS * FIB_UNIT, "the shape `:1761` tests for");
+        assert_eq!(win.region.bytes, FIB_UNITS * FIB_UNIT, "the shape `[c256]` tests for");
         assert!(
             a.state.spare.base.is_null(),
             "the spare must start empty for the arm to be reachable"
@@ -9518,7 +9518,7 @@ fn release_spare_drops_the_retained_mapping() {
         assert_eq!(a.state.spare.bytes, FIB_UNITS * FIB_UNIT, "measured 2093056");
     }
     a.release_spare();
-    assert!(a.state.spare.base.is_null(), "`:894` via `drop_spare`");
+    assert!(a.state.spare.base.is_null(), "`[c257]` via `drop_spare`");
     assert_eq!(a.state.spare.bytes, 0);
     // An empty spare is the normal steady state, so a second call must be a no-op rather than a double unmap.
     a.release_spare();
@@ -9526,41 +9526,41 @@ fn release_spare_drops_the_retained_mapping() {
     unsafe { drain_windows(&mut a.state) };
 }
 
-// U8a: the public free-entry surface. `pop` (`arena.hpp:1091`-`:1108`) and `ts_pop` (`:1111`-`:1128`) are the
-// gate-owning wrappers the plan names as "where the token appears" (`arena.rs:5165`). Each collapses upstream's
+// U8a: the public free-entry surface. `pop` ([arena_test-release-spare-drops-the-6]) and `ts_pop` ([arena_test-release-spare-drops-the-6]) are the [arena_test-release-spare-drops-the--6]
+// gate-owning wrappers the plan names as "where the token appears" ([arena_test-release-spare-drops-the-7]). Each collapses upstream's [arena_test-release-spare-drops-the--7]
 // three overloads into one Rust function (see the deviation notes on the methods), so what can be tested here is
 // the wrapper's own behaviour, not `ArenaState::release`'s internals, which U6 already covered.
 //
 // Deliberately profile-robust: none of these reads a field whose value changes under `run-batch` (batch adoption
-// changes how many pages a window claim maps, `runs.hpp:261`-`:270`), so they pass in the default and the
+// changes how many pages a window claim maps, [arena_test-release-spare-drops-the-8]), so they pass in the default and the [arena_test-release-spare-drops-the--8]
 // `--all-features` profiles alike. They assert on the grant `allocate` returns, the booleans `pop`/`ts_pop`
 // report, and the gate flag, none of which depend on magazine sizing.
 
 #[test]
 fn pop_and_ts_pop_disagree_on_null_in_the_upstream_direction() {
-    // `:1095` is `!p || release(...)`: null frees successfully. `:1115` is `p && release(...)`: null is refused.
+    // [arena_test-pop-and-ts-pop-disagree-1] is `!p || release(...)`: null frees successfully. [arena_test-pop-and-ts-pop-disagree-1] is `p && release(...)`: null is refused. [arena_test-pop-and-ts-pop-disagree--1]
     // The two short-circuit before the release call, so neither may boot a fresh arena. This is the polarity flip
     // the methods' deviation 2 warns against "fixing" into agreement.
     let _s = serialise();
     for n in [0usize, 4096] {
         let mut a = Arena::new();
-        assert!(a.pop(core::ptr::null_mut(), n), "`:1095`/`:1102` treat null as success (n={n})");
+        assert!(a.pop(core::ptr::null_mut(), n), "`[c258]`/`[c259]` treat null as success (n={n})");
         assert!(!a.state.provisioned, "null pop must not reach `release`, so no boot");
         assert!(
             !a.ts_pop(core::ptr::null_mut(), n),
-            "`:1115`/`:1122` treat null as failure (n={n})"
+            "`[c260]`/`[c261]` treat null as failure (n={n})"
         );
         assert!(!a.state.provisioned, "and null ts_pop must not boot either");
-        // The wrapper must not leave the owner scope it opened at `:1093`/`:1113` held.
+        // The wrapper must not leave the owner scope it opened at [arena_test-pop-and-ts-pop-disagree-2]/[arena_test-pop-and-ts-pop-disagree-2] held. [arena_test-pop-and-ts-pop-disagree--2]
         assert!(!a.gate.is_active(), "the owner guard unwinds on both null paths");
     }
 }
 
 #[test]
 fn pop_returns_an_owned_grant_and_reports_it_back_as_not_ours() {
-    // A real small grant, freed through the `pop(byte*)` spelling (`claimed` = 0, `:1095`). `release` returns
-    // true on acceptance (`:729`-`:819`) and false once the slot is no longer live, which is the double-free
-    // answer U6's `has(slot)` test at `arena.rs:5237` produces. The grant size is the class-0 small result
+    // A real small grant, freed through the `pop(byte*)` spelling (`claimed` = 0, [arena_test-pop-returns-an-owned-gra-1]). `release` returns
+    // true on acceptance ([arena_test-pop-returns-an-owned-gra-2]) and false once the slot is no longer live, which is the double-free
+    // answer U6's `has(slot)` test at [arena_test-pop-returns-an-owned-gra-3] produces. The grant size is the class-0 small result
     // (`allocate(FIB_UNIT - 1)` -> len 4096 per `allocate_tier_boundaries_are_exclusive_then_inclusive`), which
     // does not depend on the profile, so it is safe to witness here.
     let _s = serialise();
@@ -9568,8 +9568,8 @@ fn pop_returns_an_owned_grant_and_reports_it_back_as_not_ours() {
     let c = a.allocate(FIB_UNIT - 1);
     assert!(!c.ptr.is_null(), "the arena must serve a small request");
     assert_eq!(c.len, 4096, "measured class grant for n=4095");
-    assert!(a.pop(c.ptr, 0), "`:1095` accepts a pointer it owns");
-    assert!(!a.gate.is_active(), "`:1093` owner scope closes when `pop` returns");
+    assert!(a.pop(c.ptr, 0), "`[c262]` accepts a pointer it owns");
+    assert!(!a.gate.is_active(), "`[c263]` owner scope closes when `pop` returns");
     assert!(!a.pop(c.ptr, 0), "a second free of the same slot is refused");
     assert!(!a.gate.is_active(), "even on the refusal path the guard unwinds");
     unsafe { drain_windows(&mut a.state) };
@@ -9577,21 +9577,21 @@ fn pop_returns_an_owned_grant_and_reports_it_back_as_not_ours() {
 
 #[test]
 fn ts_pop_retires_an_owned_grant_and_rejects_a_foreign_pointer() {
-    // `ts_pop` differs from `pop` only in `retire = true` (`:1115`/`:1122`), so its own wrapper behaviour is the
+    // `ts_pop` differs from `pop` only in `retire = true` ([arena_test-ts-pop-retires-an-owned-1]/[arena_test-ts-pop-retires-an-owned-1]), so its own wrapper behaviour is the [arena_test-ts-pop-retires-an-owned--1]
     // same accept/refuse answer plus the null polarity the previous test pins. A heap pointer that is not in any
-    // region must come back false from `release`'s ownership check (`:719`), reached through the wrapper.
+    // region must come back false from `release`'s ownership check ([arena_test-ts-pop-retires-an-owned-2]), reached through the wrapper. [arena_test-ts-pop-retires-an-owned--2]
     let _s = serialise();
     let mut a = Arena::new();
     let c = a.allocate(FIB_UNIT - 1);
     assert!(!c.ptr.is_null());
-    assert!(a.ts_pop(c.ptr, c.len), "`:1122` accepts a chunk it owns");
+    assert!(a.ts_pop(c.ptr, c.len), "`[c264]` accepts a chunk it owns");
     assert!(!a.gate.is_active(), "owner scope closed");
 
     // A live foreign allocation: not null, not ours. `lookup` may or may not resolve it, but `release`'s owner
-    // comparison (`:719`) rejects it either way, so the wrapper reports false.
+    // comparison ([arena_test-ts-pop-retires-an-owned-3]) rejects it either way, so the wrapper reports false. [arena_test-ts-pop-retires-an-owned--3]
     let mut foreign = 0u8;
     let fp = &mut foreign as *mut u8;
-    assert!(!a.ts_pop(fp, 0), "a pointer outside every reservation is refused (`:719`)");
+    assert!(!a.ts_pop(fp, 0), "a pointer outside every reservation is refused (`[c265]`)");
     assert!(!a.pop(fp, 0), "and `pop` refuses it too, distinct from its null-success arm");
     assert!(!a.gate.is_active(), "no path here leaks the owner scope");
     unsafe { drain_windows(&mut a.state) };
@@ -9603,8 +9603,8 @@ fn ts_pop_retires_an_owned_grant_and_rejects_a_foreign_pointer() {
 //
 // Every expected value below was measured against this build, not reasoned out
 // from the C++, and three of them contradict what the C++ first suggests: a
-// `pop` straight after a successful `hot_pop` returns *false* (`:731` refuses
-// before `:738` clears hot), `allocate` already stamps the hint tag, so
+// `pop` straight after a successful `hot_pop` returns *false* ([arena_test-ts-pop-retires-an-owned-4] refuses [arena_test-ts-pop-retires-an-owned--4]
+// before [arena_test-ts-pop-retires-an-owned-5] clears hot), `allocate` already stamps the hint tag, so [arena_test-ts-pop-retires-an-owned--5]
 // `hint_pop` hits a fresh grant without any test-side `remember_hint`, and a
 // direct `pop_known` parks the region in `direct_cache` instead of unmapping it.
 // ---------------------------------------------------------------------------
@@ -9619,13 +9619,13 @@ fn hot_pop_accepts_only_the_outstanding_slot() {
         let slot = usize::try_from((*run).index(c.ptr)).unwrap_or(usize::MAX);
         let cap = usize::try_from((*run).capacity).unwrap_or(0);
 
-        // `arena.rs:5583` - a foreign address is refused and changes nothing.
+        // [arena_test-hot-pop-accepts-only-the-1] - a foreign address is refused and changes nothing.
         let foreign = (c.ptr as usize + 64) as *mut u8;
         assert!(!a.state.hot_pop(foreign), "only hot.ptr is the hot slot");
         assert!(!a.state.hot.available, "a refused pop leaves available alone");
         assert_eq!(a.state.hot.ptr, c.ptr, "a refused pop leaves the address alone");
 
-        // `arena.rs:5589` - `!hot.available` is part of the test, and a grant from
+        // [arena_test-hot-pop-accepts-only-the-2] - `!hot.available` is part of the test, and a grant from
         // `allocate` is *outstanding*, so available is already false here: the
         // pointer matches, so this is the hit, not a refusal.
         assert_eq!(a.state.hot.ptr, c.ptr, "allocate adopted the grant into hot");
@@ -9640,12 +9640,12 @@ fn hot_pop_accepts_only_the_outstanding_slot() {
             "hot.slot is the run's index"
         );
 
-        // `arena.rs:5589` again - armed means nobody holds it, so a second pop of
+        // [arena_test-hot-pop-accepts-only-the-3] again - armed means nobody holds it, so a second pop of
         // the same address is refused.
         assert!(!a.state.hot_pop(c.ptr), "an armed slot has no holder");
         assert!(a.state.hot.available, "the refusal changed nothing");
 
-        // `arena.rs:5595` - `r.temporal` is refused ahead of the cls split, so a
+        // [arena_test-hot-pop-accepts-only-the-4] - `r.temporal` is refused ahead of the cls split, so a
         // laundered run never comes back through hot. Reaching that arm needs
         // `available` false again, which is what the reuse arm of `push` does.
         assert_eq!(a.push(cap).ptr, c.ptr, "reuse re-arms the slot as outstanding");
@@ -9654,7 +9654,7 @@ fn hot_pop_accepts_only_the_outstanding_slot() {
         // reads `temporal` between the two writes and the run is not freed.
         (*run).temporal = true;
         assert!(!a.state.hot_pop(c.ptr), "a temporal run is refused");
-        // The reuse arm at `arena.rs:6786` re-marked the slot live, so "refused"
+        // The reuse arm at [arena_test-hot-pop-accepts-only-the-5] re-marked the slot live, so "refused"
         // means the live bit is still set: the refusal undid nothing.
         assert!((*run).has(slot), "the refusal freed nothing");
         (*run).temporal = false;
@@ -9679,8 +9679,8 @@ fn pop_after_hot_pop_is_refused_before_the_hot_clear() {
         assert!(a.state.hot_pop(c.ptr), "hot_pop claims the outstanding slot");
         assert!(a.state.hot.available, "the slot is armed");
 
-        // Measured: false. `release` tests the slot at `arena.hpp:731`
-        // (`i < 0 || !r->has(i)`) and returns *before* the hot clear at `:738`, so
+        // Measured: false. `release` tests the slot at [arena_test-pop-after-hot-pop-is-ref-1]
+        // (`i < 0 || !r->has(i)`) and returns *before* the hot clear at [arena_test-pop-after-hot-pop-is-ref-2], so
         // an already-armed hot record survives the refusal. Nothing is freed twice,
         // which is the property worth pinning: `hot_pop` took the only ownership of
         // that slot, so release has to refuse it.
@@ -9690,13 +9690,13 @@ fn pop_after_hot_pop_is_refused_before_the_hot_clear() {
         assert!(!(*run).has(slot), "the slot is free exactly once");
 
         // Re-marking it live is what lets a later release take it, and the way to
-        // re-mark is `push`'s reuse arm at `arena.rs:6786`.
+        // re-mark is `push`'s reuse arm at [arena_test-pop-after-hot-pop-is-ref-3].
         let back = a.push(cap);
         assert_eq!(back.ptr, c.ptr, "push hands back the armed slot");
         assert!(!a.state.hot.available, "the reuse arm makes it outstanding again");
         assert!((*run).has(slot), "and re-marks the slot live");
         assert!(a.pop(c.ptr, c.len), "now release owns it");
-        assert!(a.state.hot.ptr.is_null(), "`:738` cleared hot on the release");
+        assert!(a.state.hot.ptr.is_null(), "`[c266]` cleared hot on the release");
         assert!(!a.state.hot.available, "and cleared the whole record");
 
         drain_windows(&mut a.state);
@@ -9722,12 +9722,12 @@ fn hint_pop_hits_a_fresh_grant_without_an_explicit_stamp() {
         assert!(!(*run).has(slot), "the hint path freed the slot");
         assert!(!a.state.hot.available, "and it does not touch the hot record");
 
-        // `arena.rs:5722` - the tag still matches but the run no longer has the
+        // [arena_test-hint-pop-hits-a-fresh-gr-1] - the tag still matches but the run no longer has the
         // slot, so `r.has(slot)` refuses. This is the double-free guard.
         assert_eq!(a.state.hints.peek(idx).tag, page + 1, "a pop does not clear the tag");
         assert!(!a.state.hint_pop(c.ptr), "a slot already free is refused");
 
-        // `arena.rs:5719` - `r.temporal` is refused ahead of the cls split, with the
+        // [arena_test-hint-pop-hits-a-fresh-gr-2] - `r.temporal` is refused ahead of the cls split, with the
         // same set-and-restore argument used in the `hot_pop` test above.
         let c2 = a.allocate(64);
         let (_, _, run2) = whole_grant(&a.state, &c2);
@@ -9754,14 +9754,14 @@ fn hint_pop_routes_a_whole_grant_through_the_address_test() {
     let mut a = Arena::new();
     unsafe {
         // A rank-tier grant gives a run with `cls == 0`, which is the arm at
-        // `arena.rs:5712`: `r.address == p && r.used && cache_whole(r)`.
+        // [arena_test-hint-pop-routes-a-whole-1]: `r.address == p && r.used && cache_whole(r)`. [arena_test-hint-pop-routes-a-whole--1]
         let w = a.allocate(FIB_UNIT * 2);
         let (_, _, wr) = whole_grant(&a.state, &w);
         assert_eq!((*wr).cls, 0, "a two-page grant is a whole run");
         assert_ne!((*wr).used, 0, "and it is in use");
         let wrn = NonNull::from(&mut *wr);
 
-        // `arena.rs:5713` - the address test first: a whole run has exactly one
+        // [arena_test-hint-pop-routes-a-whole-2] - the address test first: a whole run has exactly one [arena_test-hint-pop-routes-a-whole--2]
         // thing to return, so an interior pointer is refused even with its own hint
         // stamped for it.
         let interior = (w.ptr as usize + FIB_UNIT) as *mut u8;
@@ -9771,7 +9771,7 @@ fn hint_pop_routes_a_whole_grant_through_the_address_test() {
         assert!(a.state.hint_pop(w.ptr), "the whole grant pops through the hint");
         assert_eq!((*wr).used, 0, "the run is no longer in use");
 
-        // `arena.rs:4310` - `cache_whole` parked it, which is the witness that this
+        // [arena_test-hint-pop-routes-a-whole-3] - `cache_whole` parked it, which is the witness that this [arena_test-hint-pop-routes-a-whole--3]
         // was a whole-run cache rather than a slot cache.
         let ri = rank_index(2);
         assert!(a.state.parked[ri].is_some(), "cache_whole parked the run");
@@ -9795,18 +9795,18 @@ fn pop_known_reuses_the_known_region_and_refuses_a_second_free() {
         let idx = hint_index((c.ptr as usize) / FIB_UNIT) as usize;
         let tag = a.state.hints.peek(idx).tag;
 
-        // `arena.rs:5826` - the region is handed in, so no lookup happens on the way
+        // [arena_test-pop-known-reuses-the-kno-1] - the region is handed in, so no lookup happens on the way
         // down. Classed arm: free the slot, keep the hint, return true.
         assert!(a.state.pop_known(c.ptr, c.len, reg), "the grant is inside the region we named");
         assert!(!(*run).has(slot), "the slot came free");
         assert_eq!(a.state.hints.peek(idx).tag, tag, "the hint was already stamped");
 
-        // `arena.rs:5885` - the same pointer again: `r.has(s)` is false, and the
+        // [arena_test-pop-known-reuses-the-kno-2] - the same pointer again: `r.has(s)` is false, and the
         // classed arm refuses *outright* rather than falling through to `release`
-        // (`arena.hpp:1039`). That distinction is the whole point of the branch.
+        // ([arena_test-pop-known-reuses-the-kno-3]). That distinction is the whole point of the branch.
         assert!(!a.state.pop_known(c.ptr, c.len, reg), "a free slot is not freed twice");
 
-        // `arena.rs:5845` - a page inside the region with no run on it is not a
+        // [arena_test-pop-known-reuses-the-kno-4] - a page inside the region with no run on it is not a
         // grant, so there is no fast path: `release` gets the pointer and refuses it
         // too, because `run_at` misses there as well.
         let mut bare_page = FIB_UNITS;
@@ -9822,9 +9822,9 @@ fn pop_known_reuses_the_known_region_and_refuses_a_second_free() {
 
         // The contract, stated here because the code does not check it: `range` must
         // name the region that contains `p`. Upstream has no owner test on `range`
-        // either (`:1031`) and its `run_at` is a bare index into `w.runs`, so a
+        // either ([arena_test-pop-known-reuses-the-kno-5]) and its `run_at` is a bare index into `w.runs`, so a
         // foreign region is an out-of-bounds read there. Our `run_at` debug-asserts
-        // the span instead (`arena.rs:4687`), which makes the same contract audible
+        // the span instead ([arena_test-pop-known-reuses-the-kno-6]), which makes the same contract audible
         // in a debug build; every real caller resolves `range` from `p` first.
         drain_windows(&mut a.state);
     }
@@ -9842,9 +9842,9 @@ fn pop_known_on_a_direct_grant_lands_in_direct_cache() {
         assert!(!(*reg.as_ptr()).frozen.load(Ordering::Relaxed));
 
         // Measured, and it corrected the plan: a direct `pop_known` does not unmap.
-        // `arena.rs:5833` skips the fast path for `direct`, so `:5897` hands the
+        // [arena_test-pop-known-on-a-direct-gr-1] skips the fast path for `direct`, so [arena_test-pop-known-on-a-direct-gr-1] hands the
         // pointer to `release`, whose direct arm caches the descriptor in
-        // `direct_cache` (`arena.hpp:769`-`:772`). `mapped_bytes` does not move, so
+        // `direct_cache` ([arena_test-pop-known-on-a-direct-gr-2]). `mapped_bytes` does not move, so
         // the cache entry is the witness, not a counter.
         let live_before = a.state.direct_cache.iter().filter(|x| x.is_some()).count();
         let mapped_before = a.state.mapped_bytes.load(Ordering::Relaxed);
@@ -9857,7 +9857,7 @@ fn pop_known_on_a_direct_grant_lands_in_direct_cache() {
             "a cached direct region stays mapped"
         );
 
-        // `arena.hpp:725` - `p != d.base || !d.live` refuses the second free. This
+        // [arena_test-pop-known-on-a-direct-gr-3] - `p != d.base || !d.live` refuses the second free. This
         // is the guard that stops a double free from corrupting the cache.
         assert!(
             !a.state.pop_known(d.ptr, d.len, reg),
@@ -9873,7 +9873,7 @@ fn containing_block_maps_a_slot_to_its_grant_base() {
     let _s = serialise();
     let mut a = Arena::new();
     unsafe {
-        // `arena.rs:5957` - no region, no answer.
+        // [arena_test-containing-block-maps-a-1] - no region, no answer. [arena_test-containing-block-maps-a--1]
         assert!(ArenaState::containing_block(None, core::ptr::null_mut()).is_null());
         let bogus = 0x1_0000_0000usize as *mut u8;
         assert!(ArenaState::containing_block(None, bogus).is_null());
@@ -9882,10 +9882,10 @@ fn containing_block_maps_a_slot_to_its_grant_base() {
         let (win, _, run) = whole_grant(&a.state, &c);
         let reg = NonNull::from(&mut (*win).region);
 
-        // `arena.rs:5992` - the base maps to itself.
+        // [arena_test-containing-block-maps-a-2] - the base maps to itself. [arena_test-containing-block-maps-a--2]
         assert_eq!(ArenaState::containing_block(Some(reg), c.ptr), c.ptr);
 
-        // `arena.rs:5999` - every interior offset below the stride maps back, which
+        // [arena_test-containing-block-maps-a-3] - every interior offset below the stride maps back, which [arena_test-containing-block-maps-a--3]
         // is the entire purpose of the function: free by interior pointer.
         let stride = usize::from((*run).stride);
         assert_eq!(stride, 64, "a 64-byte class has a 64-byte stride");
@@ -9898,7 +9898,7 @@ fn containing_block_maps_a_slot_to_its_grant_base() {
             );
         }
 
-        // `arena.rs:5996` - past the run's slot array there is no containing block:
+        // [arena_test-containing-block-maps-a-4] - past the run's slot array there is no containing block: [arena_test-containing-block-maps-a--4]
         // the bound is `stride * slots`, not the window.
         let slots = usize::from((*run).slots);
         let beyond = (c.ptr as usize + stride * slots) as *mut u8;
@@ -9923,7 +9923,7 @@ fn containing_block_maps_only_allocated_slots() {
         let stride = usize::from((*run).stride);
         let slots = usize::from((*run).slots);
 
-        // `arena.rs:6004` - the tail test is `d < capacity && r->has(slot)`. A free
+        // [arena_test-containing-block-maps-on-1] - the tail test is `d < capacity && r->has(slot)`. A free
         // slot has no owner, so an interior pointer into one is not a block.
         let mut hits = 0;
         for s in 0..slots {
@@ -9971,7 +9971,7 @@ fn containing_block_on_a_direct_region_tracks_live() {
     unsafe {
         let reg = NonNull::new(crate::region::lookup(d.ptr).cast_mut()).unwrap();
 
-        // `arena.rs:5965` - the direct arm is an acquire load of `live` answering
+        // [arena_test-containing-block-on-a-di-1] - the direct arm is an acquire load of `live` answering
         // with the region's base, not with the pointer handed in.
         assert!((*reg.as_ptr()).direct);
         assert_eq!(
@@ -9981,13 +9981,13 @@ fn containing_block_on_a_direct_region_tracks_live() {
         );
         assert_eq!(ArenaState::containing_block(Some(reg), d.ptr), d.ptr);
 
-        // `arena.rs:5980` - no run_at, no slot arithmetic, so an interior offset
+        // [arena_test-containing-block-on-a-di-2] - no run_at, no slot arithmetic, so an interior offset
         // still answers with the base: only one object lives in the region.
         let interior = (d.ptr as usize + 4096) as *mut u8;
         assert_eq!(ArenaState::containing_block(Some(reg), interior), d.ptr);
 
-        // `arena.rs:5972` - once the region is dead the answer is null, and that is
-        // the store `release` makes at `arena.hpp:756`.
+        // [arena_test-containing-block-on-a-di-3] - once the region is dead the answer is null, and that is
+        // the store `release` makes at [arena_test-containing-block-on-a-di-4].
         assert!(a.state.pop_known(d.ptr, d.len, reg));
         assert!(
             ArenaState::containing_block(Some(reg), d.ptr).is_null(),
@@ -10010,16 +10010,16 @@ fn push_reuses_the_hot_slot_then_spills_to_the_magazine() {
         assert_eq!(cap, 64, "a 64-byte grant has a 64-byte capacity");
         assert!(a.state.hot_pop(c.ptr), "arm the slot");
 
-        // `arena.rs:6786` - the reuse arm. `n == capacity` is the boundary case
+        // [arena_test-push-reuses-the-hot-slot-1] - the reuse arm. `n == capacity` is the boundary case
         // deliberately chosen: upstream's test is `capacity - n <= n / 2 + 31`
-        // (`:964`), which for `n == capacity` reads `0 <= 63` and passes.
+        // ([arena_test-push-reuses-the-hot-slot-2]), which for `n == capacity` reads `0 <= 63` and passes.
         let r = a.push(cap);
         assert_eq!(r.ptr, c.ptr, "push hands back the outstanding hot slot");
         assert_eq!(r.len, cap, "and reports the run's capacity, not the request");
-        assert!(!a.state.hot.available, "the reuse arm clears available (`:965`)");
+        assert!(!a.state.hot.available, "the reuse arm clears available (`[c267]`)");
         assert!((*run).has(0), "the slot is live again");
 
-        // `arena.rs:6824` - a request the block cannot satisfy spills instead: the
+        // [arena_test-push-reuses-the-hot-slot-3] - a request the block cannot satisfy spills instead: the
         // hot block goes to its magazine and the caller gets something else.
         assert!(a.state.hot_pop(c.ptr), "arm it again");
         let big = a.push(cap * 4);
@@ -10029,9 +10029,9 @@ fn push_reuses_the_hot_slot_then_spills_to_the_magazine() {
         assert!(!a.state.hot.available, "and it is outstanding");
 
         // The magazine is the hand-off: `spill_hot` parked `c`, so a later push of
-        // the same size takes it back through `arena.rs:6833` rather than selecting
+        // the same size takes it back through [arena_test-push-reuses-the-hot-slot-4] rather than selecting
         // a run, and adopts it as the new hot slot with `available` false, which is
-        // what `:976` writes.
+        // what [arena_test-push-reuses-the-hot-slot-5] writes.
         let back = a.push(cap);
         assert_eq!(back.ptr, c.ptr, "the spilled slot came back from the magazine");
         assert_eq!(back.len, cap, "with the run's capacity");
@@ -10050,7 +10050,7 @@ fn push_takes_a_parked_whole_run_for_a_rank_request() {
     let mut a = Arena::new();
     unsafe {
         // Make a whole run and park it the way a free does: hot_pop on a `cls == 0`
-        // grant takes the `:995`-`:997` arm, which nulls hot.ptr and calls
+        // grant takes the [arena_test-push-takes-a-parked-whol-1] arm, which nulls hot.ptr and calls
         // `cache_whole`. Measured: `parked` gains the run and hot loses its pointer.
         let w = a.allocate(FIB_UNIT * 2);
         let (_, _, wr) = whole_grant(&a.state, &w);
@@ -10061,8 +10061,8 @@ fn push_takes_a_parked_whole_run_for_a_rank_request() {
         let ri = rank_index(2);
         assert!(a.state.parked[ri].is_some(), "cache_whole parked it");
 
-        // `arena.rs:6886` - the rank arm finds it. Upstream's
-        // `if ( auto *r = parked[rank] ) return take_parked(*r, rank);` at `:982` is
+        // [arena_test-push-takes-a-parked-whol-2] - the rank arm finds it. Upstream's
+        // `if ( auto *r = parked[rank] ) return take_parked(*r, rank);` at [arena_test-push-takes-a-parked-whol-3] is
         // the whole of this branch, so a hit is expected, not a fall-through.
         let got = a.push(FIB_UNIT * 2);
         assert_eq!(got.ptr, w.ptr, "push took the parked run");
@@ -10082,13 +10082,13 @@ fn push_refuses_zero_and_falls_through_on_a_queue_miss() {
     let _s = serialise();
     let mut a = Arena::new();
     unsafe {
-        // `arena.rs:6762` - the arm is `n != 0 && n < FIB_UNIT`, so 0 skips the
+        // [arena_test-push-refuses-zero-and-fa-1] - the arm is `n != 0 && n < FIB_UNIT`, so 0 skips the
         // queue entirely and lands in `allocate`, which also refuses 0.
         assert!(a.push(0).ptr.is_null(), "a zero request is not served");
         assert!(a.state.hot.ptr.is_null(), "and nothing was adopted into hot");
 
         // A rank request with nothing parked is a miss, not a refusal: upstream's
-        // `if ( auto *r = parked[rank] )` at `:982` just falls through to `:985`, so
+        // `if ( auto *r = parked[rank] )` at [arena_test-push-refuses-zero-and-fa-2] just falls through to [arena_test-push-refuses-zero-and-fa-2], so
         // the caller still gets a block, from `allocate`.
         let q = a.push(FIB_UNIT * 2);
         assert!(!q.ptr.is_null(), "a queue miss still satisfies the request");
@@ -10096,7 +10096,7 @@ fn push_refuses_zero_and_falls_through_on_a_queue_miss() {
         assert!(a.pop(q.ptr, q.len));
 
         // Past the direct tier there is no queue arm at all, since the bound is
-        // `(FIB_UNIT..=FIB_DIRECT_LIMIT).contains(&n)` at `arena.rs:6874`.
+        // `(FIB_UNIT..=FIB_DIRECT_LIMIT).contains(&n)` at [arena_test-push-refuses-zero-and-fa-3].
         let over = crate::config::FIB_DIRECT_LIMIT + FIB_UNIT;
         let big = a.push(over);
         assert!(!big.ptr.is_null(), "the fallback serves an oversize request");
@@ -10114,7 +10114,7 @@ fn push_reenters_the_gate_it_narrowed() {
     unsafe {
         // Deviation 2 is the gate. `push` takes an owner scope for the queue arms
         // and releases it before calling `allocate`, which takes its own owner
-        // (`arena.rs:6573`). Upstream keeps one scope across both (`:957`). A miss
+        // ([arena_test-push-reenters-the-gate-i-1]). Upstream keeps one scope across both ([arena_test-push-reenters-the-gate-i-1]). A miss
         // on every queue arm is therefore a *re-entry* here, so this test is the
         // proof that narrowing the scope did not turn a fall-through into a
         // deadlock: it returns, and it returns a grant.
@@ -10131,7 +10131,7 @@ fn push_reenters_the_gate_it_narrowed() {
 }
 
 /// The `parked` index for a whole grant of `pages` units: the same table lookup
-/// `push` performs at `arena.rs:6888`, clamped so a test can name the slot.
+/// `push` performs at [arena_test-push-reenters-the-gate-i-2], clamped so a test can name the slot.
 fn rank_index(pages: usize) -> usize {
     let ri = usize::from(crate::topology::RANKS[pages]);
     if ri < RANK_COUNT { ri } else { RANK_COUNT - 1 }
@@ -10140,7 +10140,7 @@ fn rank_index(pages: usize) -> usize {
 // ---------------------------------------------------------------------------
 // U9: the const-query block - `size_of_alloc`, `shared_size_of_alloc`,
 // `present`, `is_valid_block`, `has_provenance`, `total_usage`,
-// `total_usage_of_class`, `available_buffer` (`arena.hpp:1131`-`:1182`).
+// `total_usage_of_class`, `available_buffer` ([arena_test-rank-index-1]).
 //
 // These are the four functions upstream marks `const noexcept` and a foreign
 // thread is allowed to run, which is why they take `&self` and compare region
@@ -10159,7 +10159,7 @@ fn size_of_alloc_reports_the_grant_this_arena_made() {
     unsafe {
         let c = a.allocate(FIB_UNIT);
         assert!(!c.ptr.is_null(), "allocate must succeed on a booted arena");
-        // `arena.rs:6258`. A live grant of this arena reports its length, which is the extent, not the
+        // [arena_test-size-of-alloc-reports-th-1]. A live grant of this arena reports its length, which is the extent, not the
         // request: a rank-1 whole grant is two units however many bytes were asked for.
         let got = a.state.size_of_alloc(c.ptr);
         assert!(got != 0, "our own pointer must not read as 0");
@@ -10169,9 +10169,9 @@ fn size_of_alloc_reports_the_grant_this_arena_made() {
             (*run).capacity as usize,
             "`size_of_alloc` is `extent`, which returns the run capacity for a classed slot"
         );
-        assert_eq!(a.state.shared_size_of_alloc(c.ptr), got, "`:1140` is a forwarding wrapper");
+        assert_eq!(a.state.shared_size_of_alloc(c.ptr), got, "`[c268]` is a forwarding wrapper");
         assert!(a.state.present(c.ptr), "`present` is `!= 0`");
-        assert!(a.state.is_valid_block(c.ptr), "`:1152` forwards to `present`");
+        assert!(a.state.is_valid_block(c.ptr), "`[c269]` forwards to `present`");
         assert!(a.state.has_provenance(c.ptr), "and provenance holds wherever `present` does");
         let _ = w;
     }
@@ -10192,7 +10192,7 @@ fn size_of_alloc_refuses_a_pointer_that_is_not_this_arena_s() {
     {
         let ca = a.allocate(FIB_UNIT);
         assert!(!ca.ptr.is_null());
-        // `arena.rs:6119` against the *other* arena: the region resolves, the owner does not match.
+        // [arena_test-size-of-alloc-refuses-a-1] against the *other* arena: the region resolves, the owner does not match. [arena_test-size-of-alloc-refuses-a--1]
         assert_eq!(
             b.state.size_of_alloc(ca.ptr),
             0,
@@ -10217,7 +10217,7 @@ fn size_of_alloc_refuses_a_pointer_that_is_not_this_arena_s() {
 fn the_const_queries_read_a_null_and_an_unmapped_pointer_as_not_ours() {
     // Null must be ordinary, not a fault: `lookup(null)` gives no region and the guards return 0/false.
     // An address far outside the reservation must also fail closed, which is what the wrapping subtraction
-    // in `region::lookup` exists to guarantee (region.rs:394).
+    // in `region::lookup` exists to guarantee ([arena_test-the-const-queries-read-a-1]).
     let _s = serialise();
     let mut a = Arena::new();
     assert!(a.boot());
@@ -10235,7 +10235,7 @@ fn the_const_queries_read_a_null_and_an_unmapped_pointer_as_not_ours() {
 
 #[test]
 fn total_usage_reads_the_mapped_bytes_of_this_arena() {
-    // `:1165`. The acquire is the counterpart to `account()`'s release store (arena.rs:78), and the value
+    // [arena_test-total-usage-reads-the-ma-1]. The acquire is the counterpart to `account()`'s release store ([arena_test-total-usage-reads-the-ma-1]), and the value
     // must move when the arena provisions: a flat 0 would also be produced by a function that loaded the
     // wrong counter, so the before/after pair is the actual witness.
     let _s = serialise();
@@ -10250,7 +10250,7 @@ fn total_usage_reads_the_mapped_bytes_of_this_arena() {
 
 #[test]
 fn available_buffer_is_free_pages_scaled_to_bytes() {
-    // `:1181`: `free_pages * __fib_unit`. Scaling is the deliverable, so assert the identity rather than a
+    // [arena_test-available-buffer-is-free-1]: `free_pages * __fib_unit`. Scaling is the deliverable, so assert the identity rather than a
     // magnitude that could coincidentally match a page count.
     let _s = serialise();
     let mut a = Arena::new();
@@ -10258,7 +10258,7 @@ fn available_buffer_is_free_pages_scaled_to_bytes() {
     let pages = a.state.free_pages.load(Ordering::Relaxed);
     assert_eq!(a.state.available_buffer(), pages * FIB_UNIT);
     // Drain before the synthetic store. Reversed order panics under debug: `discard_window` calls
-    // `untrack_window` (`arena.rs:1179`), which subtracts `units - pages_in_use` from `free_pages`, and on
+    // `untrack_window` ([arena_test-available-buffer-is-free-2]), which subtracts `units - pages_in_use` from `free_pages`, and on
     // a booted arena that difference exceeds 3, so a debug checked subtraction overflows once the store
     // has already lowered the count. Release wraps instead of panicking, so this only shows up under
     // `cargo test` in debug. With the window list empty the multiply is what the assertion observes.
@@ -10269,7 +10269,7 @@ fn available_buffer_is_free_pages_scaled_to_bytes() {
 
 #[test]
 fn total_usage_of_class_matches_the_position_in_upstream_s_table() {
-    // `:1173`-`:1176`. The table is `{precise, small, medium, large, huge}` and the tier slot is chosen by
+    // [arena_test-total-usage-of-class-mat-1]. The table is `{precise, small, medium, large, huge}` and the tier slot is chosen by
     // the matched *position*, which is not what `runs::tier` computes from the same size. Filling the five
     // atomics with distinct values makes a positional-vs-tier confusion visible; asserting 0 for an absent
     // class pins the fall-through, which is the only arm that can distinguish "searched" from "returned
@@ -10302,19 +10302,19 @@ fn total_usage_of_class_matches_the_position_in_upstream_s_table() {
 // ---------------------------------------------------------------------------
 // U10 breadth: the plan §9.7 resize matrix.
 //
-// Upstream's comment at `abcmalloc_realloc.cpp:10-17` records why this shape of test exists at all: a real
+// Upstream's comment at [arena_test-total-usage-of-class-mat-2] records why this shape of test exists at all: a real
 // bug dated 2026-05-22, where an over-reported size let a growing block write past its own end and trample an
 // adjacent live block. That defect class is invisible to the U10 unit tests, which resize one block in an
 // otherwise empty arena, so every test below keeps neighbours alive and re-verifies all of them afterwards.
 //
-// The seven return paths of `:1185`-`:1216` are covered as: `p == null` (`resize_null_..`), `n == 0`
+// The seven return paths of [arena_test-total-usage-of-class-mat-3] are covered as: `p == null` (`resize_null_..`), `n == 0`
 // (`resize_to_zero_..`), foreign/dead `p` (`resize_foreign_..`), `n <= old` in place (`resize_shrink_..`,
 // both `keep` arms), `push` failure (not reachable honestly, see `resize_keep_zero_..`'s note), and the copy
 // arm (`resize_grow_..`). One §9.7 axis is deliberately absent: with/without redzone. `REDZONE` is
-// `pub const false` (`config.rs:140`) and compile-time asserted (`config.rs:402`), so the frozen/redzone
-// conjunct at `:1195` folds away for every input and the arm at `:1196`-`:1208` is `unreachable!` in this
+// `pub const false` ([arena_test-total-usage-of-class-mat-4]) and compile-time asserted ([arena_test-total-usage-of-class-mat-4]), so the frozen/redzone
+// conjunct at [arena_test-total-usage-of-class-mat-5] folds away for every input and the arm at [arena_test-total-usage-of-class-mat-5] is `unreachable!` in this
 // port. A test cannot reach a branch the type system has deleted; enabling it needs the `harden` lane and a
-// real `runs::Lengths` first, which `arena.rs:7102`-`:7110` documents.
+// real `runs::Lengths` first, which [arena_test-total-usage-of-class-mat-6] documents.
 // ---------------------------------------------------------------------------
 
 /// Whether `n` is a Fibonacci number, tested by generating the sequence rather than by a perfect-square
@@ -10354,7 +10354,7 @@ unsafe fn field_check(p: *const u8, len: usize, tag: u8, what: &str) {
     }
 }
 
-/// `!p` at `:1188`: resizing null is a plain allocation, not an error. This is the arm `malloc.hpp:499`'s
+/// `!p` at [arena_test-field-check-1]: resizing null is a plain allocation, not an error. This is the arm [arena_test-field-check-1]'s
 /// `realloc(NULL, n)` shape relies on, so it has to work without the caller proving anything.
 #[test]
 fn resize_null_is_a_plain_allocation_that_boots_the_arena() {
@@ -10362,7 +10362,7 @@ fn resize_null_is_a_plain_allocation_that_boots_the_arena() {
     let mut a = Arena::new();
     unsafe {
         let r = a.resize(core::ptr::null_mut(), FIB_UNIT, usize::MAX);
-        assert!(!r.is_null(), "`:1188` serves a null `p` through `push`");
+        assert!(!r.is_null(), "`[c270]` serves a null `p` through `push`");
         assert_eq!(
             a.state.size_of_alloc(r),
             FIB_UNIT,
@@ -10382,13 +10382,13 @@ fn resize_null_with_zero_size_returns_null_without_booting() {
     let _s = serialise();
     let mut a = Arena::new();
     let r = a.resize(core::ptr::null_mut(), 0, usize::MAX);
-    assert!(r.is_null(), "`push(0)` is the empty chunk, so `:1188` hands back null");
+    assert!(r.is_null(), "`push(0)` is the empty chunk, so `[c271]` hands back null");
     assert!(!a.state.provisioned, "and nothing was allocated, so the arena never booted");
     assert_eq!(a.state.window_count, 0, "nor was a window published");
 }
 
-/// `!old` at `:1190` for a pointer owned by a *different* arena: refused, and the pointer left completely
-/// alone. A probe first read this as `:1202`-style "free the original, return a new block" (which is what
+/// `!old` at [arena_test-resize-null-with-zero-si-1] for a pointer owned by a *different* arena: refused, and the pointer left completely
+/// alone. A probe first read this as [arena_test-resize-null-with-zero-si-2]-style "free the original, return a new block" (which is what
 /// `libc`-style `realloc` would do); the landed body has no such arm, and the measurement agrees with the
 /// body, not with the guess. So the guarantee this pins is the caller's: a resize can fail while leaving the
 /// old block live, and a caller that treats null as "your block is gone" loses it.
@@ -10403,9 +10403,9 @@ fn resize_foreign_pointer_is_refused_and_its_owner_is_untouched() {
         assert_eq!(
             a.state.size_of_alloc(foreign.ptr),
             0,
-            "`:1189` reports 0 for a block that is not ours"
+            "`[c272]` reports 0 for a block that is not ours"
         );
-        assert!(a.resize(foreign.ptr, 2 * FIB_UNIT, usize::MAX).is_null(), "so `:1190` refuses");
+        assert!(a.resize(foreign.ptr, 2 * FIB_UNIT, usize::MAX).is_null(), "so `[c273]` refuses");
         assert_eq!(
             a.state.size_of_alloc(foreign.ptr),
             0,
@@ -10443,8 +10443,8 @@ fn resize_interior_pointer_is_refused_rather_than_freed() {
     }
 }
 
-/// `n == 0` at `:1191`-`:1194`, with the *upstream* semantics made visible: this frees the block and returns
-/// null. The contract question (is `realloc(p, 0)` a free or a leak?) is decided by `:1192`'s `pop`, so a
+/// `n == 0` at [arena_test-resize-interior-pointer-1], with the *upstream* semantics made visible: this frees the block and returns [arena_test-resize-interior-pointer--1]
+/// null. The contract question (is `realloc(p, 0)` a free or a leak?) is decided by [arena_test-resize-interior-pointer-2]'s `pop`, so a [arena_test-resize-interior-pointer--2]
 /// caller holding on to `p` afterwards is using a freed pointer. Asserting the free, not the leak: a probe
 /// here first read `size_of_alloc == 0` and `present == false` after the call, which is only consistent with
 /// the block having been released.
@@ -10456,7 +10456,7 @@ fn resize_to_zero_frees_the_block_and_reports_null() {
         let o = a.push(FIB_UNIT);
         field_fill(o.ptr, FIB_UNIT, 7);
         let r = a.resize(o.ptr, 0, usize::MAX);
-        assert!(r.is_null(), "`:1193` returns null");
+        assert!(r.is_null(), "`[c274]` returns null");
         assert_eq!(a.state.size_of_alloc(o.ptr), 0, "and the block is gone from the ledger");
         assert!(!a.state.present(o.ptr), "`present` follows the same test, so it is false too");
         assert!(
@@ -10467,9 +10467,9 @@ fn resize_to_zero_frees_the_block_and_reports_null() {
     }
 }
 
-/// `n <= old` at `:1195`, the in-place arm, with `keep` smaller than both: the only bytes upstream promises
-/// are `min(keep, old, n)`, and `:1209` returns `p` itself. Also visible here, and asserted: the reported
-/// size does *not* shrink, because the arm that records a shortened length (`:1196`-`:1208`) is the dead
+/// `n <= old` at [arena_test-resize-to-zero-frees-the-1], the in-place arm, with `keep` smaller than both: the only bytes upstream promises
+/// are `min(keep, old, n)`, and [arena_test-resize-to-zero-frees-the-2] returns `p` itself. Also visible here, and asserted: the reported
+/// size does *not* shrink, because the arm that records a shortened length ([arena_test-resize-to-zero-frees-the-3]) is the dead
 /// redzone arm. A caller that trusts `size_of_alloc` after a shrink therefore still sees the original
 /// extent. That is upstream's behaviour on a redzone-off build, not a port defect, and this is its witness.
 #[test]
@@ -10482,7 +10482,7 @@ fn resize_shrink_is_in_place_and_leaves_the_reported_extent_alone() {
         let n = FIB_UNIT / 2;
         let keep = n / 3;
         let r = a.resize(o.ptr, n, keep);
-        assert_eq!(r, o.ptr, "`:1209` hands back the same pointer");
+        assert_eq!(r, o.ptr, "`[c275]` hands back the same pointer");
         assert_eq!(
             a.state.size_of_alloc(r),
             FIB_UNIT,
@@ -10498,7 +10498,7 @@ fn resize_shrink_is_in_place_and_leaves_the_reported_extent_alone() {
     }
 }
 
-/// The same arm reached through the *default* `keep` (`usize::MAX` at `:1185`), where `min(keep, old, n) == n`
+/// The same arm reached through the *default* `keep` (`usize::MAX` at [arena_test-resize-shrink-is-in-plac-1]), where `min(keep, old, n) == n`
 /// and the whole survivor is promised. Same source statement, different guarantee at the call site: only this
 /// pair with the test above separates the two, which is why §9.7 asks for both arms.
 #[test]
@@ -10518,9 +10518,9 @@ fn resize_shrink_with_default_keep_promises_the_whole_survivor() {
     }
 }
 
-/// `n > old` with a bounded `keep`: the copy arm (`:1211`-`:1216`). The grown block moves, its kept prefix
+/// `n > old` with a bounded `keep`: the copy arm ([arena_test-resize-shrink-with-defau-1]). The grown block moves, its kept prefix
 /// survives, and every neighbour's every byte survives - the C++ regression. The old pointer must also be
-/// dead, because `:1215` releases it; a caller that reads back through `p` after a successful grow is reading
+/// dead, because [arena_test-resize-shrink-with-defau-2] releases it; a caller that reads back through `p` after a successful grow is reading
 /// freed memory, and that is the trap this arm is most likely to create.
 #[test]
 fn resize_grow_copies_the_kept_prefix_and_leaves_no_neighbour_touched() {
@@ -10545,7 +10545,7 @@ fn resize_grow_copies_the_kept_prefix_and_leaves_no_neighbour_touched() {
         let granted = a.state.size_of_alloc(r);
         assert!(granted >= BIG, "the reported extent covers the request, got {granted}");
         field_check(r, SMALL, (victim as u8) * 3 + 1, "grown block keeps its own prefix");
-        assert_eq!(a.state.size_of_alloc(old), 0, "`:1215` released the original");
+        assert_eq!(a.state.size_of_alloc(old), 0, "`[c276]` released the original");
         assert!(!a.state.present(old), "so the old address is no longer a live block");
         for (i, p) in field.iter().enumerate() {
             if i == victim {
@@ -10584,7 +10584,7 @@ fn resize_grow_copies_exactly_min_keep_old_n_and_no_more() {
         let granted = a.state.size_of_alloc(r);
         assert!(granted >= n);
         // Nothing past `keep` may be asserted about content: the grant is uninitialised, `ZERO_ON_ALLOC` is
-        // const-false (`config.rs` assert at `:402`'s neighbourhood), so "did not copy" has no observable
+        // const-false (`config.rs` assert at [arena_test-resize-grow-copies-exact-1]'s neighbourhood), so "did not copy" has no observable
         // witness here. What *is* observable and load-bearing is that the copy stayed inside the grant:
         // reading `granted` bytes back must not fault and must not have trampled the arena's own metadata,
         // which the release below re-checks by succeeding at the reported extent.
@@ -10641,7 +10641,7 @@ fn resize_grow_past_the_direct_limit_reports_a_bin_rounded_not_fibonacci_extent(
     }
 }
 
-/// `keep == 0` on a grow: `min(0, old, n) == 0`, so `:1214` copies nothing and the move is a pure
+/// `keep == 0` on a grow: `min(0, old, n) == 0`, so [arena_test-resize-grow-past-the-dir-1] copies nothing and the move is a pure
 /// release-and-reallocate. The content of the new grant is uninitialised and therefore unassertable, so what
 /// this pins is the *lifecycle*: the old block is released, the new one is live, and the whole field survives.
 /// A `keep` that ignored its first argument would show up as old content appearing in the new block, which is
@@ -10712,12 +10712,12 @@ fn resize_at_exact_old_takes_the_in_place_arm_and_does_not_move() {
         let o = a.push(4 * FIB_UNIT);
         let old = a.state.size_of_alloc(o.ptr);
         // Not asserted equal to the request: the window tier rounds a grant up, so `push(4 * FIB_UNIT)` reports
-        // 5 units here. Everything below is stated against the *reported* extent, which is what `:1190`'s
+        // 5 units here. Everything below is stated against the *reported* extent, which is what [arena_test-resize-at-exact-old-take-1]'s
         // `size_of_alloc` gives the function itself.
         assert!(old >= 4 * FIB_UNIT, "the grant covers the request, got {old}");
         field_fill(o.ptr, old, 97);
         let r = a.resize(o.ptr, old, usize::MAX);
-        assert_eq!(r, o.ptr, "`n == old` satisfies `:1195`'s `n <= old`, so the arm is in place");
+        assert_eq!(r, o.ptr, "`n == old` satisfies `[c277]`'s `n <= old`, so the arm is in place");
         assert_eq!(
             a.state.size_of_alloc(r),
             old,
@@ -10730,13 +10730,13 @@ fn resize_at_exact_old_takes_the_in_place_arm_and_does_not_move() {
     }
 }
 
-/// A grow whose request is above the harden ceiling (`arena.rs:6566`, the port of `harden.hpp:73`): `push`
-/// refuses, `fresh.ptr` is null, and `:1212`-`:1213` must report the refusal without touching `p`. This is
+/// A grow whose request is above the harden ceiling ([arena_test-resize-at-exact-old-take-2], the port of [arena_test-resize-at-exact-old-take-2]): `push`
+/// refuses, `fresh.ptr` is null, and [arena_test-resize-at-exact-old-take-3] must report the refusal without touching `p`. This is
 /// the input the RESIZE round's `grow: null fresh unchecked` mutant lacked. Measured, not argued: the grant
 /// stays live (`size_of_alloc` still reports it, `present` still answers true), so dropping the null check
-/// would let `:1214` copy from `p` *to null* and take the `return fresh.ptr` path as if the grow were served.
+/// would let [arena_test-resize-at-exact-old-take-4] copy from `p` *to null* and take the `return fresh.ptr` path as if the grow were served.
 /// The mutant dies in BOTH profiles and never on an assertion in this test, so it reads KILLED-RUNTIME in
-/// each: dev aborts at `debug_assert!(fresh.len >= n)` (`:7201`), release SIGSEGVs (exit 139) at the copy,
+/// each: dev aborts at `debug_assert!(fresh.len >= n)` ([arena_test-resize-at-exact-old-take-5]), release SIGSEGVs (exit 139) at the copy
 /// because with the guard dropped `resize` is undefined before it returns. A `usize::MAX` request needs no
 /// exhaustion and no boot: `allocate` returns `Chunk::EMPTY` first, so "never entered" was simply false.
 #[test]
@@ -10748,13 +10748,13 @@ fn resize_grow_past_the_harden_ceiling_reports_null_and_leaves_the_grant() {
         let old = a.state.size_of_alloc(o.ptr);
         assert_eq!(old, FIB_UNIT, "fixture grant, measured in the geometry probe");
         field_fill(o.ptr, old, 83);
-        // `keep` is whatever it likes: the refusal happens at `:1212` before any copy bound is consulted.
+        // `keep` is whatever it likes: the refusal happens at [arena_test-resize-grow-past-the-har-1] before any copy bound is consulted.
         let r = a.resize(o.ptr, usize::MAX, usize::MAX);
         assert!(r.is_null(), "a request above `usize::MAX >> 1` is refused by the harden check");
         assert_eq!(
             a.state.size_of_alloc(o.ptr),
             old,
-            "the refusal leaves `p` owned by the caller (:1213)"
+            "the refusal leaves `p` owned by the caller ([c278])"
         );
         assert!(a.state.present(o.ptr), "and the block is still outstanding, not parked or freed");
         assert!(!a.gate.is_active(), "the refused grow returns with every scope it took released");
@@ -10765,10 +10765,10 @@ fn resize_grow_past_the_harden_ceiling_reports_null_and_leaves_the_grant() {
 }
 
 /// A grow by exactly one byte past a full-grant request. `push(FIB_UNIT)` reports the requested size
-/// (`resize_grow_with_default_keep_...` pins that at `:10684`), so `n = FIB_UNIT + 1` straddles a grant
+/// (`resize_grow_with_default_keep_...` pins that at [arena_test-resize-grow-past-the-har-2]), so `n = FIB_UNIT + 1` straddles a grant
 /// boundary: `push(n)` rounds to `2 * FIB_UNIT` while `push(n - 1)` would return the smaller exact grant,
 /// which is *shorter than the request*. The `grow: off-by-one request` mutant trips the copy-bound
-/// contract at `:7201` (`4096 >= 4097` is false). It is NOT profile-bound, which corrects an earlier draft
+/// contract at [arena_test-resize-grow-past-the-har-3] (`4096 >= 4097` is false). It is NOT profile-bound, which corrects an earlier draft
 /// here: measured in dev it dies on that `debug_assert!`, and in release on the `assert_eq!` below, because
 /// that one pins the exact grant. Had it read `granted >= n` the mutant would pass in release, since a
 /// 4096-byte block for a 4097-byte request is a case only an equality excludes. Pin the size, not the
@@ -10796,9 +10796,9 @@ fn resize_grow_by_one_past_a_full_grant_rounds_up_not_down() {
 
 /// wolf's review (`docs-sam/u10-review-sam.md`, OPEN QUESTIONS 2) asked for a native test that borrows, resizes
 /// mid-window, and observes `p` live. The literal shape does not compile, and that is the measured answer:
-/// `Owner` holds `&'g Gate` (`gate.rs:313`), so a test that acquires through `a.gate` and then calls
+/// `Owner` holds `&'g Gate` ([arena_test-resize-grow-by-one-past-1]), so a test that acquires through `a.gate` and then calls [arena_test-resize-grow-by-one-past--1]
 /// `a.resize(..)` gets E0502, `cannot borrow a as mutable because it is also borrowed as immutable` (hit
-/// verbatim when this file first carried that shape). The type system is why `:7186`'s `drop` exists, and the
+/// verbatim when this file first carried that shape). The type system is why [arena_test-resize-grow-by-one-past-2]'s `drop` exists, and the [arena_test-resize-grow-by-one-past--2]
 /// harness's `outer: guard held across push` compile-kill (E0499) is the same constraint inside the body. What
 /// *is* pinnable from outside is that every arm releases every scope it took and the public surface re-enters
 /// cleanly back-to-back, which is what this runs: null arm, grow, in-place shrink, zero free, one arena.
@@ -10808,23 +10808,23 @@ fn resize_leaves_no_owner_on_any_arm_and_reenters_cleanly() {
     let mut a = Arena::new();
     unsafe {
         assert!(!a.gate.is_active(), "fixture: no owner before the first call");
-        // The null arm is `:1188`'s plain allocation, which runs through push's own scope.
+        // The null arm is [arena_test-resize-leaves-no-owner-o-1]'s plain allocation, which runs through push's own scope.
         let q = a.resize(core::ptr::null_mut(), FIB_UNIT, 0);
         assert!(!q.is_null(), "resize(null, n) allocates");
         assert!(!a.gate.is_active(), "the null arm returns with push's scope unwound");
         let n1 = a.state.size_of_alloc(q);
         field_fill(q, n1, 71);
-        // A grow moves the block, and its tail `pop` at `:7219` must have taken and dropped its own token.
+        // A grow moves the block, and its tail `pop` at [arena_test-resize-leaves-no-owner-o-2] must have taken and dropped its own token.
         let g = a.resize(q, 3 * FIB_UNIT, usize::MAX);
         assert!(!g.is_null() && g != q, "the grow served and moved");
         assert!(!a.gate.is_active(), "the grow arm's tail release left no owner");
         assert_eq!(a.state.size_of_alloc(q), 0, "and released the original");
         field_check(g, n1, 71, "the prefix survived the consecutive resize");
-        // In place at a smaller size: the `:7172` arm keeps the token from `:7152` to its own return.
+        // In place at a smaller size: the [arena_test-resize-leaves-no-owner-o-3] arm keeps the token from [arena_test-resize-leaves-no-owner-o-3] to its own return.
         let s = a.resize(g, n1, usize::MAX);
         assert_eq!(s, g, "the shrink is in place");
-        assert!(!a.gate.is_active(), "the in-place arm unwinds the token it took at `:7152`");
-        // The zero arm takes a token and a `release`, then reports null (`:1193`-`:1194`).
+        assert!(!a.gate.is_active(), "the in-place arm unwinds the token it took at `[c279]`");
+        // The zero arm takes a token and a `release`, then reports null ([arena_test-resize-leaves-no-owner-o-4]).
         let f = a.resize(s, 0, 0);
         assert!(f.is_null(), "resize to zero frees");
         assert_eq!(a.state.size_of_alloc(g), 0, "and the block is gone");
@@ -10844,7 +10844,7 @@ fn resize_leaves_no_owner_on_any_arm_and_reenters_cleanly() {
 // so a test would only restate the source.
 // ---------------------------------------------------------------------------
 
-/// Kills `slot index sign dropped` (`arena.rs:5237`). `index` returns -1 for an address that is inside a
+/// Kills `slot index sign dropped` ([arena_test-resize-leaves-no-owner-o-5]). `index` returns -1 for an address that is inside a
 /// run's page span but not on a slot boundary; the `i < 0` conjunct is what stops that sentinel from
 /// becoming `usize::MAX` and indexing `has` past `live`. The unguarded mutant reaches `self.live[usize::MAX]`,
 /// which aborts on Rust's array bounds check. That check is **not** a `debug_assert!`: it is emitted in every
@@ -10873,9 +10873,9 @@ fn release_refuses_an_interior_offset_within_a_classed_run() {
     }
 }
 
-/// Kills `retire arm ignores frozen` (`arena.rs:5291`). A retiring direct is parked in the single
+/// Kills `retire arm ignores frozen` ([arena_test-release-refuses-an-inter-2]). A retiring direct is parked in the single
 /// `retired_direct` slot only when it is *not* frozen; the `!d.region.frozen` conjunct is what makes a frozen
-/// retiring direct fall through to the `:765` drop instead. The mutant drops that conjunct, so a frozen
+/// retiring direct fall through to the [arena_test-release-refuses-an-inter-3] drop instead. The mutant drops that conjunct, so a frozen
 /// retiring direct is parked when it should be released. `retired_direct` staying null is the witness.
 #[test]
 fn release_drops_a_frozen_retiring_direct_rather_than_parking_it() {
@@ -10889,7 +10889,7 @@ fn release_drops_a_frozen_retiring_direct_rather_than_parking_it() {
         assert!(st.release(c.ptr, c.len, true, None), "a retiring frozen direct is still accepted");
         assert!(
             st.retired_direct.is_none(),
-            "`:760`'s `!frozen` conjunct must keep a frozen direct out of the retired slot"
+            "`[c280]`'s `!frozen` conjunct must keep a frozen direct out of the retired slot"
         );
         assert!(
             st.mapped_bytes.load(Ordering::Relaxed) < before,
@@ -10898,7 +10898,7 @@ fn release_drops_a_frozen_retiring_direct_rather_than_parking_it() {
     }
 }
 
-/// Kills `cap bound dropped` (`arena.rs:5303`). A direct larger than 128 MiB is released to the tree rather
+/// Kills `cap bound dropped` ([arena_test-release-drops-a-frozen-r-1]). A direct larger than 128 MiB is released to the tree rather
 /// than cached, even though its `cache_bin` (27 for this size) is a perfectly valid bin: the `size > (128<<20)`
 /// disjunct is the only thing that fires. The mutant keeps just the frozen test, so an over-cap non-frozen
 /// direct would be left in `direct_cache`. Asserting the cache stays empty and the mapping was released pins
@@ -10909,7 +10909,7 @@ fn release_drops_an_over_cap_direct_instead_of_caching_it() {
     let _s = serialise();
     let mut st = ArenaState::new();
     unsafe {
-        let over = (128usize << 20) + 1_048_576; // 129 MiB, above the `:766` cap, bin 27 < DIRECT_CACHE_BINS
+        let over = (128usize << 20) + 1_048_576; // 129 MiB, above the `[c281]` cap, bin 27 < DIRECT_CACHE_BINS
         let c = st.dedicated(over);
         assert!(!c.ptr.is_null(), "a direct of this size must be granted");
         let d = &mut *direct_of(crate::region::lookup(c.ptr).cast_mut()).cast_mut();
@@ -10926,7 +10926,7 @@ fn release_drops_an_over_cap_direct_instead_of_caching_it() {
         assert!(st.release(c.ptr, c.len, false, None), "the free is accepted");
         assert!(
             st.direct_cache.iter().all(|x| x.is_none()),
-            "`:766`'s size cap dropped it rather than caching a 129 MiB direct"
+            "`[c282]`'s size cap dropped it rather than caching a 129 MiB direct"
         );
         assert!(
             st.mapped_bytes.load(Ordering::Relaxed) < before,
@@ -10935,7 +10935,7 @@ fn release_drops_an_over_cap_direct_instead_of_caching_it() {
     }
 }
 
-/// Kills `temporal key always class` (`arena.rs:5370`). For a classed run the temporal memo is keyed by class;
+/// Kills `temporal key always class` ([arena_test-release-drops-an-over-ca-1]). For a classed run the temporal memo is keyed by class;
 /// for an unclassed whole-grant run it is keyed by `FIB_CLASSES + node.rank`. The mutant collapses the key to
 /// `cls`, which is 0 for a whole grant, so it looks in (and would clear) the wrong bucket. Storing the memo in
 /// the rank band and a decoy in bucket 0, then requiring the rank-band entry to clear, separates the two: the
@@ -10961,7 +10961,7 @@ fn release_clears_an_unclassed_temporal_memo_by_its_rank_key() {
         assert_eq!(
             st.last_temporal[key],
             Chunk::EMPTY,
-            "`:777` keyed the unclassed run's memo by rank, and cleared it"
+            "`[c283]` keyed the unclassed run's memo by rank, and cleared it"
         );
         assert_ne!(
             st.last_temporal[0],
@@ -10972,7 +10972,7 @@ fn release_clears_an_unclassed_temporal_memo_by_its_rank_key() {
     }
 }
 
-/// Kills `quarantine frozen gate dropped` (`arena.rs:5514`). The tombstone quarantine only runs for an
+/// Kills `quarantine frozen gate dropped` ([arena_test-release-clears-an-unclas-1]). The tombstone quarantine only runs for an
 /// unfrozen window: `if quarantine && !frozen`. A frozen whole grant that asks to retire must therefore go
 /// straight back to the tree, not into `quarantined`. The mutant drops `!frozen`, so the run would be
 /// quarantined anyway. `quarantined[rank]` staying empty is the witness, and `retired_direct`/`parked` are
@@ -10988,7 +10988,7 @@ fn release_does_not_quarantine_a_frozen_retiring_whole_grant() {
         let vw = window_of(reg.as_ptr()).cast_mut();
         let rp = ArenaState::run_at(&mut *vw, ch.ptr).expect("the grant located a run");
         let rank = usize::from(rp.as_ref().rank);
-        // A real freeze untracks first (`discard_window` at `arena.rs:1739`-`:1741` calls `untrack_window`
+        // A real freeze untracks first (`discard_window` at [arena_test-release-does-not-quarant-1] calls `untrack_window`
         // before `frozen` is the steady state), which is what keeps `release_run`'s `tracked == !frozen`
         // debug_assert honest. Freezing a still-tracked window is not a reachable state.
         st.untrack_window(&mut *vw);
@@ -11000,16 +11000,16 @@ fn release_does_not_quarantine_a_frozen_retiring_whole_grant() {
         );
         assert!(
             st.quarantined[rank].is_none(),
-            "`:816`'s `!frozen` conjunct must keep a frozen run out of quarantine"
+            "`[c284]`'s `!frozen` conjunct must keep a frozen run out of quarantine"
         );
-        assert!(st.parked[rank].is_none(), "`:807`'s `!frozen` conjunct skipped parking too");
+        assert!(st.parked[rank].is_none(), "`[c285]`'s `!frozen` conjunct skipped parking too");
         drain_windows(&mut st);
     }
 }
 
-/// Kills `pop retire flag flipped` (`arena.rs:6968`). `pop` calls `release(..., retire = false, ...)`, so an
-/// ordinary whole grant is *parked* for reuse (`:807`), not quarantined. The mutant flips `pop` to retire, which
-/// would divert the grant to `quarantined` (`:815`). Reaching the fork needs a whole grant: `allocate` only
+/// Kills `pop retire flag flipped` ([arena_test-release-does-not-quarant-2]). `pop` calls `release(..., retire = false, ...)`, so an
+/// ordinary whole grant is *parked* for reuse ([arena_test-release-does-not-quarant-3]), not quarantined. The mutant flips `pop` to retire, which
+/// would divert the grant to `quarantined` ([arena_test-release-does-not-quarant-4]). Reaching the fork needs a whole grant: `allocate` only
 /// returns one for `FIB_UNIT <= n <= FIB_DIRECT_LIMIT`, so this uses `Arena::allocate(8192)` and checks the
 /// park-or-quarantine split from the public wrapper.
 #[test]
@@ -11028,7 +11028,7 @@ fn pop_parks_a_whole_grant_rather_than_quarantining_it() {
         assert!(a.pop(c.ptr, c.len), "`pop` accepts its own grant");
         assert!(
             a.state.parked[rank].is_some(),
-            "`pop`'s `retire = false` must take the `:807` park branch"
+            "`pop`'s `retire = false` must take the `[c286]` park branch"
         );
         assert!(
             a.state.quarantined[rank].is_none(),
@@ -11038,8 +11038,8 @@ fn pop_parks_a_whole_grant_rather_than_quarantining_it() {
     }
 }
 
-/// Kills `ts_pop retire flag flipped` (`arena.rs:7016`), the mirror of the previous test. `ts_pop` calls
-/// `release(..., retire = true, ...)`, so the same whole grant must be *quarantined* (`:815`), not parked. The
+/// Kills `ts_pop retire flag flipped` ([arena_test-pop-parks-a-whole-grant-1]), the mirror of the previous test. `ts_pop` calls [arena_test-pop-parks-a-whole-grant--1]
+/// `release(..., retire = true, ...)`, so the same whole grant must be *quarantined* ([arena_test-pop-parks-a-whole-grant-2]), not parked. The [arena_test-pop-parks-a-whole-grant--2]
 /// mutant drops the flag, which would park it. Asserting `quarantined[rank]` is set and `parked[rank]` is empty
 /// from the public wrapper separates the two spellings.
 #[test]
@@ -11057,7 +11057,7 @@ fn ts_pop_quarantines_a_whole_grant_rather_than_parking_it() {
         assert!(a.ts_pop(c.ptr, c.len), "`ts_pop` accepts its own grant");
         assert!(
             a.state.quarantined[rank].is_some(),
-            "`ts_pop`'s `retire = true` must take the `:815` quarantine branch"
+            "`ts_pop`'s `retire = true` must take the `[c287]` quarantine branch"
         );
         assert!(
             a.state.parked[rank].is_none(),

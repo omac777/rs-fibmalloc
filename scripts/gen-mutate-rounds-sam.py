@@ -313,9 +313,15 @@ def line_offsets(text):
 
 
 def rust_str(s):
-    """Emit a Rust string literal. Raw form for multi-line anchors, so the indentation stays readable."""
+    """Emit a Rust string literal. Raw form for multi-line anchors, so the indentation stays readable.
+
+    The delimiter is exactly three hashes by owner directive (23 Dec 2026): `r###" ... "###`, never `r"` or
+    `r#"`. Three is also what the catalogue's own anchors need, because the embedded Rust snippets carry `r"`
+    and `r#"` inside their text. A snippet that contained a three-hash closer would need more, which is why the
+    collision loop is kept rather than a bare constant.
+    """
     if "\n" in s:
-        hashes = "#"
+        hashes = "###"
         while f'"{hashes}' in s or f"{hashes}|" in s:
             hashes += "#"
         return f"r{hashes}\"{s}\"{hashes}"
