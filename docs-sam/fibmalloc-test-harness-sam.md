@@ -27,8 +27,9 @@ All counts measured on this board, not quoted from a log.
 | `fibmalloc-abi` | 0 (no test targets) | 0 |
 | doc tests | 0 | 0 |
 
-The library workspace is therefore **520 passed, 0 failed, 0 ignored in debug** across 13 test binaries plus two
-doc-test targets, and **518 in release**: 470 from `fibmalloc-core` and 50 from the facade.
+The library workspace is therefore ~~520 passed, 0 failed, 0 ignored in debug~~ **540 passed, 0 failed, 0 ignored in debug** across 13 test binaries plus two doc-test targets, and ~~518~~ **538 in release**: ~~470~~ **472** from `fibmalloc-core` and ~~50~~ **68** from the facade, measured 16:54Z at the current tree with `cargo test --workspace`.
+
+**[16:54Z, dromedary: that line was stamped 05:14Z and had gone stale in both of its numbers, which is why the figures are struck through rather than replaced silently. Only part of the movement belongs to row 5. The core figure rose by exactly 2, which accounts cleanly: `push_zeroed_commits_the_whole_grant_not_just_the_request` in `src/arena_test.rs` and `uc10_zeroed_grant_is_cleared_across_its_committed_extent` in `tests/uc_slice_test.rs`. The facade figure rose by 18, and row 5's UC-10 files are 7 tests of that (1 scenario + 6 matrix cases); the other 11 are not mine to attribute, so they are left unexplained rather than claimed. Also note the counts are of `test result:` summaries over 18 targets in the three-member workspace, so a reader who sums "13 binaries plus two doc-test targets" will not reach 540 by hand from the table above.]
 
 The 2-test release/debug difference is not a skip or a failure: `arena_test.rs` has exactly two
 `#[cfg(debug_assertions)]` tests (`window_of_rejects_a_direct_region` at `:7070`,

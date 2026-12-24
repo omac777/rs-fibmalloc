@@ -45,7 +45,7 @@ every number is checkable from its own row rather than from a feeling.
 | 2 | free it | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::pop`, `Allocator::dealloc`, `free`/`cfree` ABI, `Drop for Arena` | - |
 | 3 | grow a block, keep its bytes | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::resize`, `Allocator::realloc`, `realloc` ABI | - |
 | 4 | shrink a block in place | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::resize` in-place arm, public `realloc_in` (same-address arm), `realloc` ABI | - |
-| 5 | zeroed allocation (`calloc`) | ½ | ✓ | ✗ | ½ | **50** | `alloc_zeroed` (`write_bytes`, payload-all-zero asserted at the entry), `calloc` ABI reject-validates the multiply | zeroed-grant path at core, scenario-level UC, crust matrix across sizes |
+| 5 | zeroed allocation (`calloc`) | ✓ | ✓ | ✓ | ½ | **88** | `Arena::push_zeroed` core grant, `alloc_zeroed_in` route, `alloc_zeroed`/`Heap::alloc_zeroed` entries, `calloc` ABI; UC-10 scenario at core and facade, 6-case matrix, 5 Rust sweeps | miri kill for the surviving null-guard mutant, release/asm tier |
 | 6 | aligned allocation (5 C entry points) | ✓ | ✓ | ½ | ½ | **75** | `Allocator::alloc` with a layout (grant arithmetic at `grant_bytes`/`tag`), five ABI entry points with validation | scenario-level UC, crust mutation sweep |
 | 7 | ask how much the heap holds (`musage`) | ✓ | ✓ | ½ | ½ | **75** | `ArenaState` queries, `Allocator::total_usage`/`available_buffer`, `malloc_usable_size` ABI | full `heap_usage` parity, `mallinfo`-form entry, read proof |
 | 8 | pre-warm a worker before a hot loop | ½ | ✓ | ½ | ✗ | **50** | `Arena::boot`, `Heap::boot`; the process `Allocator` deliberately maps nothing until first use | byte budget, per-class demand |

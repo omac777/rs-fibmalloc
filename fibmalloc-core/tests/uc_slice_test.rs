@@ -371,3 +371,83 @@ fn uc09_arena_teardown_returns_its_memory() {
     assert!(d.boot(), "UC-09: a fresh arena still boots after the handback");
     assert_eq!(d.allocate(FIB_UNIT).ptr, freed, "UC-09: Drop released the range, so it is reused");
 }
+
+/// UC-10 - *a zeroed grant arrives cleared across the extent the arena committed.*
+///
+/// Scenario source: `is_zeroed.cpp:24-38` (recycled grant read back all-zero, byte by byte) and
+/// `abi/standalone.c:13-14` (`calloc(32, 1)` with `p[31] == 0`), which is the shape of the promise: an object
+/// array, not one byte.
+/// Requirement rows: P4, UC-10, API-C02-adjacent (`push_zeroed`).
+///
+/// Altitude, stated because it is the whole reason this test exists: the level-0 file enters at `Arena`, and
+/// `fibmalloc/tests/uc10_calloc_sam.rs` enters at the facade `Allocator::alloc_zeroed`. Per the dashboard rule
+/// (README: `S` is a level-0 scenario here; a facade test proves an entry, which is `E`), the promise is only
+/// credited as a scenario when something runs it at core. So this is the core half: `Arena::push_zeroed`, no
+/// facade, no ABI, no `GlobalAlloc`.
+///
+/// Substitution, the same one UC-01..UC-09 make: upstream's `calloc` resolves the calling worker's arena through
+/// a thread-local boot hook. That layer is not ported (`D2` is unratified), so the scenario enters at the arena
+/// the C++ call bottoms out in. What it does *not* substitute away is the interesting part of the promise:
+/// upstream zeroes `mem.len` (`micron::bzero(mem.ptr, mem.len)`), not the requested size, so the extent asserted
+/// below is the grant the arena committed, which is wider than what was asked.
+///
+/// The width is deliberate rather than incidental. A request below a page cannot separate "clear the grant" from
+/// "clear one page", because the two are the same expression at that size, and that is exactly the gap that made
+/// two width mutants survive a core-unit battery. Here the grant is measured above `4096`, so a short clear
+/// leaves a byte that this test reads.
+#[test]
+fn uc10_zeroed_grant_is_cleared_across_its_committed_extent() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    assert!(a.boot(), "UC-10: booted, so a null grant would be a refusal not an absence");
+
+    // 1. Take and dirty an extent, then hand it back, so the next grant is recycled memory and not a page the
+    //    OS happened to deliver as zeros. This is the half of `is_zeroed.cpp` that a fresh allocation cannot test.
+    //
+    // The request is deliberately *not* a rung size. Measured: `push_zeroed(8192)` commits exactly 8192, so a
+    // request that lands on the Fibonacci ladder has no extent past it, and the byte-width claim below would have
+    // no subject. 5000 sits between rungs, so the committed grant is wider than what was asked.
+    let n = 5_000;
+    let first = a.push_zeroed(n);
+    assert!(!first.ptr.is_null(), "UC-10: a legitimate zeroed request must not fail in a booted arena");
+    assert!(
+        first.len > n,
+        "UC-10: this scenario needs a grant wider than the request to test the grant-width claim; measured {} for request {n}",
+        first.len
+    );
+    assert!(
+        first.len > 4096,
+        "UC-10: and above a page, or a one-page clear is indistinguishable from a whole-grant clear; measured {}",
+        first.len
+    );
+    unsafe { core::ptr::write_bytes(first.ptr, 0xA5, first.len) };
+    assert!(a.pop(first.ptr, 0), "UC-10: the owner accepts its own grant back");
+
+    // 2. Ask again. Reuse is what makes the zeroing load-bearing: without it the recycled extent comes back filthy.
+    let again = a.push_zeroed(n);
+    assert_eq!(again.ptr, first.ptr, "UC-10: expected the freed extent back, not a fresh one");
+    assert_eq!(again.len, first.len, "UC-10: and the same committed extent");
+    let bytes = unsafe { core::slice::from_raw_parts(again.ptr, again.len) };
+    let dirty = bytes.iter().filter(|&&b| b != 0).count();
+    assert_eq!(
+        dirty,
+        0,
+        "UC-10: {dirty} of {} committed bytes survived as non-zero",
+        again.len
+    );
+    // Tail past the request, which is the part a request-width clear would leave dirty. Safe to index because
+    // the assertion above pins `len > n`.
+    assert_eq!(bytes[again.len - 1], 0, "UC-10: last committed byte not cleared");
+    assert_eq!(bytes[n], 0, "UC-10: first byte past the request not cleared");
+
+    // 3. Writability: a zeroed grant is still a grant.
+    unsafe { core::ptr::write_bytes(again.ptr, 0x5C, again.len) };
+    assert_eq!(unsafe { *again.ptr }, 0x5C, "UC-10: the cleared extent is writable");
+    assert!(a.pop(again.ptr, 0), "UC-10: and freeable");
+
+    // 4. The documented degenerate answers, at core. `push(0)` falls through to `allocate(0)` and the empty
+    //    chunk, so a zero request is the empty chunk rather than an error (`arena.rs:7521`-`:7524`).
+    let z = a.push_zeroed(0);
+    assert!(z.ptr.is_null() && z.len == 0, "UC-10: `push_zeroed(0)` is the empty chunk");
+    assert!(!a.gate.is_active(), "UC-10: no path here leaks the owner scope");
+}
