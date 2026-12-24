@@ -15,33 +15,61 @@ All counts measured on this board, not quoted from a log.
 
 | Target | release | debug |
 |---|---|---|
-| `fibmalloc-core` unit tests | 396 passed, 0 failed | 398 passed, 0 failed |
+| `fibmalloc-core` unit tests | 420 passed, 0 failed | 422 passed, 0 failed |
 | `tests/gate_test.rs` | 11 passed, 0 failed | 11 passed, 0 failed |
 | `tests/mpsc_test.rs` | 11 passed, 0 failed | 11 passed, 0 failed |
+| `tests/resize_exhaustion_sam.rs` | 1 passed, 0 failed | 1 passed, 0 failed |
+| `tests/uc01_sizes_test.rs` | 7 passed, 0 failed | 7 passed, 0 failed |
+| `tests/uc02_realloc_test.rs` | 9 passed, 0 failed | 9 passed, 0 failed |
+| `tests/uc_slice_test.rs` | 9 passed, 0 failed | 9 passed, 0 failed |
+| `fibmalloc` (facade) unit tests | 21 passed, 0 failed | 21 passed, 0 failed |
+| facade `tests/` (5 binaries) | 29 passed, 0 failed | 29 passed, 0 failed |
+| `fibmalloc-abi` | 0 (no test targets) | 0 |
 | doc tests | 0 | 0 |
 
-The 2-test release/debug difference is not a skip or a failure: `arena_test.rs` has exactly two
-`#[cfg(debug_assertions)]` tests (`window_of_rejects_a_direct_region`, `direct_of_rejects_a_window_region`)
-that assert the narrowing guards panic on a mismatched region tag. Those guards compile away in release, so
-the tests cannot pass there. 398 `#[test]` attributes in `fibmalloc-core/src` name real tests; a 399th grep
-hit at `arena.rs:7036` is prose about the convention, not a test, and the release binary runs 396 of them (the
-remaining two are the debug-only narrowing tests above).
-Running the same suite with the `run-batch` feature gives 390 passed, 0 failed in release and 392 passed, 0 failed
-in debug. The 6-test drop is compile-time, not failure: six tests carry `#[cfg(not(feature = "run-batch"))]`
-because they assert the default LIFO magazine (`arena_test.rs:7777`, `:7803`, `:7856`, `:7891`, `:7921`) or that
-batching is off (`runs_test.rs:576`), and the feature selects the bitmap specialisation instead. The fifth arena
-name is `take_slot_refuses_a_run_that_has_no_vacancy`: its setup drains a run by repeated `take_slot` calls, and
-under `run-batch` the first call adopts the whole word into the magazine (`runs.rs:792`) and clears the run's bitmap,
-so the loop exhausts the bitmap with slots still cached and the assert fires as setup, not as the refusal it means
-to observe; `batch_refill_adopts_a_whole_word_only_when_empty` (`runs_test.rs:450`) covers that adoption instead.
-`-- --list` confirms the drop: 398 names in the default debug build, 392 there, none added.
+The library workspace is therefore **520 passed, 0 failed, 0 ignored in debug** across 13 test binaries plus two
+doc-test targets, and **518 in release**: 470 from `fibmalloc-core` and 50 from the facade.
 
-The seven Rust gate suites live in the workspace repository, not here, and all pass against this commit:
-`citation_gate_sam` 27 passed / 1 ignored, `bare_gate_sam` 38, `disasm_gate_sam` 13, `topology_gate_sam` 16,
-`mutate_gate_sam` 82, `quote_gate_sam` 60, `runner_gate_sam` 27 - 263 passed, 0 failed, 1 ignored. The library
-workspace runs 420 in debug (398 + 11 + 11) and 418 in release (396 + 11 + 11), so a run across both repos
-is 683 passed, 0 failed, 1 ignored in debug and 681 in release; the two integration binaries and the gate
-suites are 11, 11 and 263 in either profile, so the whole gap is the lib target's 2 cfg-gated tests.
+The 2-test release/debug difference is not a skip or a failure: `arena_test.rs` has exactly two
+`#[cfg(debug_assertions)]` tests (`window_of_rejects_a_direct_region` at `:7070`,
+`direct_of_rejects_a_window_region` at `:7088`) that assert the narrowing guards panic on a mismatched region tag.
+Those guards compile away in release, so the tests cannot pass there. 422 `#[test]` attributes in
+`fibmalloc-core/src` name real tests and `-- --list` reports exactly 422 names in debug; a 423rd grep hit at
+`arena.rs:7240` is prose about the convention, not a test.
+Running the same suite with the `run-batch` feature gives 414 in release and 416 in debug. The 6-test drop is
+compile-time, not failure: six tests carry `#[cfg(not(feature = "run-batch"))]` because they assert the default LIFO
+magazine or that batching is off - `small_grants_the_first_slot_of_a_new_run_and_lists_it` (`arena_test.rs:7786`),
+`take_slot_hands_out_every_slot_and_unlinks_the_run_when_none_remain` (`:7812`),
+`take_slot_refuses_a_run_that_has_no_vacancy` (`:7864`),
+`cache_slot_returns_a_slot_to_its_run_without_touching_the_window` (`:7900`),
+`cache_slot_purges_a_trimming_window_the_free_empties` (`:7930`), and `batching_is_off_in_the_default_profile`
+(`runs_test.rs:578`). The feature selects the bitmap specialisation instead. `take_slot_refuses_a_run_that_has_no_vacancy`
+needs the separate note: its setup drains a run by repeated `take_slot` calls, and under `run-batch` the first call
+adopts the whole word into the magazine (`runs.rs:792`) and clears the run's bitmap, so the loop exhausts the bitmap
+with slots still cached and the assert fires as setup, not as the refusal it means to observe;
+`batch_refill_adopts_a_whole_word_only_when_empty` (`runs_test.rs:452`) covers that adoption instead.
+`-- --list` confirms the drop: 422 names in the default debug build, 416 there, none added (measured as a set
+difference, not inferred from the count).
+
+The eleven Rust gate suites live in the workspace repository, not here, and all pass against the commit this
+version of the file was measured on: `bare_gate_sam` 39, `citation_gate_sam` 36 passed / 1 ignored,
+`disasm_gate_sam` 13, `topology_gate_sam` 16, `mutate_gate_sam` 90, `mutate_alloc_sam` 7, `mutate_free_sam` 11,
+`mutate_resize_sam` 8, `quote_gate_sam` 86 passed / 1 ignored, `register_gate_sam` 15, `runner_gate_sam` 27 -
+**348 passed, 0 failed, 2 ignored**, identical in debug and in release (both profiles list the same 37 citation
+test names). With the tooling crate's own 13 unit tests and `fib-fast-sam`'s 3, that crate is **364 in either
+profile**. `-- --list` in each profile is the check, not a count comparison: the suite totals do not move with
+opt-level because none of these tests are `cfg`-gated on it.
+
+The gate runner prints **363** for the same crate. The missing test is `gate_drift_against_head_sam`, excluded by
+the runner at `run-gates-sam.sh:783`, and its own comment gives the reason: that test compares every cited line in
+the working tree against its blob at `HEAD`, so it fails on any uncommitted edit that moves a cited line, which is
+the ordinary state of a lane mid-repair. Making it fatal would mean the gate that validates an edit can only be
+passed by committing the edit first. It is not a weak test and should be run explicitly before committing, where
+`HEAD` equals the tree and it compares every coordinate instead of none. So 363 (runner, drift excluded) and 364
+(drift included) are both correct and do not contradict each other.
+
+A run across both repos is therefore **884 passed, 0 failed, 2 ignored in debug** and **882 in release**.
+
 ## Gates
 
 ```sh
