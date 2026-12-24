@@ -894,10 +894,10 @@ pub fn fetch_in(arena: &mut Arena, size: usize) -> Chunk {
 /// exception-throwing one, and its `dealloc_in` has no way to report a refusal at all, so a `bool` is
 /// the honest Rust form: a bad pointer is an ordinary failure a caller can branch on.
 ///
-/// A null pointer reports false rather than being the no-op upstream's own `ts_pop` would give it.
-/// Upstream has to write `p && release(...)` because it cannot express the check any other way, and
-/// `retire` then tests `!ptr` first and returns quietly ([facade-lib-retire-in-1]); here the `ts_pop`
-/// null arm is pinned as a refusal, so `retire_in` keeps that order and returns before it.
+/// A null pointer answers false, which is what upstream's own `ts_pop` answers for null, since it is
+/// written `p && release(...)` ([facade-lib-retire-in-2]). Upstream's `retire` never reaches that
+/// answer, because it tests `!ptr` first and returns quietly ([facade-lib-retire-in-1]). This function
+/// keeps the observable form: a caller asking about null is told no, rather than being left to infer it.
 ///
 /// # Deviations
 ///
