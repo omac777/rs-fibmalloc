@@ -307,6 +307,54 @@ pub fn alloc_in(arena: &mut Arena, layout: Layout) -> *mut u8 {
     tag(c.ptr, layout)
 }
 
+/// One zeroed grant request against `arena`, the [`alloc_in`] shape that asks the core to
+/// do the clearing.
+///
+/// The two `alloc_zeroed` entries below used to allocate and then zero `layout.size()`
+/// bytes here, which is the wrong altitude: nothing at this level knows how many bytes the
+/// arena actually committed, so the pass could not reach them even in principle. Upstream
+/// has the zeroing read the chunk it was handed instead ([arena-push-zeroed-2]), grant
+/// length rather than request length, and that is the difference this reproduces. Reuse is
+/// where it matters: a first-touch page arrives zeroed by the OS and hides a short pass, a
+/// recycled block does not.
+///
+/// The tag is written after the grant comes back clean, so the header word below the
+/// payload is the only byte of the grant that is not zero when this returns, and it is not
+/// part of what the caller may read.
+#[must_use]
+pub fn alloc_zeroed_in(arena: &mut Arena, layout: Layout) -> *mut u8 {
+    if layout.size() == 0 {
+        // The `GlobalAlloc` contract, exactly as [`alloc_in`] takes it: a dangling pointer
+        // and no arena call. Upstream's `salloc` answers `nullptr` for a zero size instead
+        // ([arena-push-zeroed-4]), which is the C shape, not the Rust one.
+        return dangling(layout);
+    }
+    let Some(need) = grant_bytes(layout.size(), layout.align()) else {
+        return core::ptr::null_mut();
+    };
+    // The whole grant is zeroed inside the core, by `Arena::push_zeroed`. `c.len` is the
+    // committed length, which can exceed `need`: `push` reports the run's capacity, see
+    // [arena-push-7]. Zeroing `need` instead would be the bug this exists to fix.
+    let c: Chunk = arena.push_zeroed(need);
+    if c.ptr.is_null() {
+        // Upstream tests the grant for null after the sentinel ([arena-push-zeroed-4]), and
+        // this port has no sentinel arm, so one test here covers both.
+        return core::ptr::null_mut();
+    }
+    debug_assert!(
+        c.len >= need,
+        "fibmalloc: push_zeroed granted {} bytes for a {} byte request",
+        c.len,
+        need
+    );
+    debug_assert!(
+        (c.ptr as usize).is_multiple_of(TAG_SIZE),
+        "fibmalloc: grant {:p} cannot hold a tag",
+        c.ptr
+    );
+    tag(c.ptr, layout)
+}
+
 /// Return a block to `arena`, given its usable pointer.
 ///
 /// The extent comes from the arena's own metadata rather than the caller's word for it, which is the
@@ -551,15 +599,12 @@ impl Allocator {
     }
 
     /// Allocate `layout` and zero the payload.
+    ///
+    /// The clearing is the core's, over the whole committed grant, not a `memset` of the
+    /// requested size after the fact. See [`alloc_zeroed_in`].
     #[must_use]
     pub fn alloc_zeroed(layout: Layout) -> *mut u8 {
-        let p = Self::alloc(layout);
-        if !p.is_null() && layout.size() != 0 {
-            // SAFETY: `alloc_in` returned a live block with `layout.size()` writable bytes at `p`, and the
-            // header sits below `p`, so zeroing exactly `size` bytes cannot clobber it.
-            unsafe { core::ptr::write_bytes(p, 0, layout.size()) };
-        }
-        p
+        Self::with_arena(|arena| alloc_zeroed_in(arena, layout))
     }
 
     /// Free a block obtained from the process arena.
@@ -726,19 +771,9 @@ impl Heap {
         NonNull::new(alloc_in(&mut self.arena, layout)).ok_or(AllocationError { layout })
     }
 
-    /// Allocate and zero.
+    /// Allocate and zero, through the core's zeroed grant.
     pub fn alloc_zeroed(&mut self, layout: Layout) -> Result<NonNull<u8>, AllocationError> {
-        let p = alloc_in(&mut self.arena, layout);
-        match NonNull::new(p) {
-            Some(np) => {
-                if layout.size() != 0 {
-                    // SAFETY: a live block of `layout.size()` writable bytes, with the header below `p`.
-                    unsafe { core::ptr::write_bytes(np.as_ptr(), 0, layout.size()) };
-                }
-                Ok(np)
-            }
-            None => Err(AllocationError { layout }),
-        }
+        NonNull::new(alloc_zeroed_in(&mut self.arena, layout)).ok_or(AllocationError { layout })
     }
 
     /// Free a block this heap granted.
@@ -978,6 +1013,48 @@ mod tests {
             Allocator::dealloc(p);
             Allocator::dealloc(q);
         };
+    }
+
+    /// Row 5: the clearing is the core's, and it covers the committed grant.
+    ///
+    /// Measured on this target: a 4096-byte request takes an 8184-byte usable
+    /// grant, and after that block is freed a 5500-byte request is handed the
+    /// same block again (`usable_size` 8184). So 2684 bytes of committed memory
+    /// sit past the request. A facade that allocates and then zeroes
+    /// `layout.size()` leaves those bytes dirty; `Arena::push_zeroed` does not,
+    /// because it is the only place that can see the grant length. The fill is
+    /// what makes this a test rather than a tautology - a first-touch page would
+    /// read back zero either way.
+    #[test]
+    fn alloc_zeroed_clears_the_whole_grant_not_just_the_request() {
+        let held = Layout::from_size_align(4096, 8).unwrap();
+        let asked = Layout::from_size_align(5500, 8).unwrap();
+        let mut h = Heap::new();
+
+        let first = h.alloc(held).unwrap();
+        let first_len = h.usable_size(first.as_ptr());
+        assert_eq!(first_len, 8184, "measured: a 4096 request grants 8184");
+        // SAFETY: `first_len` is this block's usable extent.
+        unsafe { core::ptr::write_bytes(first.as_ptr(), 0xA5, first_len) };
+        // SAFETY: `first` is live, owned, and not yet freed.
+        unsafe { h.dealloc(first) };
+
+        let again = h.alloc_zeroed(asked).unwrap();
+        let again_len = h.usable_size(again.as_ptr());
+        assert_eq!(again.as_ptr(), first.as_ptr(), "the freed block came back");
+        assert_eq!(again_len, 8184, "with the same grant, not 5500");
+
+        // SAFETY: `again_len` is this block's usable extent.
+        let tail = unsafe {
+            core::slice::from_raw_parts(again.as_ptr().add(asked.size()), again_len - asked.size())
+        };
+        assert!(
+            tail.iter().all(|&b| b == 0),
+            "{} committed bytes past the request stayed dirty",
+            tail.iter().filter(|&&b| b != 0).count()
+        );
+        // SAFETY: `again` is live and owned.
+        unsafe { h.dealloc(again) };
     }
 
     #[test]
