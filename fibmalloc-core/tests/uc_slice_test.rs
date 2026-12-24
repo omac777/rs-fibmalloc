@@ -28,11 +28,11 @@
 //! internal one: a process-wide mutex guard every test holds for its whole body. It costs parallelism and
 //! buys determinism, which is the right trade in a suite whose point is provable claims.
 //!
-//! # Cleanup, and the hole it papers over
+//! # Cleanup, and what it now guarantees
 //!
-//! There is no `Drop for Arena` (U11/U12 not landed), so each test leaks its windows at scope end. That is
-//! what the C++ `fib/teardown.cpp` exercises and we cannot yet exercise; UC-09 records the promise as a known
-//! gap rather than testing something weaker and calling it coverage.
+//! `Arena` implements `Drop`, which calls `Arena::teardown`, so an arena leaving scope releases its windows,
+//! dedicated ranges, spare, standby, and idle descriptors instead of leaking them. UC-09 tests the promise
+//! from both sides: the arena's own ledger reaching zero, and a fresh arena re-acquiring the same address.
 
 use fibmalloc_core::arena::Arena;
 use fibmalloc_core::config::FIB_UNIT;
@@ -331,40 +331,43 @@ fn uc08_churn_alloc_and_free_without_aliasing() {
 ///
 /// Scenario source: `tests/fib/teardown.cpp` (destroy an arena after use), `tests/leak.cpp`, and the C++
 /// destructor `~__arena()` which opens with `__remote_drain()` (`arena.hpp:866`).
-/// Requirement rows: API-C07 (memory returned to the OS is provably unused), API-C08 (cross-thread free).
+/// Requirement rows: API-C07 (memory returned to the OS is provably unused). API-C08 (cross-thread free)
+/// stays out of reach: U12's remote drain is not ported, which is why `teardown` asserts `pending == 0`.
 ///
-/// **Recorded as a gap, not tested.** There is no `Drop for Arena`, `remote_drain`/`consume`/`drain_inbox`
-/// are U12 (0 of 8 names landed), and `freeze`/`reset_page` are U11. The only honest assertion available
-/// today is the negative one the README already makes: no teardown path exists, so a caller cannot return an
-/// arena's memory at all. Writing a test that "passes" by draining internals through `#[doc(hidden)]` hooks
-/// would be exactly the weak-test failure this project has been correcting, so it is a `#[ignore]`d stub that
-/// names its unblocking condition instead.
+/// Two halves, because the promise has two parts. The first calls `Arena::teardown` and reads the ledger
+/// back: zero mapped bytes and every list empty is the only way to see a destructor's work from inside the
+/// process, which is why the body is a method and not just a `Drop` impl. The second lets an arena leave
+/// scope with no explicit call and shows a fresh arena re-acquires the same address, which is the proof
+/// that `Drop` runs on its own. `needs_drop` is asserted first so that removing the impl again fails by
+/// name instead of as a confusing address mismatch, replacing the deleted absence-sentinel with its dual.
+/// The repeated `teardown()` call is not redundancy: an explicit call followed by scope exit happens in
+/// real use, so the second pass must be a no-op rather than a double unmap of one range.
 #[test]
-#[ignore = "blocked on U11 (freeze/reset_page) and U12 (remote drain); see uc09_gap_arena_has_no_destructor"]
 fn uc09_arena_teardown_returns_its_memory() {
-    // On unblock: allocate a known footprint, drop the Arena, assert the mapping is gone and that a fresh
-    // arena can re-acquire the same VA range. Two-sided, like the C++ teardown test.
     let _s = serialise();
+    assert!(core::mem::needs_drop::<Arena>(), "UC-09: scope-exit handback needs a destructor");
     let mut a = Arena::new();
     assert!(a.boot(), "UC-09: the teardown scenario needs a footprint to release");
-    let before = a.state.total_usage();
-    assert!(before > 0, "UC-09: a booted arena reports committed bytes");
-    // `drop(a)` is deliberately absent here while `Arena: !Drop`: it would be a no-op, and clippy says so.
-    // `uc09_gap_arena_has_no_destructor` below asserts the absence instead, and fails when it changes.
-    // (the unmapping assertion itself needs the mmap probe from C-06 / H-12)
-}
-
-/// **UC-09 gap sentinel, and it runs.** The scenario above cannot assert the mapping disappears, because
-/// `Arena` does not implement `Drop` — there is no destructor to return memory, so no drop statement belongs
-/// in the ignored test either. Asserting the *absence* is stronger than a comment claiming it: the moment
-/// U11/U12 land `Drop` and this flips, this test fails and forces the real scenario above to be un-ignored.
-/// Negative space, made testable.
-#[test]
-fn uc09_gap_arena_has_no_destructor() {
-    let _s = serialise();
-    assert!(
-        !core::mem::needs_drop::<Arena>(),
-        "Arena grew a destructor: UC-09 teardown now exists, so un-ignore \
-         uc09_arena_teardown_returns_its_memory and delete this sentinel"
-    );
+    let c = a.allocate(FIB_UNIT);
+    assert!(!c.ptr.is_null(), "UC-09: and a grant taken from it");
+    assert!(a.state.total_usage() > 0, "UC-09: a booted arena reports committed bytes");
+    a.teardown();
+    assert_eq!(a.state.total_usage(), 0, "UC-09: every mapped byte is handed back");
+    assert!(a.state.windows.is_none(), "UC-09: no window survives teardown");
+    assert!(a.state.large.is_none(), "UC-09: no dedicated range survives");
+    assert!(a.state.standby.is_none(), "UC-09: no half-prepared window survives");
+    assert!(a.state.idle_window.is_none(), "UC-09: idle descriptors are unmapped, not parked");
+    assert!(a.state.idle_direct.is_none(), "UC-09: and the dedicated idle list too");
+    assert!(a.state.spare.base.is_null(), "UC-09: the spare is released, not retained");
+    a.teardown();
+    assert_eq!(a.state.total_usage(), 0, "UC-09: a second pass must not double-free");
+    // The `Drop` half: no explicit call, and a later arena must land on the same address.
+    let freed = {
+        let mut b = Arena::new();
+        assert!(b.boot(), "UC-09: the dropped arena needs a footprint");
+        b.allocate(FIB_UNIT).ptr
+    };
+    let mut d = Arena::new();
+    assert!(d.boot(), "UC-09: a fresh arena still boots after the handback");
+    assert_eq!(d.allocate(FIB_UNIT).ptr, freed, "UC-09: Drop released the range, so it is reused");
 }

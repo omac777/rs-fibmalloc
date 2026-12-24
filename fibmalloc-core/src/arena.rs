@@ -6363,7 +6363,7 @@ impl Default for ArenaState {
 ///
 /// The C++ destructor ([arena-default-14]) needs the gate. It calls `__release_spare()` at [arena-default-14], whose body is
 /// `if constexpr ( hot_enabled ) { __fib_gate::owner access{ __gate }; drop_spare(); }` ([arena-default-15]). So U7
-/// must write `impl Drop for Arena` - which can reach both `self.gate` and `self.state` - and must **not** push
+/// wrote `impl Drop for Arena`, which reaches both `self.gate` and `self.state`, and it must **not** push
 /// the logic onto `ArenaState`, which has no path to the gate and therefore could not open the owner scope
 /// `drop_spare` requires. Flagged now because "move the destructor to the type that owns the data" is exactly
 /// the natural-looking refactor that breaks it.
@@ -6627,8 +6627,8 @@ impl Arena {
     /// destructor, and it applies here too.
     ///
     /// Upstream's callers are the destructor ([arena-allocate-17]) and the gate-release path ([arena-allocate-17], inside
-    /// `__release_worker_cache`). Neither is ported yet: the destructor is `impl Drop for Arena` and
-    /// `__release_worker_cache` calls `sync_remote` (U12). So this is the leaf, waiting on its two callers.
+    /// `__release_worker_cache`). The destructor is ported now, so the first caller is live: `Arena::teardown`,
+    /// reached from `impl Drop for Arena`. Only `__release_worker_cache` is unported, because `sync_remote` is U12.
     pub fn release_spare(&mut self) {
         // [arena-release-spare-1]. `HOT_ENABLED` is asserted true ([arena-release-spare-1]), so this arm is live and the const test is
         // the faithful spelling of upstream's `if constexpr` rather than a runtime branch.
@@ -7380,3 +7380,126 @@ const _: () = {
 #[cfg(test)]
 #[path = "arena_test.rs"]
 mod arena_test;
+
+/// Hand every mapping back: `~__arena()`'s body, on a method instead of only in the destructor.
+///
+/// The split from `Drop` exists for testability, not style. A destructor cannot be observed - after `drop(a)`
+/// there is no `a` left to query - so a scenario test could only assert about the *process*, which makes the
+/// claim "the arena gave its memory back" unfalsifiable at exactly the altitude the promise lives at. On a
+/// method the same test asserts the ledger reached zero and every list is empty, then runs a second pass to
+/// show a later `Drop` on the same arena is inert. `Drop` below is the one-line caller.
+///
+/// Upstream declares the destructor defaulted as a *class* (`__arena() = default;` next to the deleted copy
+/// and move ctors) and relies on members destructing in declaration order, with the list walks done by
+/// hand in `~__arena()`: drain remote, then discard the live windows, release the spare, drop the dedicated
+/// ranges, unback-and-unmap the standby, then unmap the idle descriptor lists. The same order is reproduced
+/// here, and the order is a dependency rather than a stylistic choice, because `discard_window` does not
+/// free the descriptor it retires: it pushes the window onto `idle_window` (`recycle` aside, which needs a
+/// null `spare`). So the live-list walks have to run first to populate the idle lists, and only then can the
+/// idle lists free the descriptors. Reversing the two loops leaks every window descriptor.
+///
+/// Two differences from upstream, both deliberate, both checked rather than assumed:
+///
+/// - **No remote drain.** The first statement of `~__arena()` is `while ( __remote_drain() ) {}`, which
+///   belongs to U12 and is not ported - `inbox` has no call sites outside construction, so nothing can have
+///   pushed a foreign block. Upstream's `__remote_drain` reads `pending`, and `pending` is the arena's own
+///   cross-thread count, so `pending == 0` is the check that turns "the drain is missing" from a silent hole
+///   into a loud one: if U12 ever wires `__remote_push` up, an arena dropped with a non-empty inbox panics
+///   here instead of quietly leaking a foreign block into a freed range.
+/// - **Descriptors are unmapped, not freed through the allocator.** `region::map` is anonymous `mmap`, and
+///   the metadata mappings deliberately sit outside the VA reservation, so `region::unmap` (which guards
+///   null and zero) is the matching release. Passing `size_of::<Window>()` matches upstream's
+///   `__fib_unmap(w, sizeof(*w))`.
+///
+/// # Soundness
+///
+/// `Drop::drop` receives `&mut Arena`, so both fields are reachable mutably and `self.state` needs no
+/// interior mutability; the gate is taken for `release_spare` exactly as upstream's
+/// `__fib_gate::owner access{ __gate }` does, and `Gate::acquire` takes `&self`, so it is callable here.
+/// A destructor must not panic in normal use, and none of the calls below panic on well-formed state:
+/// `discard_window`, `drop_direct` and `release_spare` are all plain list surgery plus syscalls, and the
+/// `debug_assert!`s inside them check invariants this path establishes itself. The assert above is a
+/// debug-only guard on a state no ported code can produce.
+///
+/// Dropping does not make previously handed-out pointers dangle by accident: the contract stays what the
+/// facade documents, that every pointer must be freed before the arena is dropped. What changes is that a
+/// caller who *does* keep that contract now gets the memory back instead of a permanent leak, which is the
+/// promise row 9 and UC-09 record.
+impl Arena {
+    /// Release every window, dedicated range, spare, standby, and idle descriptor this arena owns.
+    pub fn teardown(&mut self) {
+        // U12 precondition, asserted so that landing `__remote_push` cannot silently widen the hole.
+        debug_assert_eq!(
+            self.state.pending.load(Ordering::Relaxed),
+            0,
+            "Arena::drop: a foreign free is queued but __remote_drain is not ported (U12); \
+             drain the inbox before dropping this arena"
+        );
+
+        // [arena-default-14] `while ( windows ) discard_window(*windows);`. `discard_window` writes the head
+        // itself (its `None => self.windows = w.next` arm), so re-reading `self.state.windows` each round is
+        // both faithful and terminating; the loop is written as `while let` rather than `while` + unwrap to
+        // avoid a `Debug` bound on `Window`.
+        while let Some(mut w) = self.state.windows {
+            // SAFETY: `w` is the head of this arena's own `windows` list, so it is a live window this arena
+            // linked, and this is the owner thread (we hold `&mut Arena`). `recycle` is false because a
+            // dropping arena must not retain backing: `spare` is released by `release_spare` below.
+            unsafe { self.state.discard_window(w.as_mut(), false) };
+        }
+
+        // [arena-default-15] `__release_spare()`, which is the gate-owning call and is already ported.
+        self.release_spare();
+
+        // `while ( large ) drop_direct(*large);`. Same head-self-updating argument as above.
+        while let Some(d) = self.state.large {
+            // SAFETY: `d` is a live `Direct` on this arena's own `large` list, per `drop_direct`'s
+            // precondition, and we are the owner.
+            self.state.drop_direct(d);
+        }
+
+        // `if ( standby ) { __fib_unback(*standby); __fib_unmap(standby, sizeof(*standby)); }`. Standby is
+        // the half-prepared window: it never reached `windows`, so `discard_window` above could not have
+        // touched it, which is why upstream has to handle it separately here.
+        if let Some(s) = self.state.standby.take() {
+            // SAFETY: a standby is not published and not reachable from `windows`, the rank lists, or the
+            // sheet directory - `prepare_window` only links a window after a successful `publish`, and the
+            // failure arm routes the descriptor to `idle_window` and clears `standby` instead. `unback`'s
+            // precondition (unpublished, unreferenced) therefore holds.
+            unsafe { crate::region::unback(&s.as_ref().region) };
+            // The descriptor came from `region::map(size_of::<Window>(), ..)`, which is outside the
+            // reservation and exclusively ours; `unback` released the *backing*, not this mapping. `unmap`
+            // is a safe fn and guards null and zero itself.
+            crate::region::unmap(s.as_ptr().cast(), size_of::<Window>());
+        }
+
+        // `while ( idle_window ) { .. unmap .. }` and the `idle_direct` twin. These descriptors are *not*
+        // published regions - they are metadata mappings only - so there is no `unback` step, matching
+        // upstream, which calls plain `__fib_unmap` for both loops.
+        while let Some(w) = self.state.idle_window.take() {
+            // SAFETY: `w` is a descriptor this arena mapped and parked on its own idle list, reachable only
+            // through that list, and the head is taken before its successor is read, so no freed pointer is
+            // dereferenced afterwards.
+            let (next, ptr) = unsafe { (w.as_ref().next, w.as_ptr().cast()) };
+            self.state.idle_window = next;
+            // `size_of::<Window>()` matches the `region::map` that produced it, as upstream's
+            // `__fib_unmap(w, sizeof(*w))` does.
+            crate::region::unmap(ptr, size_of::<Window>());
+        }
+        while let Some(d) = self.state.idle_direct.take() {
+            // SAFETY: as for `idle_window`, for a `Direct` descriptor and its own mapping size.
+            let (next, ptr) = unsafe { (d.as_ref().next, d.as_ptr().cast()) };
+            self.state.idle_direct = next;
+            crate::region::unmap(ptr, size_of::<Direct>());
+        }
+    }
+}
+
+/// Teardown on scope exit, so the promise holds for a caller who does not opt in to `teardown`.
+///
+/// Deliberately empty apart from the call: the ordering reasoning, the two deviations from upstream, and the
+/// soundness argument all live on [`Arena::teardown`], and duplicating them here is how one of the two drifts.
+impl Drop for Arena {
+    fn drop(&mut self) {
+        self.teardown();
+    }
+}
