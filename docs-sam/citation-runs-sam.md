@@ -209,7 +209,7 @@ traceability hazard on a shared filename, so the convention is that such a citat
 written with an explicit `(upstream)` marker beside it. There are seven such citations
 (`fibmalloc-core/src/config.rs:222`, `:318`, and `docs-sam/fibmalloc-arena-config-sam.md`
 `:124`, `:201`, `:204`, `:223`, `:383`), all seven carry the marker, and none is marked
-`(local)`. The citation gate reads that marker as a provenance claim (`citation.rs:1066`) and the quote gate does
+`(local)`. The citation gate reads that marker as a provenance claim (`citation.rs`, `read_provenance`) and the quote gate does
 not, so `config.rs:318` passes one screen and reports two QUOTE_MISMATCH lines on the other: its tokens are
 checked against this file, where they do not appear, rather than against upstream's. The other six resolve clean
 on both screens, so those two lines are the whole of the marker's effect on the quote baseline and none of the
