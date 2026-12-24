@@ -2725,8 +2725,8 @@ fn evict_whole_evicts_only_this_window_from_the_magazines() {
         (*theirs.as_ptr()).used = 6;
         (*theirs.as_ptr()).vacant_bits[0] = 0;
         // Seeded this way because `recent` is `[Magazine; CLASS_MAGAZINES]` and `Magazine` resolves to
-        // either `StackMagazine` or `BatchMagazine` depending on `RUN_BATCH` - the gate suite builds both
-        // (`run-gates-sam.sh`, `--all-features`). An earlier version of this test put *two different runs*
+        // either `StackMagazine` or `BatchMagazine` depending on the `run-batch` cargo feature, so both
+        // spellings are exercised (default and `--features run-batch`, each green). An earlier version of this test put *two different runs*
         // in magazine 0 and expected two decrements, which is only true for the stack: `BatchMagazine::put`
         // refuses a second run ([arena_test-evict-whole-evicts-only-1]) rather than adopting it, so the foreign entry was silently [arena_test-evict-whole-evicts-only--1]
         // dropped and `mine` was visited once (5, not 4). Asserting every `put` is what turns that class of

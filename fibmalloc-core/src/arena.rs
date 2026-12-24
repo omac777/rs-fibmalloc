@@ -491,10 +491,10 @@ pub struct HotSlot {
 
 /// The bound `metadata` needs: "constructible to the C++ `T{}` state".
 ///
-/// Named without a link on purpose. `metadata` is `pub(crate)` (see its own doc for why it is not `pub` while it
-/// still returns `None`), and rustdoc rejects an intra-doc link from a public item to a private one - the
-/// `doc` stage of `scripts/run-gates-sam.sh` treats that as a violation, which is the right call: a rendered
-/// page must not advertise a function no outside caller can use.
+/// Named without a link on purpose. `metadata` is `pub(crate)` (see its own doc for why it is not `pub`
+/// while it still returns `None`), and rustdoc rejects an intra-doc link from a public item to a private
+/// one. That is the right call: a rendered page must not advertise a function that no outside caller can
+/// actually use.
 ///
 /// Not a `Default` bound, and the reason is narrower than it looks. `T{}` for these two types means *every
 /// member takes its brace-or-equal initialiser*, and for the ported types `Window::new()` ([arena-remember-hint-35])
