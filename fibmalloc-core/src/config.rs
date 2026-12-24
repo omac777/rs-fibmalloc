@@ -407,10 +407,8 @@ const _: () =
 const _: () =
     assert!(FIB_DIRECT_LIMIT < SHEET_ALIGN, "a direct run is smaller than a whole window");
 
-const _: () =
-    assert!(FIB_UNITS <= 512, "[c288]: 512 bounds node ids and per-run slot arrays");
-const _: () =
-    assert!(SHEET_ALIGN > FIB_GUARD, "[c289]: the guard must not consume the window");
+const _: () = assert!(FIB_UNITS <= 512, "[c288]: 512 bounds node ids and per-run slot arrays");
+const _: () = assert!(SHEET_ALIGN > FIB_GUARD, "[c289]: the guard must not consume the window");
 const _: () =
     assert!(PAGE_SIZE == 4096, "the topology was derived for 4 KiB pages; re-derive if not");
 // `expedited` in `__fib_gate` is `__default_multithread_safe && membarrier(...) == 0`, so with threading off the
@@ -421,10 +419,8 @@ const _: () =
 // [config-const-any-nonzero-53] on the hint table: `hint_index` masks with `hint_count - 1` ([config-const-any-nonzero-53]), so a value that
 // is not a positive power of two silently aliases half the table rather than failing.
 const _: () = assert!(HINT_COUNT > 0, "[c290]: the hint table cannot be empty");
-const _: () = assert!(
-    HINT_COUNT & (HINT_COUNT - 1) == 0,
-    "[c291]: hint count must be a power of two"
-);
+const _: () =
+    assert!(HINT_COUNT & (HINT_COUNT - 1) == 0, "[c291]: hint count must be a power of two");
 // [config-const-any-nonzero-54]'s assert (that the retain macro fits a usize) has no Rust analogue and is not ported: the
 // constant is already a `usize`, so the range check upstream needs against a preprocessor token is unfalsifiable
 // here. The same goes for `FIBMALLOC_RUN_BATCH == 0 || == 1` at [config-const-any-nonzero-55], which is a bool in Rust by construction. The
@@ -434,18 +430,14 @@ const _: () = assert!(
 // [config-const-any-nonzero-58], the shape check on the demand table. The whole array is zero in the default profile, so both
 // arms hold trivially; they are asserted so that a profile which fills the table cannot index past `FIB_CLASSES`
 // and cannot provision class 0, which is the unused sentinel (see CLASS_TABLE_ENTRIES).
-const _: () =
-    assert!(CLASS_DEMAND.len() == FIB_CLASSES, "[c292]: one demand entry per class");
-const _: () =
-    assert!(CLASS_DEMAND[0] == 0, "[c293]: class 0 is the sentinel, it has no slots");
+const _: () = assert!(CLASS_DEMAND.len() == FIB_CLASSES, "[c292]: one demand entry per class");
+const _: () = assert!(CLASS_DEMAND[0] == 0, "[c293]: class 0 is the sentinel, it has no slots");
 // [config-const-any-nonzero-59] and [config-const-any-nonzero-59], the two persistent-mode incompatibilities that bear on the arena. ([config-const-any-nonzero-59]'s
 // third term, __default_self_cleanup, is not one of hot_enabled's twelve and is not ported here.) Upstream derives
 // PER_CLASS_FREE_CACHE from PERSISTENT_MODE instead of asserting against it, so this port carries the derivation
 // and these two asserts can only fire if that derivation is edited away.
-const _: () = assert!(
-    !(PERSISTENT_MODE && LAUNDER),
-    "[c294]: persistent mode cannot launder addresses"
-);
+const _: () =
+    assert!(!(PERSISTENT_MODE && LAUNDER), "[c294]: persistent mode cannot launder addresses");
 const _: () = assert!(
     !(PERSISTENT_MODE && PER_CLASS_FREE_CACHE),
     "[c295]: persistent mode requires the per-class free cache off"
@@ -472,24 +464,18 @@ const _: () = assert!(HOT_ENABLED, "the shipped profile takes the hot arena path
 // __default_sanitize_with_on_alloc, so upstream tells the builder to pick one. The second is
 // `(zero_on_free + full_on_free + poison_on_free) <= 1`, which matters here because all three are terms of the same
 // `__fib_claims` template argument ([config-const-any-nonzero-62]) and turning on two of them would not compose.
-const _: () = assert!(
-    !(ZERO_ON_ALLOC && SANITIZE),
-    "[c296]: zero-on-alloc and sanitize both fill, pick one"
-);
+const _: () =
+    assert!(!(ZERO_ON_ALLOC && SANITIZE), "[c296]: zero-on-alloc and sanitize both fill, pick one");
 const _: () = assert!(
     (ZERO_ON_FREE as u32) + (FULL_ON_FREE as u32) + (POISON_ON_FREE as u32) <= 1,
     "[c297]: zero/full/poison-on-free are mutually exclusive"
 );
 // Defaults, not assertions of intent: BYTES_PER_WORKER is 0 upstream ([config-const-any-nonzero-63]), so the arena starts
 // unaugmented, and PROVISIONED follows from that plus the empty demand table.
+const _: () = assert!(BYTES_PER_WORKER == 0, "[c298]: no byte budget in the default profile");
 const _: () =
-    assert!(BYTES_PER_WORKER == 0, "[c298]: no byte budget in the default profile");
-const _: () = assert!(
-    !PROVISIONED,
-    "[c299]: nothing is provisioned with a zero budget and no demand"
-);
-const _: () =
-    assert!(INITIAL_WINDOWS == 1, "[c300]: with no budget an arena starts at one window");
+    assert!(!PROVISIONED, "[c299]: nothing is provisioned with a zero budget and no demand");
+const _: () = assert!(INITIAL_WINDOWS == 1, "[c300]: with no budget an arena starts at one window");
 // window_limit collapses to initial_windows + 8 precisely because RETAIN_BYTES is 0, which is the amd64-only-arm
 // consequence documented on RETAIN_BYTES and raised as open question Q1.
 const _: () = assert!(
@@ -631,10 +617,7 @@ mod tests {
         // const block already pins at compile time.
         let lambda = BYTES_PER_WORKER != 0 || CLASS_DEMAND.iter().any(|&count| count != 0);
         assert!(!lambda, "neither input is set in the default profile");
-        assert_eq!(
-            PROVISIONED, lambda,
-            "[c306] is a disjunction over the two inputs"
-        );
+        assert_eq!(PROVISIONED, lambda, "[c306] is a disjunction over the two inputs");
         // next_layout would start at 3 rather than 0 if provisioning were on ([config-provisioning-is-off-in-t-3]).
         assert_eq!(INITIAL_WINDOWS, 1, "[c307] with a zero budget");
     }

@@ -486,7 +486,10 @@ mod tests {
         assert!(outer.is_outer());
         {
             let inner = Owner::new(&gate);
-            assert!(!inner.is_outer(), "the re-entry case must leave `outer` false (`[c312]`, `[c313]`)");
+            assert!(
+                !inner.is_outer(),
+                "the re-entry case must leave `outer` false (`[c312]`, `[c313]`)"
+            );
         }
         assert!(gate.is_active(), "an inner drop must not release the gate");
         drop(outer);

@@ -2908,7 +2908,7 @@ impl ArenaState {
     ///
     /// *Which parked run is the victim.* `parked[i]` is a plain `__fib_run *` head with no dummy node
     /// ([arena-reclaim-for-21], and `park` at [arena-reclaim-for-21] pushes the new run in front), so `parked[i]->next` at [arena-reclaim-for-21] is the
-    /// **second** element, not the first. That is the mechanism behind the comment at [arena-reclaim-for-22]: parked_count[i]
+    /// **second** element, not the first. That is the mechanism behind the comment at [arena-reclaim-for-22]: `parked_count[i]
     /// < 2` guarantees the second element exists, and releasing it leaves the head parked. A version that took
     /// the head would break the "keep one grant" rule the loop exists to enforce.
     ///

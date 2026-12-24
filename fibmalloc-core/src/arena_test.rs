@@ -250,7 +250,10 @@ fn fresh_state_matches_the_cpp_initialisers() {
     // stay non-zero: a later "tidy up" of the initialisers would otherwise pass every other U1 test.
     let s = ArenaState::new();
     assert!(s.windows.is_none());
-    assert!(s.standby.is_none(), "`*standby{{}}` (`[c30]`) - the half-prepared window starts unset");
+    assert!(
+        s.standby.is_none(),
+        "`*standby{{}}` (`[c30]`) - the half-prepared window starts unset"
+    );
     assert!(s.ranks.iter().all(Option::is_none));
     assert!(s.inventory.iter().all(|&n| n == 0));
     assert_eq!(s.rank_mask, 0);
@@ -3084,7 +3087,11 @@ fn evict_skips_pages_holding_no_run() {
 
         assert_eq!(st.vacant[7], None, "the published run's class entry was cleared");
         assert_eq!(st.quarantined[4], None, "and its rank bucket");
-        assert_eq!(st.vacant[6], Some(ghost), "the empty slot's entry was never reached (`[c121]`)");
+        assert_eq!(
+            st.vacant[6],
+            Some(ghost),
+            "the empty slot's entry was never reached (`[c121]`)"
+        );
         assert!((*ghost.as_ptr()).parked, "nor was its parked flag touched");
         assert_eq!(st.parked_count[4], 1, "nor was a removal credited for it");
         release_teardown(w);
@@ -8010,10 +8017,7 @@ fn cache_whole_parks_a_clean_run_on_its_rank_list() {
             "and it is the head of that rank's list"
         );
         assert_eq!(st.window_count, 1, "parking is not reclaiming: the window stays");
-        assert!(
-            st.hot.run.is_some(),
-            "and the hot slot is left alone, as upstream `[c183]` does"
-        );
+        assert!(st.hot.run.is_some(), "and the hot slot is left alone, as upstream `[c183]` does");
     }
 }
 
@@ -8071,7 +8075,10 @@ fn cache_whole_refuses_tier_four() {
         let page =
             (*w.as_ptr()).runs.iter().position(|r| r.address == c.ptr).expect("the grant's run");
         let r = &mut (*w.as_ptr()).runs[page];
-        assert_eq!(r.tier, 4, "700_000 is past CLASS_HUGE, so `[c188]` puts it in the refused tier");
+        assert_eq!(
+            r.tier, 4,
+            "700_000 is past CLASS_HUGE, so `[c188]` puts it in the refused tier"
+        );
         assert!(!st.cache_whole(r), "`[c189]` refuses it");
         assert_eq!(r.used, 1, "and touches nothing: no clear, no park");
         assert!(!r.parked, "not parked");
@@ -8991,7 +8998,11 @@ fn release_releases_a_classed_run_that_duplicates_its_class_vacant_entry() {
         assert_eq!(rp.as_ref().used, 0, "`[c225]` debited the last user");
         assert_eq!(rp.as_ref().vacant_bits[0], 1 << 1, "`[c226]` set the freed slot bit");
         assert!(!rp.as_ref().listed, "and `release_run_for` unlinked it");
-        assert_eq!((*winp.as_ptr()).runs_in_use, 0, "`[c227]` really returned this run to the tree");
+        assert_eq!(
+            (*winp.as_ptr()).runs_in_use,
+            0,
+            "`[c227]` really returned this run to the tree"
+        );
         // Clear the competitor before its stack slot goes away, so no later step can follow a dangling
         // `vacant` entry while the arena tears down.
         st.vacant[cls] = None;
@@ -9315,7 +9326,10 @@ fn allocate_refuses_zero_and_oversize_before_it_boots() {
     for n in [0usize, usize::MAX] {
         let mut a = Arena::new();
         let c = a.allocate(n);
-        assert!(c.ptr.is_null() && c.len == 0, "`[c249]`/`[c250]` must give the empty chunk for n={n}");
+        assert!(
+            c.ptr.is_null() && c.len == 0,
+            "`[c249]`/`[c250]` must give the empty chunk for n={n}"
+        );
         assert!(!a.state.provisioned, "and must not boot the arena for n={n}");
         assert_eq!(a.state.window_count, 0, "nor provision a window for n={n}");
     }
