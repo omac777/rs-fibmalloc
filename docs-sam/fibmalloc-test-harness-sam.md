@@ -388,3 +388,128 @@ once the code below it has been read, and reading it here was the difference bet
   `pvalloc served a size at the top of the address space instead of refusing it`. A mutant must preserve the
   types its neighbours match on; if it changes the shape of an expression as well as its arithmetic, you are
   testing whether rustc is installed.
+
+## Row 5 breadth at core altitude (added 2026-12-24)
+
+Row 5's `B` was credited ½ with all of its breadth evidence at the crust: `ZEROED_EDGE` judged width through
+`fibmalloc/tests/uc10_calloc_matrix_sam.rs`, and nothing measured how the *core* battery discriminates. That is
+now measured rather than assumed, and one earlier explanation of the surviving mutant turned out to be wrong.
+
+**The matrix.** `fibmalloc-core/tests/uc10_zeroed_test.rs` enters `Arena::push_zeroed` directly, with no facade,
+no ABI, and no `Layout` in the path. Seven cases:
+
+- `every_rung_clears_its_committed_extent_after_reuse`
+- `zeroed_grant_width_matches_the_plain_grant_width`
+- `object_array_totals_clear_their_grant_whole`
+- `mass_zeroed_grants_stay_zero_distinct_and_writable`
+- `zeroing_a_grant_leaves_live_neighbour_grants_intact`
+- `no_grant_is_a_null_pointer_with_a_nonzero_length`
+- `degenerate_zeroed_requests_answer_the_empty_chunk`
+
+Baseline debug: **7 passed, 0 failed** (`cargo test -p fibmalloc-core --test uc10_zeroed_test`).
+
+**Measured core extents** (debug, RISC-V Fedora, from a throwaway probe that was then deleted; the assertions in
+that file are the durable record). Request `n`, then the committed extent, which `push` and `push_zeroed` agreed
+on at every rung:
+
+| n | 1 | 8 | 64 | 200 | 400 | 1024 | 4096 | 8192 | 65536 |
+|---|---|---|---|---|---|---|---|---|---|
+| extent | 32 | 32 | 64 | 224 | 416 | 1024 | 4096 | 8192 | 86016 |
+
+Four requests are answered exactly (`64, 1024, 4096, 8192`), so at those rungs there is no byte past the request
+to read and the ladder alone cannot separate a grant-width clear from a request-width clear. Five are answered
+wider (`1, 8, 200, 400, 65536`), which is what makes the width mutants killable here. These differ from the
+crust's `usable_size` numbers for the same ladder (24/88/216/408/1272/8184/12280/86008), because `usable_size`
+reads the tagged run bookkeeping rather than the grant.
+
+**The sweep.** `ZEROED_CORE_MATRIX` re-applies the same five core edits judged by this matrix, run as
+`FIBMALLOC_MUTATE_FULL=1 FIBMALLOC_MUTATE_ROUND=zeroed-core-matrix cargo test -p fibmalloc-sam-tools --test
+mutate_zeroed_sam zeroed_core_matrix_full_sweep -- --nocapture`. Measured, dev profile:
+
+```text
+killed=4 survived=1 bad=0 skipped=0 restored=yes
+baseline: SURVIVED (tests ran, 7 ok)
+GAP null guard dropped
+```
+
+`grant not cleared`, `clear the request not the grant`, `clear half the grant` and `grant source returns empty`
+die here. The runner names the target (`--test uc10_zeroed_test`) for the reason already recorded above: cargo
+stops at the first failing target and the classifier sums the summaries it can see, so an unnamed battery can
+report a clean total for a binary that never started.
+
+**The survivor, and a correction to why it survives.** The earlier note in `docs-sam/lessons-python-harness-sam.md`
+said a throwaway miri probe "settled it" by rejecting `write_bytes(null, 0, 0)`. The probe output quoted there is
+real but was misattributed. Re-measured 2026-12-24 on `miri 0.1.0 (bd0fb336e8 2026-12-21)`, `rustc 1.103.0-nightly`:
+
+- A **literal** null (`let p: *mut u8 = core::ptr::null_mut();` then the zero-length write) is rejected with
+  *"calling this function with a null pointer is undefined behavior, even if the result of the function is
+  unused"*, and the note says `#[deny(invalid_null_arguments)] on by default`. That is a **rustc compile-time
+  lint**, not an interpreter finding: it aborts before miri evaluates anything, and it needs the null to be
+  statically provable.
+- A **runtime-computed** null - the same pointer returned through an `#[inline(never)]` setter, which is the
+  shape `Arena::push_zeroed` actually has, since `c.ptr` comes from `self.push(n)` - is **accepted** at length
+  zero: the test passes under miri. The lint cannot see through the call.
+
+**The control, because "miri accepted it" alone is ambiguous.** That result is consistent with two different
+stories - the interpreter is blind to null arguments, or this program never reaches a shape the interpreter
+would flag - and the dashboard needs to know which. `fibmalloc-core/tests/uc10_zeroed_miri_control_sam.rs`
+separates them by holding everything but the length fixed. Measured on the same toolchain:
+
+| shape, null computed at runtime | miri |
+| --- | --- |
+| `write_bytes(null, 0, 0)` - what the mutant reaches | accepted, no diagnostic |
+| `write_bytes(null, 0, 1)` - unreachable here | `Undefined Behavior: memory access failed: attempting to access 1 byte, but got null pointer` |
+| `slice::from_raw_parts(null, 0)` | `Undefined Behavior: constructing invalid value of type &[u8]: encountered a null reference` |
+
+So miri is not blind: it diagnoses a null access of any non-zero length, and it diagnoses a null slice base
+even at length zero. What it does not diagnose is a null *argument* to a zero-length raw write, because
+`write_bytes` takes a bare pointer and a length, and the call with length zero states an obligation nothing in
+the program has to discharge. That is a property of the shape, not of the toolchain. The control case is
+`#[ignore]`d and its write is `#[cfg(miri)]`-gated, because the expected outcome is an abort, not a pass, and on
+hardware the same write is a segfault rather than a report. The probe shapes were re-run in **separate** test
+targets after a combined run gave a contradictory table: within one binary, `invalid_null_arguments` fires at
+compile time for the literal shape and aborts the whole target, so the runtime case never executes and reads as
+a compile error. A probe suite where one case can hide another is exactly the failure already recorded above for
+mutation batteries.
+
+So the mutant survives miri, not just the runtime batteries. It also survives the full boot-dependent scenario
+under miri only in principle: miri cannot run that scenario at all, because `Arena::boot()` maps `PROT_NONE`
+(`fibmalloc-core/src/va.rs:115`, the `PROT_NONE` argument at `:118`) and miri does not support that protection.
+That is the same stop recorded in `STATE-RUST-PORT-sam.md` §2b/§7.1, re-measured here.
+
+To keep that blocker from hiding a green run, `fibmalloc-core/tests/uc10_zeroed_miri_sam.rs` is deliberately a
+**no-boot** tier: it exercises only the null-answer paths reachable without provisioning (`push_zeroed(0)` and
+the oversized/overflow shapes). It passes under miri (baseline) and it does **not** kill the guard mutant - and
+the mutant was then run against this file directly, with the harness's own edit applied at `arena.rs:7530`, to
+remove any doubt that a scratch analogue was standing in for the real thing: `1 passed; 0 failed`. The
+invocation is `RUSTFLAGS="" MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p fibmalloc-core
+--test uc10_zeroed_miri_sam`. `RUSTFLAGS=""` is not cosmetic: `.cargo/config.toml` carries `-C
+instrument-coverage`, and the interpreter's build cannot satisfy it
+(`error[E0463]: can't find crate for profiler_builtins`).
+
+**What the survivor is, and is not.** The seventh case pins the premise the survivor depends on: no reachable
+grant is ever a null pointer with a non-zero length, so the only write the mutant can reach is
+`write_bytes(null, 0, 0)`. That makes it behaviour-indistinguishable. It does **not** make it safe - rustc's own
+wording says the null argument is UB "even if the result of the function is unused", so removing the guard is a
+soundness defect that no functional oracle can see. It is therefore recorded as a gap (`B` stays ½), not as an
+equivalence, and `Mutant::count_equiv` is still 0 across every row 5 round.
+
+**What would close it, and what would not.** Not another test: the seventh case pins the premise, so every
+functional battery already agrees the mutant is unobservable, and the control above shows the interpreter
+agrees for the same reason. An earlier draft of this section recommended "a miri run with `MIRIFLAGS` forcing an
+invalid-null diagnosis". That was written before checking and it is wrong: an unknown `-Zmiri-*` name fails with
+`error: unknown unstable option`, and no flag on this build makes a raw-pointer argument non-null by decree.
+What does work is the **type**, and it was measured here rather than argued. The enforcement lives in the
+contract a value carries - a `&mut [u8]` base must be non-null at any length, while `write_bytes` pairs its
+pointer with a length that can be zero - so rewriting the same zeroing as
+`core::slice::from_raw_parts_mut(c.ptr, c.len).fill(0)` and applying the harness's own guard edit makes the tier
+abort with `error: Undefined Behavior: constructing invalid value of type &mut [u8]: encountered a null
+reference`, where the shipped `write_bytes` form passes. Measured 2026-12-24 18:42Z, both directions, with
+`arena.rs` restored byte-exact afterwards (`git status --porcelain` empty).
+
+That one-line expression change is therefore a real candidate for closing `B`, and it was deliberately not taken
+in this commit: it moves the core mechanism away from the shape the register records for upstream
+(`micron::bzero(mem.ptr, mem.len)`, [arena-push-zeroed-2]), it changes what the emitted code is on release, and
+it would require all six row 5 rounds to be re-swept because several mutants anchor on the write line itself.
+Those are cheap to do and are recorded as the next step, with the caveat that a kill obtained by rewriting the
+code under test must be reported as "the checker now sees this shape", not as "the defect was always visible".
