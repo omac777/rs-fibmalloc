@@ -22,7 +22,7 @@ read this file for what the library does and how far along it is.
 ## Progress: capability dashboard
 
 Each row is one thing a user wants from an allocator, scored on four equally weighted gates, and the column letters in table order are **M** mechanism, **E** entry point, **S** scenario, **B** breadth - defined one by one below, each reading ✓ cleared, ½ partial, or ✗ absent.
-**%** is the row's score: gates cleared over four, counting ✓ as 1 and ½ as 0.5, as a percentage rounded to the nearest integer - 3.5 of 4 reads **88**, 2.5 of 4 reads **63** - so every number is checkable by hand from its own row rather than from a feeling.
+**%** is the row's score: gates cleared over four, counting ✓ as 1 and ½ as 0.5, as a percentage rounded to the nearest integer - 4 of 4 reads **100**, 2.5 of 4 reads **63** - so every number is checkable by hand from its own row rather than from a feeling.
 
 - **M** mechanism: the internals exist and are correct.
 - **E** entry point: a user can call it as advertised (`fn`, `extern "C"` symbol, `GlobalAlloc` method).
@@ -45,7 +45,7 @@ Each row is one thing a user wants from an allocator, scored on four equally wei
 | 2 | free it | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::pop`, `Allocator::dealloc`, `free`/`cfree` ABI, `Drop for Arena` | - |
 | 3 | grow a block, keep its bytes | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::resize`, `Allocator::realloc`, `realloc` ABI | - |
 | 4 | shrink a block in place | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::resize` in-place arm, public `realloc_in` (same-address arm), `realloc` ABI | - |
-| 5 | zeroed allocation (`calloc`) | ✓ | ✓ | ✓ | ½ | **88** | `Arena::push_zeroed` core grant, `alloc_zeroed_in` route, `alloc_zeroed`/`Heap::alloc_zeroed`, `calloc` ABI; UC-10 scenario at core and crust, 6-case crust matrix, 7-case core matrix, 6 sweeps | express the grant zeroing through a `&mut [u8]` so the checker sees the guard (measured both ways; costs a re-sweep), release/asm tier |
+| 5 | zeroed allocation (`calloc`) | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::push_zeroed` core grant, `alloc_zeroed_in` route, `alloc_zeroed`/`Heap::alloc_zeroed`, `calloc` ABI; UC-10 scenario at core and crust, 6-case crust matrix, 7-case core matrix, 6 runtime sweeps plus a miri round | asm tier for the zeroing path; a second miri invocation flag if the round should read the release profile too |
 | 6 | aligned allocation (5 C entry points) | ✓ | ✓ | ½ | ½ | **75** | `Allocator::alloc` with a layout (grant arithmetic at `grant_bytes`/`tag`), five ABI entry points with validation | scenario-level UC, crust mutation sweep |
 | 7 | ask how much the heap holds (`musage`) | ✓ | ✓ | ½ | ½ | **75** | `ArenaState` queries, `Allocator::total_usage`/`available_buffer`, `malloc_usable_size` ABI | full `heap_usage` parity, `mallinfo`-form entry, read proof |
 | 8 | pre-warm a worker before a hot loop | ½ | ✓ | ½ | ✗ | **50** | `Arena::boot`, `Heap::boot`; the process `Allocator` deliberately maps nothing until first use | byte budget, per-class demand |

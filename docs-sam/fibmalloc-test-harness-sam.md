@@ -391,6 +391,14 @@ once the code below it has been read, and reading it here was the difference bet
 
 ## Row 5 breadth at core altitude (added 2026-12-24)
 
+> **Superseded in part, 2026-12-24 19:45Z.** This section was written while `Arena::push_zeroed` zeroed through a
+> raw `write_bytes`. That function now forms a `&mut [u8]` instead, which makes the checker claims below true of
+> the *old* shape only. The conclusion `So the mutant survives miri`, the caveat `deliberately not taken in this
+> commit`, the heading `Why no in-repo round can claim that kill yet`, and `B stays ½` are all superseded by
+> `## Row 5 closed at checker altitude`, which records what was measured after the change. The analysis of the raw
+> shape is kept because it is why the change was made, and the control table below is still the evidence for how
+> miri treats each shape.
+
 Row 5's `B` was credited ½ with all of its breadth evidence at the crust: `ZEROED_EDGE` judged width through
 `fibmalloc/tests/uc10_calloc_matrix_sam.rs`, and nothing measured how the *core* battery discriminates. That is
 now measured rather than assumed, and one earlier explanation of the surviving mutant turned out to be wrong.
@@ -507,9 +515,168 @@ abort with `error: Undefined Behavior: constructing invalid value of type &mut [
 reference`, where the shipped `write_bytes` form passes. Measured 2026-12-24 18:42Z, both directions, with
 `arena.rs` restored byte-exact afterwards (`git status --porcelain` empty).
 
-That one-line expression change is therefore a real candidate for closing `B`, and it was deliberately not taken
-in this commit: it moves the core mechanism away from the shape the register records for upstream
-(`micron::bzero(mem.ptr, mem.len)`, [arena-push-zeroed-2]), it changes what the emitted code is on release, and
-it would require all six row 5 rounds to be re-swept because several mutants anchor on the write line itself.
-Those are cheap to do and are recorded as the next step, with the caveat that a kill obtained by rewriting the
-code under test must be reported as "the checker now sees this shape", not as "the defect was always visible".
+That one-line expression change is a real candidate, and it was deliberately not taken in this commit: it moves
+the core mechanism away from the shape the register records for upstream
+(`micron::bzero(mem.ptr, mem.len)`, [arena-push-zeroed-2]), and it would require all six row 5 rounds to be
+re-swept because several mutants anchor on the write line itself. Its effect on emitted code is **not** measured:
+row 5 has no release or asm tier, so any claim there would be a guess. <mark>Measured since, 19:55Z, and the guess
+that the change carried an emission cost was wrong: see the asm note under `Row 5 closed at checker altitude`.</mark> Measured caveat, stated so the candidate is
+not oversold: the slice form does not make any *runtime* battery see the defect either, because on hardware
+`from_raw_parts_mut(null, 0)` faults nothing and `fill(0)` writes no bytes. What it buys is that a checker which
+carries the reference contract can see the shape at all. Recorded as the next step, with the caveat that a kill
+obtained by rewriting the code under test must be reported as "the checker now sees this shape", not as "the
+defect was always visible".
+
+**Why no in-repo round can claim that kill yet, measured on the harness itself.** Turning the slice form into
+`B` evidence needs a miri battery the harness can actually run, and three separate obstacles were checked rather
+than assumed:
+
+- `Runner::args` builds argv starting with the literal `"test"` (`mutate.rs:1487`), so `Runner::extra` cannot
+  inject the `miri` subcommand ahead of it. The supported seam is `Runner::program`, documented as taking a
+  wrapper (`mutate.rs:1443`), which would have to reinterpret that leading `test`. Resolved by
+  `fibmalloc-sam-tools/src/bin/fib-miri-sam.rs`.
+- The wrapper cannot simply name `cargo-miri`: `/home/fedora/.cargo/bin/cargo-miri` is a symlink to `rustup`, and
+  invoking it directly fails with `fatal error: cargo-miri called without RUSTC set; please only invoke this
+  binary through cargo miri`. So the wrapper must drive `cargo +nightly miri`.
+- The wrapper cannot clear the coverage flag through cargo config: `--config build.rustflags=[]` and
+  `--config target.riscv64gc-unknown-linux-gnu.rustflags=[]` both still fail with
+  `error[E0463]: can't find crate for profiler_builtins`, because the flags live under the `[target.*]` table at
+  `.cargo/config.toml:77` and that array is not emptied by those overrides. Only `RUSTFLAGS=""` works, and
+  `Runner::run` (`mutate.rs:1500-1512`) spawns without touching the environment, so it is the wrapper that must
+  set it.
+
+That makes a miri round a small Rust wrapper plus a round declaration, not a harness rewrite, and that is the
+honest shape of the remaining work: the code decision above, then a wrapper that is allowed to exist under
+`AGENTS.md` because it is a cargo bin rather than a shell script.
+
+## Row 5 closed at checker altitude (2026-12-24 19:45Z)
+
+The candidate above was taken. `Arena::push_zeroed` now zeroes through a slice, at
+`fibmalloc-core/src/arena.rs:7547`, on library commit `aaa1afe`:
+
+```rust
+unsafe { core::slice::from_raw_parts_mut(c.ptr, c.len) }.fill(0);
+```
+
+The guard at `:7530` and the written extent are unchanged, so this is not a behavior fix. What changed is which
+checker can see the obligation. The same zeroing, same mutant, same battery, three profiles:
+
+| profile | guard dropped | why |
+| --- | --- | --- |
+| debug runtime | **killed** | std's `slice::from_raw_parts_mut` runs `ub_checks::check_language_ub`, whose precondition is a non-null aligned base, and with debug assertions on that precondition becomes a runtime assertion which panics before the fill |
+| miri | **killed** | the interpreter validates the `&mut [u8]` when it is constructed: `error: Undefined Behavior: constructing invalid value of type &mut [u8]: encountered a null reference` |
+| release | survives | `check_language_ub` returns `!cfg!(miri) && intrinsics::ub_checks()` (`library/core/src/ub_checks.rs:105` on the nightly in use). Outside the interpreter the first term is true, but `ub_checks()` follows debug assertions and is false in a release build, so the whole precondition check is compiled out |
+
+The miri row was re-measured on the shipped file, not a scratch analogue: guard replaced with `if false` at
+`:7530`, `RUSTFLAGS="" MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p fibmalloc-core
+--test uc10_zeroed_miri_sam`, abort as above, `arena.rs` restored byte-exact. 2026-12-24 19:43Z, `rustc
+1.103.0-nightly`.
+
+**Both claims from the section above are now re-scoped, not retracted.** It said the slice form buys checker
+visibility and not a runtime kill. The visibility half holds, and the visibility is now durable because the code
+carries it. The runtime half is stronger than that section allowed: debug *does* kill it, because the section
+reasoned from hardware behaviour (`from_raw_parts_mut(null, 0)` faults nothing) and skipped the std precondition
+check that debug builds insert at the constructor. And its `the mutant survives miri` was a statement about the
+raw shape, which is no longer the shape under test.
+
+### The miri round is a harness round now, not a manual invocation
+
+Three obstacles were checked rather than assumed: `Runner::args` hardcodes a leading `"test"` argv element
+(`mutate.rs:1487`), `cargo-miri` refuses to run outside `cargo miri`, and the repo's `-C instrument-coverage`
+cannot be emptied through `--config` because it lives under a `[target.*]` table. So the seam is `Runner::program`
+plus a Rust cargo bin, `fibmalloc-sam-tools/src/bin/fib-miri-sam.rs`, which is permitted by `AGENTS.md` precisely
+because it is a cargo bin and not a shell script. It takes the runner's own argv, rewrites the leading `test` to
+`+<toolchain> miri test`, clears `RUSTFLAGS`, sets `MIRIFLAGS` (override `FIBMALLOC_MIRI_FLAGS`, toolchain override
+`FIBMALLOC_MIRI_TOOLCHAIN`), and refuses any argv it cannot rewrite rather than pretending to have run miri.
+Three tests pin that contract: that the driver receives the runner's argv with a leading `test` and no `--lib`,
+that a refusal exits non-zero and prints its contract failure instead of looking like a miri finding, and that the
+round's filter reaches the no-boot tier and no other target.
+
+`ZEROED_MIRI` (round `zeroed-miri`) is one mutant, the guard edit, judged by the no-boot tier
+`fibmalloc-core/tests/uc10_zeroed_miri_sam.rs` through that wrapper. It is excluded from the generated catalogue
+because every catalogue battery builds its runner with `Runner::default()`, which resolves to plain `cargo`, so a
+round that needs the miri wrapper would report the mutant survived by a tool that never ran. Row 5 is 25 mutants:
+
+```text
+killed=1 survived=0 bad=0 skipped=0 restored=yes
+profile: test(dev)
+baseline: SURVIVED (tests ran, 1 ok)
+KILLED-RUNTIME  null guard dropped (line 7530) test process aborted (null/UB dereference or panic)
+```
+
+### Sweep totals on the slice form, both profiles
+
+All six runtime rounds were re-swept in both profiles on `aaa1afe`, after the classifier fix below, so no number
+here predates the code it measures:
+
+| round | dev | release |
+| --- | --- | --- |
+| `zeroed` | 5 / 0 | 4 / 1 |
+| `zeroed-facade` | 5 / 0 | 4 / 1 |
+| `zeroed-edge` | 2 / 0 | 2 / 0 |
+| `zeroed-scenario` | 5 / 0 | 4 / 1 |
+| `zeroed-width-core` | 2 / 0 | 2 / 0 |
+| `zeroed-core-matrix` | 5 / 0 | 4 / 1 |
+| **total** | **24 / 0** | **20 / 4** |
+
+The four release survivors are two judgments seen through four batteries - the guard three times, the reversed
+assertion once - and each has a mechanism rather than an absence of testing:
+
+- `null guard dropped` in `zeroed`, `zeroed-scenario` and `zeroed-core-matrix` - the table above. Release is the
+  one profile that cannot check the reference contract, and miri is the tool that can.
+- `grant extent assertion reversed` in `zeroed-facade` - the assertion is inside a `debug_assert!`, which is not
+  compiled into a release build. The mutant is inert by construction there, so a release sweep cannot kill it and
+  no test gap is implied. It is killed in dev.
+
+`Mutant::count_equiv` stays 0 across every round, and `survived=4` in release is *not* converted into four
+equivalences. The two profiles are reported side by side rather than merged into a best-of number.
+
+**Miri covers the profile release cannot.** Re-measured 19:51Z with the same edit and `--release`: the tier aborts
+with the identical `constructing invalid value of type &mut [u8]: encountered a null reference`, and the release
+miri artifact directory confirms it was a release build rather than a cached dev one. That is the expected
+mechanism, not a coincidence: `check_language_ub` returns `!cfg!(miri) && ub_checks()`, so under the interpreter the
+std precondition is deliberately skipped and the diagnostic comes from Miri's own reference validation, which does
+not depend on the cargo profile. Miri was also driven a second way, through the harness with
+`FIBMALLOC_MUTATE_PROFILE=release`, and it reported `profile: test(dev)` - the miri round pins its own `extra` and
+so ignores the profile variable. Worth knowing before reading a miri row as a release row.
+
+### The change is free at the machine code level, which one earlier note had assumed against it
+
+`STATE-RUST-PORT-sam.md` listed `an emission change on release` as a cost of taking the slice form. It was never
+measured, and it is false. `Arena::push_zeroed` is `#[inline]`, so it has no symbol of its own in the release
+`libfibmalloc_core.rlib` to inspect; the observable site is the exported `calloc` in the ABI cdylib. Comparing the
+release disassembly of `calloc` across the two spellings, each after a forced rebuild with the source `touch`ed:
+
+| spelling of the zeroing | `calloc` instructions | sha256 of `libfibmalloc_abi.so` |
+| --- | --- | --- |
+| `write_bytes(c.ptr, 0, c.len)` | 49 | `da6afcf26f680ee7` |
+| `from_raw_parts_mut(c.ptr, c.len).fill(0)` | 49 | `f803171aaf3a32b1` |
+
+`diff` of the two disassemblies is empty. The differing library hash is the evidence the comparison was not vacuous
+- without it, identical asm could just mean the second build reused the first artifact, which is the stale-artifact
+trap already recorded above for release cdylibs. So on this target, in this profile, the checker visibility costs
+nothing in emitted code: the debug assertion is inserted only in debug builds, exactly as the `check_language_ub`
+definition predicts, and `fill(0)` over a byte slice lowers to the same zeroing loop the intrinsic did.
+
+### A classifier bug this closed, and the false survivor it produced
+
+`null grant reported as a block` was first reported as a release survivor with the detail `tests ran, 4 ok`. It is
+not one. The captured transcript shows four target summaries pass, then the `fibmalloc` integration target aborts
+mid-run on the null dereference, and cargo then prints `error: test failed` and
+`process didn't exit successfully` with exit code 101. `classify_output` counted the `test failed` line into its
+failure total, which was already non-zero from the summary lines, so it fell through to the summaries and reported a
+survivor from the partial result. The same bug would have made any killed mutant in a multi-target battery
+unreadable, because cargo stops at the first failing target and the earlier summaries are the ones on screen.
+
+Fixed by `aborted_target_marker` in `fibmalloc-sam-tools/src/mutate.rs`: a summary-bearing clean run that also
+carries one of those cargo statements at the start of a line is `KilledRuntime`, with the detail saying which
+targets were summed. The regex is line-anchored on purpose - an unanchored `error: test failed` matched prose inside
+a passing battery's own stdout, which fabricated a kill. Three gate tests pin all three shapes: the aborted
+transcript is a kill, a genuinely clean ten-target release run is still a survivor, and a passing battery that
+quotes cargo wording in its output is still a survivor.
+
+**What `B` is now.** Full breadth at core and facade altitude, both profiles, plus a soundness check that runs in
+the harness rather than in a scratch directory. Row 5 moves from ½ to ✓, `%` from 88 to 100. The honest limit,
+stated so the credit is not oversold: the kill is obtained by rewriting the code under test, so it is evidence that
+the shipped shape is now checkable, not that the old shape was ever caught by anything. The old raw form passed
+miri and every runtime battery, and that remains true of it.
