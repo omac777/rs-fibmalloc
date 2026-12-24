@@ -29,9 +29,9 @@ every number is checkable from its own row rather than from a feeling.
 - **S** scenario: a level-0 end-to-end test proves the promise (`fibmalloc-core/tests/uc_slice_test.rs`).
   The dashboard rows are capability promises, not the spec's UC numbers, and the mapping is not 1:1: row 5 is
   UC-10 (`calloc`), row 6 is UC-07/UC-11, row 7 is UC-06, row 8 is UC-13, row 9 is UC-09, row 10 is UC-12.
-  Rows 11 and 12 (`GlobalAlloc`, C symbols) have **no UC in `API-SPEC-sam.md` at all**, so their S cannot be ✗ by
-  failing a test that was never written: it is ✗ because no scenario exists to satisfy. Facade and ABI tests prove
-  an entry works, which is E; they do not become level-0 scenarios.
+  Rows 11, 12 and 13 (`GlobalAlloc`, C symbols, the batch family) have **no UC in `API-SPEC-sam.md` at all**, so
+  their S cannot be ✗ by failing a test that was never written: it is ✗ because no scenario exists to satisfy.
+  Facade and ABI tests prove an entry works, which is E; they do not become level-0 scenarios.
 - **B** breadth: level-1 case matrix plus level-2 mutation sweep. ✓ cleared, ½ partial, ✗ absent. Breadth is
   judged at the level the promise lives: core rows take core's matrices and sweeps, crust rows (11, 12) take the
   facade/ABI ones. What exists at the crust is measured, not assumed - `docs-sam/fibmalloc-test-harness-sam.md`
@@ -53,7 +53,7 @@ every number is checkable from its own row rather than from a feeling.
 | 10 | free from another thread | ½ | ✗ | ✗ | ✗ | **13** | inbox field, **0 call sites** | remote driver, concurrency contract |
 | 11 | be the process allocator (`GlobalAlloc`) | ✓ | ✓ | ✗ | ½ | **63** | `unsafe impl GlobalAlloc for Allocator`, installed-for-real and preload-verified tests | scenario definition, crust sweep across the four methods |
 | 12 | replace `libc` symbols for C programs | ✓ | ✓ | ✗ | ½ | **63** | `fibmalloc-abi` cdylib/staticlib, 13 exported symbols (manifest cross-checked by test), LD_PRELOAD interposition verified | scenario definition, crust sweep across the remaining entries |
-| 13 | batch allocate (`balloc`, `fetch`, `retire`) | ½ | ✗ | ✗ | ✗ | **13** | `Arena::push` is the primitive | batch family, profile coverage |
+| 13 | batch allocate (`balloc`, `fetch`, `retire`) | ½ | ✓ | ✗ | ✗ | **38** | `Arena::push` is the primitive; `balloc_in`/`fetch_in`/`retire_in` with a ten-test witness binary | M at core, profile coverage |
 | 14 | hardening (redzones, `launder`) | ✗ | ✗ | ✗ | ✗ | **0** | nothing | descope or port (D4) |
 
 | Layer | Progress | How to reproduce |
