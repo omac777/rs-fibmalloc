@@ -424,3 +424,34 @@ coverage. When no cited name can hold the number the most recent name is kept ra
 at an unrelated large file, so a wrong attribution stays visible in `anchor_miss` instead of hiding as a
 plausible `verified`. That rule is why 384 rows moved and why `coord_out_of_range` stayed 0 throughout: it
 cannot manufacture an in-range coordinate for a file it has decided to blame.
+
+## The screen reads the tools crate, so an example inside it is a citation
+
+`Repo::open` adds `fibmalloc-sam-tools/src` to the scanned corpus on purpose, so the gate that audits
+citations is itself audited. That is a real hazard when writing a screen: an illustration of a
+coordinate, in a doc comment, is parsed exactly like a reference to real code.
+
+Measured on 24 Dec 2026. A comment in `widest_cell`'s neighbourhood offered three example shapes to
+justify an exclusion, one of which named a file and a line. The screen raised `ANCHOR_MISS` on it and
+the soft total went 720 to 721 with every other counter unchanged, which is the only way the finding
+was visible at all: `anchor_miss` is `is_soft`, so it can never fail a run by itself (see the corpus
+bullet in `AGENTS.md` section 10). The example was then deleted, the file re-read, and the total came
+back to 719 in the same sweep that retired a stale line-number citation in this document, so both
+drops are attributable: 584 to 582 in `anchor_miss`, `unvendored` and `external` unchanged at 119 and 18.
+
+Two rules follow, and the first is the one to write in a comment before the second:
+
+- Inside a scanned file, name a shape in prose rather than writing an instance of it. `colon_is_bare`
+  now says "a file token followed by colon-digits" where it used to spell one out. A literal is only
+  safe in a fixture the screen does not read, which is why the README tests build their examples from
+  `concat!` and local variables instead of bare coordinates in comments.
+- Cite a symbol, not a line, in prose about this crate. The stale citation in this section's earlier
+  draft pointed at a brace: the file had grown since the number was taken, and `AnchorMiss` is soft, so
+  the gate reported a count moving rather than a sentence going false. `read_provenance` is the anchor,
+  and it does not drift when lines are inserted above it.
+
+Worth separating from a similar-looking case. `AGENTS.md` section 10 says an out-of-corpus file's
+coordinates are *never* checked, which is why the workspace README could hold 702-character cells and
+bad coordinates for as long as it did. A tools-crate comment is the opposite condition: it is in the
+corpus, so it is checked, and a finding there is invisible for the different reason that the kind is
+soft. Both failure modes look like a quiet green board.
