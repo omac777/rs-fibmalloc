@@ -471,3 +471,38 @@ worth knowing before a reformat: `citation-runs-sam.md` and `api-crust-rtm-sam.m
 they carry no hard line-number dependency, and the register's 3378 coordinates resolve across 15 `source` files
 only - no docs file is ever a register `source`, so prose is screened by `fib-citation-sam` and never migrated
 into `[key]` tokens.
+
+---
+
+## Appendix (2026-12-24 01:18): the suite census at line 95 is superseded
+
+Written on 2026-12-23, before the facade and ABI crust landed. The claim on line 95 that "250 tests pass across
+the seven gate suites" is false as a present-tense statement and is kept only as the value it had on that date.
+Re-measured per binary in release against this tree, the gate suites are **eleven**, not seven, and total
+**348 passed, 0 failed, 2 ignored**:
+
+| suite | then (line 95) | now |
+|---|---|---|
+| `citation_gate_sam` | 27 | 36 passed / 1 ignored |
+| `bare_gate_sam` | 38 | 39 |
+| `disasm_gate_sam` | 13 | 13 |
+| `topology_gate_sam` | 16 | 16 |
+| mutate (all) | 82 | 116 - split four ways: `mutate_gate_sam` 90, `mutate_alloc_sam` 7, `mutate_free_sam` 11, `mutate_resize_sam` 8 |
+| `quote_gate_sam` | 47 | 86 passed / 1 ignored |
+| `runner_gate_sam` | 27 | 27 |
+| `register_gate_sam` | (unlisted) | 15 |
+
+Two of the four new mutate binaries plus `register_gate_sam` were already present on 2026-12-23 and were simply
+not listed, so part of the 250-to-348 gap is an omission in the old row rather than growth since it. The
+rest is real: the quote suite nearly doubled with the crust, and the citation suite grew by nine.
+
+The claim on line 96 that at least seventeen tests are controls on the gate rather than assertions about the
+allocator is a lower bound and still holds.
+
+`disasm_gate_sam` reporting 13 in both columns is not evidence that nothing changed there. Two of its tests
+were repaired the same day the toolchain moved to 1.103-nightly: the fence census had asserted *exactly one*
+`fence rw,rw` per emitted section, which loop peeling breaks by emitting the same source-level barrier twice,
+and the label/section test had asserted that a live build agrees with the recorded 1.102 artifact about
+`Owner::new`. Both now assert the structural property - each emitted release barrier is followed by a
+`fence r,rw` acquire in the same section, and the divergence between label and section is a property of the
+checked-in artifact - so the count is unchanged because the assertions were made weaker in kind, not added to.
