@@ -552,7 +552,7 @@ honest shape of the remaining work: the code decision above, then a wrapper that
 ## Row 5 closed at checker altitude (2026-12-24 19:45Z)
 
 The candidate above was taken. `Arena::push_zeroed` now zeroes through a slice, at
-`fibmalloc-core/src/arena.rs:7547`, on library commit `aaa1afe`:
+`fibmalloc-core/src/arena.rs:7547`, on library commit `4b6fe80`:
 
 ```rust
 unsafe { core::slice::from_raw_parts_mut(c.ptr, c.len) }.fill(0);
@@ -606,7 +606,7 @@ KILLED-RUNTIME  null guard dropped (line 7530) test process aborted (null/UB der
 
 ### Sweep totals on the slice form, both profiles
 
-All six runtime rounds were re-swept in both profiles on `aaa1afe`, after the classifier fix below, so no number
+All six runtime rounds were re-swept in both profiles on `4b6fe80`, after the classifier fix below, so no number
 here predates the code it measures:
 
 | round | dev | release |
