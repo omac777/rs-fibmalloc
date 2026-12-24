@@ -7539,8 +7539,12 @@ impl Arena {
         // Deviation: that hook ([arena-push-zeroed-6]) is defined at [arena-push-zeroed-6] and compiled away while
         // `__default_zero_on_alloc` is false, so it is inert on this profile. Here the zeroing is the point
         // of the call rather than a build-time default, so a caller asking for a zeroed grant gets one on
-        // every profile.
-        unsafe { core::ptr::write_bytes(c.ptr, 0, c.len) };
+        // every profile. Expressed as a `&mut [u8]` fill, not a raw write, so the type carries the non-null
+        // obligation: rustc says a null base is an invalid argument to `write_bytes` even at length zero, yet
+        // the interpreter declines that case when the address is computed at runtime, which left the guard
+        // above untested. Measured 2026-12-24: with the raw form a removed guard passes miri, with this form
+        // it aborts. The written extent is unchanged, so this is checker visibility, not a behavior fix.
+        unsafe { core::slice::from_raw_parts_mut(c.ptr, c.len) }.fill(0);
         c
     }
 }
