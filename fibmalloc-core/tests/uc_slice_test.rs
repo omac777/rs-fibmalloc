@@ -409,7 +409,10 @@ fn uc10_zeroed_grant_is_cleared_across_its_committed_extent() {
     // no subject. 5000 sits between rungs, so the committed grant is wider than what was asked.
     let n = 5_000;
     let first = a.push_zeroed(n);
-    assert!(!first.ptr.is_null(), "UC-10: a legitimate zeroed request must not fail in a booted arena");
+    assert!(
+        !first.ptr.is_null(),
+        "UC-10: a legitimate zeroed request must not fail in a booted arena"
+    );
     assert!(
         first.len > n,
         "UC-10: this scenario needs a grant wider than the request to test the grant-width claim; measured {} for request {n}",
@@ -429,12 +432,7 @@ fn uc10_zeroed_grant_is_cleared_across_its_committed_extent() {
     assert_eq!(again.len, first.len, "UC-10: and the same committed extent");
     let bytes = unsafe { core::slice::from_raw_parts(again.ptr, again.len) };
     let dirty = bytes.iter().filter(|&&b| b != 0).count();
-    assert_eq!(
-        dirty,
-        0,
-        "UC-10: {dirty} of {} committed bytes survived as non-zero",
-        again.len
-    );
+    assert_eq!(dirty, 0, "UC-10: {dirty} of {} committed bytes survived as non-zero", again.len);
     // Tail past the request, which is the part a request-width clear would leave dirty. Safe to index because
     // the assertion above pins `len > n`.
     assert_eq!(bytes[again.len - 1], 0, "UC-10: last committed byte not cleared");
