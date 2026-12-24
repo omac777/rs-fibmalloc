@@ -17,8 +17,8 @@ libc = { version = "0.2", default-features = false }
 [dev-dependencies]
 # Empty by design, and that emptiness is the point. `regex` and `nom` used to be listed here because the gating
 # tools lived in `src/tools/` and were compiled into the test targets of this crate, which put a regex engine in
-# the dependency graph of an allocator. They now belong to `fibmalloc-sam-tools`. The library's own gates
-# (`tests/gate_test.rs`, `tests/mpsc_test.rs`) need nothing beyond `libc`.
+# the dependency graph of an allocator. Those tools are gone (owner ruling, 24 Dec 2026); the mutation harness
+# lives in the sibling crate `fibmalloc-sam-tools`. The library's own tests need nothing beyond `libc`.
 
 [features]
 # `FIBMALLOC_RUN_BATCH` (`config_fib.hpp:56-58`), which upstream resolves at preprocessing time and then uses
@@ -31,7 +31,8 @@ run-batch = []
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fibmalloc_inspect)'] }
 
-# The gating tools are no longer declared here. `fib-citation-sam` and every engine it shares with the gate tests
-# lives in the sibling crate `fibmalloc-sam-tools`, because a tool that walks the repository needs `walkdir`,
-# `regex`, and `nom`, and none of those belong in the dependency surface of a `no_std` allocator. This crate is
-# the library and nothing else: one `libc` dependency, no binaries.
+# No binaries declared here. The repository-walking gate tools (`fib-citation-sam` and its engines) were
+# removed on 24 Dec 2026; the mutation harness in the sibling crate `fibmalloc-sam-tools` is the only tooling,
+# and it lives outside this crate on purpose - a tool that walks the repository needs `walkdir`, `regex`, and
+# `nom`, and none of those belong in the dependency surface of a `no_std` allocator. This crate is the library
+# and nothing else: one `libc` dependency, no binaries.
