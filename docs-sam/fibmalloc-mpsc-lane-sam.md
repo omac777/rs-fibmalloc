@@ -84,7 +84,7 @@ All on native riscv64, `rustc 1.102.0-nightly (fb83c26bd 2026-12-12)`,
 toolchain `nightly-riscv64gc-unknown-linux-gnu`, `CARGO_TARGET_DIR=$HOME/.jcode/scratch/fibmpsc-sam`,
 `-j 4`.
 
-- `mitts check -p fibmalloc-core --all-targets -j 4`: **0 errors, 0 warnings**.
+- `mitts check -p fibmalloc-core --all-targets -j 4`: **0 errors, 0 warnings** (under the wrapper then in use; `cargo check` today).
 - `cargo test -p fibmalloc-core --lib`: **98 passed, 0 failed** (4 are `mpsc::tests::*`).
 - `cargo test -p fibmalloc-core --test mpsc_test -- --test-threads=1`: **11 passed, 0 failed**.
 - Contention evidence: the multi-producer run reports `mpsc full-ring retries: 4302`, so the capacity-rejection

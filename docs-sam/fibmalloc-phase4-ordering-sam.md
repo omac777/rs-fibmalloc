@@ -315,7 +315,7 @@ Two hazards came out of actually running it this way, both worth repeating.
    `probes-sam/arena-recovered-sam.rs` until the branch carries it properly. That recovery path is luck, not
    a safety net: a file assembled over a hundred incremental edits has no single blob to recover, so the only
    real control is commit-before-you-report. It is also worth naming the temptation this creates, because I
-   felt it - I ran a `mitts check` in a worker's worktree to help, and my verdict would have been a lie about
+   felt it - I ran a check under the wrapper then in use in a worker's worktree to help, and my verdict would have been a lie about
    the lane if I had trusted it. Verification of someone else's claim has to establish that the thing being
    claimed was actually exercised, which for a module means checking it is in the build, not that the build
    is quiet.

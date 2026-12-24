@@ -447,7 +447,7 @@ callers fall back to their root-relative guess instead of trusting an unmarked t
 
 Verified in the direction that matters: reverting the body to the original three-parent chain fails the new test on
 the deep layout, with the reported directory being inside `release/build`. Both gates pass under plain
-`cargo test --release` (the mitts comparison at `--release` gave 13 and 12 tests respectively before the switch).
+`cargo test --release` (the former-wrapper comparison at `--release` gave 13 and 12 tests respectively before the switch).
 
 ## Do not run `cargo fmt` in this repository
 

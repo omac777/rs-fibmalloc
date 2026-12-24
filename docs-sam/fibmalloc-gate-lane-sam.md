@@ -262,9 +262,9 @@ transliteration.
 All commands were bounded (`-j 4`, no `-j 8`, nothing written to `/mnt/rust-ramdisk`) so the board stays
 usable for its other load.
 
-- `mitts check -p fibmalloc-core --all-targets -j 4`: passed, 0 errors, 0 warnings.
+- `mitts check -p fibmalloc-core --all-targets -j 4`: passed, 0 errors, 0 warnings. (the wrapper used at the time; the same stage is `cargo check` now)
 - `cargo test -p fibmalloc-core --test gate_test -j 4 -- --test-threads=1`: 11 passed, 0 failed.
-- Clippy, on a cold target directory and a separate mitts cache, with `-D warnings`: passed. Proof it
+- Clippy, on a cold target directory and a separate cache for the wrapper then in use, with `-D warnings`: passed. Proof it
   really linted rather than replaying a cache: `compiled=4 cached=0 tainted=0 total=4` and
   "4 units with clippy-driver: 4 linted". Log at `$HOME/.jcode/scratch/clippy-gate-sam.log`.
 - `rustfmt 1.12.0-nightly (fb83c26bd6 2026-12-12) --edition 2021 --check`, the nightly
@@ -324,7 +324,7 @@ Actions taken in this lane:
   This document replaces that quarantined file and shares nothing with it but the path.
 - `git status` after restore showed only this lane's owned paths: `fibmalloc-core/src/gate.rs` modified,
   `fibmalloc-core/tests/` untracked.
-- After restoring, `mitts check` and the full test suite were rerun and both passed, and the injected
+- After restoring, the check stage (under the wrapper then in use) and the full test suite were rerun and both passed, and the injected
   strings were grepped for in both source files to confirm none survived.
 
 The self-consistency question that follows, whether any surviving test asserts against content that was in
