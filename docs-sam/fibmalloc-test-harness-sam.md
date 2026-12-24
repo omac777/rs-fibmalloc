@@ -606,18 +606,27 @@ KILLED-RUNTIME  null guard dropped (line 7530) test process aborted (null/UB der
 
 ### Sweep totals on the slice form, both profiles
 
-All six runtime rounds were re-swept in both profiles on `4b6fe80`, after the classifier fix below, so no number
-here predates the code it measures:
+All six runtime rounds were re-swept on `4b6fe80`, after the classifier fix below, so no number here predates the
+code it measures. The dev column is the evidence profile: it is the build that keeps `debug_assert!` bodies and
+std's debug UB preconditions compiled in, which is what makes a misbehaviour visible:
 
 | round | dev | release |
 | --- | --- | --- |
 | `zeroed` | 5 / 0 | 4 / 1 |
 | `zeroed-facade` | 5 / 0 | 4 / 1 |
-| `zeroed-edge` | 2 / 0 | 2 / 0 |
+| `zeroed-edge` | 2 / 0 | 2 / 0 [a](#edge-release-not-a-release-build) |
 | `zeroed-scenario` | 5 / 0 | 4 / 1 |
 | `zeroed-width-core` | 2 / 0 | 2 / 0 |
 | `zeroed-core-matrix` | 5 / 0 | 4 / 1 |
 | **total** | **24 / 0** | **20 / 4** |
+
+<a id="edge-release-not-a-release-build"></a>The `zeroed-edge` release cell is **not a release measurement**. That
+round built its runner as a struct literal that *assigned* `extra`, and the profile flag lives in `extra`, so
+requesting a profile was silently overwritten and the sweep ran the default build while the report read
+`profile: test(dev)`. The cell therefore duplicates the dev verdict rather than recording a second profile. The
+class of bug, not just this row, is fixed by `Runner::with_target`, which composes onto `extra` instead of
+replacing it, and pinned by `naming_a_target_keeps_the_build_flags_that_precede_it_sam` in `mutate_gate_sam`.
+The same shape was in `zeroed-miri`, which is the direct explanation for the `profile: test(dev)` note below.
 
 The four release survivors are two judgments seen through four batteries - the guard three times, the reversed
 assertion once - and each has a mechanism rather than an absence of testing:
@@ -638,7 +647,10 @@ mechanism, not a coincidence: `check_language_ub` returns `!cfg!(miri) && ub_che
 std precondition is deliberately skipped and the diagnostic comes from Miri's own reference validation, which does
 not depend on the cargo profile. Miri was also driven a second way, through the harness with
 `FIBMALLOC_MUTATE_PROFILE=release`, and it reported `profile: test(dev)` - the miri round pins its own `extra` and
-so ignores the profile variable. Worth knowing before reading a miri row as a release row.
+so ignores the profile variable. Worth knowing before reading a miri row as a release row. That specific cause is
+now fixed by `Runner::with_target`, so a future override reaches the miri round too; the direct `cargo +nightly
+miri test --release` measurement above stays the evidence, because Miri's reference validation does not depend on
+the profile either way.
 
 ### The change is free at the machine code level, which one earlier note had assumed against it
 
