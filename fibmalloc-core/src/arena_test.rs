@@ -10808,7 +10808,7 @@ fn resize_grow_by_one_past_a_full_grant_rounds_up_not_down() {
     }
 }
 
-/// wolf's review (`docs-sam/u10-review-sam.md`, OPEN QUESTIONS 2) asked for a native test that borrows, resizes
+/// wolf's review asked for a native test that borrows, resizes
 /// mid-window, and observes `p` live. The literal shape does not compile, and that is the measured answer:
 /// `Owner` holds `&'g Gate` ([arena_test-resize-grow-by-one-past-1]), so a test that acquires through `a.gate` and then calls [arena_test-resize-grow-by-one-past--1]
 /// `a.resize(..)` gets E0502, `cannot borrow a as mutable because it is also borrowed as immutable` (hit

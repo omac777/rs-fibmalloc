@@ -18,8 +18,6 @@
 //! order of updates, and the borrow checker can no longer be defeated by a stale pointer. [`FibTree::tracked`]
 //! records which mode the tree is in, purely so the operations can assert the caller kept its side of the
 //! bargain rather than silently dropping counts.
-//!
-//! This is de-unsafe item 1 from docs-sam/fibmalloc-rust-port-design-sam.md.
 
 use crate::config::{FIB_NIL, NODE_COUNT};
 use crate::topology::{LAYOUTS, RANK_COUNT, TOPOLOGY, fib_right};

@@ -5,7 +5,7 @@
 //! definitions would hijack the process allocator of anything that merely depended on it. Here the symbols are
 //! the artifact: `crate-type = ["staticlib", "cdylib"]`, so a consumer either preloads the `.so` (which
 //! interposes, because a preloaded object is searched before libc) or links the `.a` (which replaces libc's
-//! malloc outright). Both are deliberate. Decision 4 of `docs-sam/fibmalloc-rust-port-design-sam.md`.
+//! malloc outright). Both are deliberate.
 //!
 //! # Why every block has a header
 //!

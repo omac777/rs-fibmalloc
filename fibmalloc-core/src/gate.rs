@@ -28,8 +28,7 @@
 //! ordering supplies the StoreLoad barrier that makes the other thread's store visible to it. On x86-TSO the
 //! window does not exist, which is how this survives there. So both constructors here carry an unconditional
 //! `fence(SeqCst)` (`fence rw,rw` on riscv64) at the point upstream places its barrier. No unit test can
-//! demonstrate the absence of that race; the argument for it is the ordering table in
-//! `docs-sam/fibmalloc-gate-lane-sam.md`.
+//! demonstrate the absence of that race.
 
 // Two `unsafe` blocks, both of them the `membarrier` syscall, which is the whole reason this module exists. The
 // allow is scoped here rather than at the crate root, matching `va.rs` and `region.rs`, so a new unsafe site
@@ -68,7 +67,7 @@ const EXPEDITED_SAFE: u8 = 2;
 /// Whether the production borrower path is allowed to take upstream's expedited arm, i.e. issue
 /// `membarrier(PRIVATE_EXPEDITED)` instead of relying on the `fence(SeqCst)` in `Exclusive::new`.
 ///
-/// `false`, and the reason is measured rather than stylistic (`docs-sam/fibmalloc-gate-barrier-cost-sam.md`):
+/// `false`, and the reason is measured rather than stylistic:
 /// - Cost. Dropping the syscall and keeping both fences measures 527.6 ns -> 48.3 ns idle (10.9x) and
 ///   4980.9 ns -> 304.2 ns with the owner live on another core (16.4x). The owner path is unaffected either way
 ///   (~30 ns), but the IPI interrupts it: in the same timed window the owner completed 61911 acquisitions with
@@ -90,9 +89,9 @@ const PRODUCTION_MEMBARRIER: bool = false;
 /// True once `membarrier(PRIVATE_EXPEDITED, 0, 0)` is known to work on this kernel.
 ///
 /// This is board measurement, not inference: `MEMBARRIER_CMD_QUERY`, `REGISTER_PRIVATE_EXPEDITED` and
-/// `PRIVATE_EXPEDITED` all returned 0 on kernel 7.3.8 riscv64 (docs-sam/fibmalloc-micron-dependency-sam.md, H4 and
-/// the probe table). That is why upstream's fast branch is the one taken here, and why its fall-through is a real
-/// risk rather than a theoretical one. A `#[cfg]` cannot express it: availability is a property of the running
+/// `PRIVATE_EXPEDITED` all returned 0 on kernel 7.3.8 riscv64. That is why upstream's fast branch is the one
+/// taken here, and why its fall-through is a real risk rather than a theoretical one. A `#[cfg]` cannot express
+/// it: availability is a property of the running
 /// kernel, not of the target triple.
 ///
 /// Treating it as a process-wide constant is sound for two reasons, both of which also justify caching it across
@@ -125,11 +124,9 @@ pub struct Gate {
     /// value cannot change without `&mut`, which is precisely what the borrower does to it. Two facts make the
     /// substitution free rather than a layout change. The first is asserted in `tests` below: `AtomicBool` and
     /// `bool` agree in size and alignment on riscv64, so swapping one for the other cannot move a field of the
-    /// arena. The second is measured on this board at `a74ee5e` (phase 4 notes of
-    /// `docs-sam/fibmalloc-rust-port-design-sam.md`): a `Relaxed` load/store emits bare `lb`/`sb` with no fence,
-    /// indistinguishable from a plain access. The size agreement is restated with the rest of the ordering table
-    /// in `docs-sam/fibmalloc-gate-lane-sam.md`. Only acquire and release cost a fence, and those are the sites
-    /// upstream asked for a fence at anyway.
+    /// arena. The second is measured on this board at `a74ee5e`: a `Relaxed` load/store emits bare `lb`/`sb`
+    /// with no fence, indistinguishable from a plain access. Only acquire and release cost a fence, and those
+    /// are the sites upstream asked for a fence at anyway.
     active: AtomicBool,
     /// Whether a borrower has claimed the gate ([gate-top-15]). See the `active` field for why this is atomic as well.
     requested: AtomicBool,
@@ -261,8 +258,7 @@ fn register_expedited() -> bool {
     }
     // SAFETY: a syscall with four constant arguments matching the kernel's `membarrier(cmd, flags, cpu)`
     // signature. No pointer crosses into the kernel, so there is nothing for it to write, the return value is
-    // inspected rather than assumed, and `SYS_membarrier` is the number this ABI uses (libc riscv64: 283, as
-    // recorded in docs-sam/fibmalloc-micron-dependency-sam.md).
+    // inspected rather than assumed, and `SYS_membarrier` is the number this ABI uses (libc riscv64: 283).
     let ok = unsafe { libc::syscall(libc::SYS_membarrier, REGISTER_EXPEDITED, 0, 0) == 0 };
     PRIVATE_EXPEDITED_SUPPORTED.store(ok, Ordering::Relaxed);
     ok

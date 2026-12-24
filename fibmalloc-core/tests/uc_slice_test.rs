@@ -8,8 +8,7 @@
 //!
 //! So this file is deliberately **thin and tall**: one scenario per test, the first test per capability,
 //! written against the top of the stack a caller actually touches. Breadth lives elsewhere (the unit tests in
-//! `src/arena_test.rs` and `tests/gate_test.rs`); widening each UC into a matrix is the follow-up, tracked in
-//! `API-REQUIREMENTS-sam.md` §5.
+//! `src/arena_test.rs` and `tests/gate_test.rs`); widening each UC into a matrix is the follow-up.
 //!
 //! # Why these call `Arena` directly and not `malloc`
 //!
@@ -196,7 +195,7 @@ fn uc05_zero_and_null_are_not_errors() {
 /// `total_usage` is `mapped_bytes` (`arena.rs:6184`-`:6187`), i.e. the committed footprint, so the promise
 /// under test is "nonzero once windows exist, and monotone across allocation".
 ///
-/// Corrected 2026-12-21 after the audit (`docs-sam/api-crust-rtm-sam.md` §7.1 defect 2, confirmed by dromedary
+/// Corrected 2026-12-21 after the review (defect 2, confirmed by dromedary
 /// at 06:26): an earlier revision asserted the side-effect-free clause as **self-equality** -
 /// `assert_eq!(a.available_buffer(), a.available_buffer())` and
 /// `assert_eq!(a.size_of_alloc(p), a.size_of_alloc(p))`. Those are tautologies: they compare an expression

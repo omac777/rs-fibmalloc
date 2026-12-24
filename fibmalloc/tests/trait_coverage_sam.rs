@@ -17,8 +17,8 @@
 //! - `gate::private_expedited` - a private free function reached only through the `membarrier` path inside
 //!   `Exclusive::new`. The `every_reachable_debug_impl_is_entered` test below *attempts* it via the public
 //!   `try_acquire_exclusive`. Measured on this board the call returns `Some` (so `Exclusive::fmt` is entered),
-//!   but `private_expedited` has no separate symbol in the merged profile; the reason is not pinned here and
-//!   `docs-sam/fibmalloc-coverage-faq-sam.md` records what was and was not established. Its `Some` outcome is
+//!   but `private_expedited` has no separate symbol in the merged profile and the reason is not pinned here.
+//!   Its `Some` outcome is
 //!   kernel-dependent, so the `Exclusive` assertion is guarded rather than required.
 
 use std::hint::black_box;

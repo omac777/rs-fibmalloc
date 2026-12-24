@@ -4,8 +4,7 @@
 //! in a system requirements specification ... then drill them down into lower-level test cases for breadth."*
 //! `tests/uc_slice_test.rs:60` (`uc01_alloc_write_read_free`) is the level-0 case: one 1024-byte grant,
 //! written, read back, freed. This file is its level-1 drill-down across the size axis - the whole ladder held
-//! live at once, the rung edges on both sides, and the two documented refusals. `docs-sam/api-crust-rtm-sam.md`
-//! §5 lists the owed UC-01 cases.
+//! live at once, the rung edges on both sides, and the two documented refusals.
 //!
 //! # Provenance
 //!
@@ -514,7 +513,7 @@ fn consecutive_grants_of_one_size_are_spaced_by_exactly_their_capacity() {
 
 /// UC-01 level-1 case 7: the **tier a grant is charged to** is observable through the public
 /// accounting, and the capacity number is not enough to see it. Written as a direct response to
-/// mutation round 1 (§7.4 of `docs-sam/api-crust-rtm-sam.md`): changing `arena.rs:6588` from
+/// mutation round 1: changing `arena.rs:6586` from
 /// `n < FIB_UNIT` to `n <= FIB_UNIT` **survived** my six prior cases, because for `n = FIB_UNIT`
 /// the precise arm's last rung and the whole-run arm's first rung both report capacity 4096, so a
 /// capacity-equality oracle is blind to the tier switch. Measured: at `n = 4096`, clean code

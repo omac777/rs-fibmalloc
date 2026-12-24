@@ -5,8 +5,7 @@
 //! but changes the shape (a different page size, a different greedy scan) fails loudly instead of silently
 //! producing a valid-but-different allocator.
 //!
-//! Every expected value is transcribed from the probe output in
-//! `docs-sam/fibmalloc-buddy-tree-and-runs-sam.md`. That document derived offsets from a System-V alignment model
+//! Every expected value is transcribed from a System-V alignment model
 //! rather than a compiled binary, because upstream cannot be built on riscv64 (`micron` has no riscv64 arch
 //! branch). So these are spec-conformance tests against that derivation, not against a running fibmalloc, and
 //! they inherit its uncertainty.

@@ -416,10 +416,10 @@ fn expedited_is_stable_across_repeated_construction() {
     for t in threads {
         assert!(t.join().expect("resolver thread panicked"), "a thread saw expedited change value");
     }
-    // Board fact, recorded in docs-sam/fibmalloc-micron-dependency-sam.md (H4 probe table): registration succeeds
+    // Board fact: registration succeeds
     // on kernel 7.3.8 riscv64. Note what this does *not* assert: `PRODUCTION_MEMBARRIER` is false in gate.rs, so the
-    // borrower does not take this arm for ordering even when it resolves true (measured reason in
-    // docs-sam/fibmalloc-gate-barrier-cost-sam.md). This test is about the kernel probe and the process-wide latch
+    // borrower does not take this arm for ordering even when it resolves true. This test is about the kernel probe
+    // and the process-wide latch
     // being stable, not about which arm the gate uses. If `value` ever starts failing, the kernel lost the capability
     // and `failed_exclusive_*` become the only coverage of that arm.
     assert!(value, "private_expedited is available on this board");

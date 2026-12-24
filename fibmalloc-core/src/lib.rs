@@ -1,9 +1,7 @@
 //! Rust port of the fibmalloc Fibonacci-buddy allocator, core crate.
 //!
 //! Status: phase 3 of 7. The compile-time topology, the runtime buddy tree, and the address-translation
-//! layer exist; there is no allocator yet, and this crate defines no `malloc` symbols. See
-//! `docs-sam/fibmalloc-rust-port-design-sam.md` for the plan and the decisions this code implements,
-//! and `docs-sam/fibmalloc-buddy-tree-and-runs-sam.md` for the upstream source transcription.
+//! layer exist; there is no allocator yet, and this crate defines no `malloc` symbols.
 //!
 //! Derived from upstream fibmalloc (`a7d1b67`), MIT, (c) David Lucius Severus. No C++ header is
 //! compiled here: upstream cannot build on riscv64 because its dependency `micron` has no riscv64

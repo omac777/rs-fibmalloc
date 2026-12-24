@@ -23,19 +23,17 @@
 //! A null that reaches the call at runtime is accepted, because `write_bytes(_, 0, 0)` is not an access.
 //! `push_zeroed` has the second kind - `c.ptr` comes from `self.push(n)`, so the compiler cannot prove
 //! it. An earlier draft of this note attributed that rejection to miri; it was a misread of a
-//! compile-time lint, corrected 2026-12-24 18:30Z and recorded in `docs-sam/fibmalloc-test-harness-sam.md`
-//! under "Row 5 breadth at core altitude".
+//! compile-time lint, corrected 2026-12-24 18:30Z.
 //!
 //! So the guard was load-bearing on a promise rustc stated and no checker enforced for a
 //! runtime-computed null while the zeroing was raw. Expressing it through a slice is what made the
 //! obligation checkable, which is why row 5's `B` is now credited - and why that credit is bounded: the
 //! old form really was invisible, so the kill evidences the shape that ships, not a defect that was
-//! always caught. Full sweep numbers, both profiles, are in `docs-sam/fibmalloc-test-harness-sam.md`
-//! under "Row 5 closed at checker altitude".
+//! always caught.
 //!
 //! # Why this file does not call `boot`
 //!
-//! `STATE-RUST-PORT-sam.md` records miri as a stop for this port, and the stop is real: an arena
+//! miri is a stop for this port, and the stop is real: an arena
 //! that provisions maps its reservation `PROT_NONE`, and miri refuses `mmap`/`mprotect` with
 //! protections other than `PROT_READ`/`PROT_READ|PROT_WRITE` (`fibmalloc-core/src/va.rs:115`).
 //! That is why the level-0 scenario in `uc_slice_test.rs` cannot be interpreted at all - it boots.

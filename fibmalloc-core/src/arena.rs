@@ -18,8 +18,8 @@
 //!
 //! ## Ordering, which U1 does not have to decide
 //!
-//! The plan's open item "U3 ordering: `reclaim_subtree` calls `evict`/`release_run`, which are later"
-//! (`docs-sam/fibmalloc-arena-plan-sam.md`, U3) is not a U1 decision and is deliberately not made here. U1
+//! The open item "U3 ordering: `reclaim_subtree` calls `evict`/`release_run`, which are later" is not a U1
+//! decision and is deliberately not made here. U1
 //! ports declarations only, so it contains no body that could call anything; the first function with a body is
 //! `hint_index` ([arena-top-4]), which upstream also defines before every one of its callers and which calls nothing.
 //! When U3 lands, forward-declaration is not available in Rust in the C++ sense anyway - the equivalent is
@@ -78,9 +78,8 @@
 //! `tier_bytes` write is paired with `account()`, which is a release store ([arena-top-23]). They are
 //! `AtomicUsize` here, where the C++ has plain `usize` reached through `micron::atom::store`. `window_count`
 //! and `retained_bytes` stay plain because every one of their sites is owner-gated; making them atomic to
-//! "match the neighbours" would be a change with no evidence behind it. §3 of
-//! `docs-sam/fibmalloc-arena-plan-sam.md` lists the fourteen `account()` call sites and the
-//! `Relaxed`-load/`Release`-store decision U2 implements.
+//! "match the neighbours" would be a change with no evidence behind it. Every `account()` site is a
+//! `Relaxed`-load/`Release`-store, which is what U2 implements.
 
 // `remember_hint` is declared `unsafe` because it carries a precondition the type system cannot express -
 // `p` must be a live allocation inside `r` - not because its body performs an unsafe operation: it writes
@@ -417,7 +416,7 @@ pub unsafe fn remember_hint(hints: &mut HintTable, p: *const u8, r: NonNull<Run>
 /// proven for the two LP64 targets micron does support and assumed to carry over, which is safe on the merits -
 /// both members are pointer-width and RISC-V is LP64 - but it is an assumption, and it is written here so a
 /// later reader can see that the figure is not board-measured. Upstream fibmalloc itself can never be measured
-/// on this board for the same reason (`fibmalloc-micron-dependency-sam.md` §5, i256 row).
+/// on this board for the same reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C, align(16))]
 pub struct Chunk {
@@ -3159,8 +3158,7 @@ impl ArenaState {
 
     // - [arena-reserve-run-37], 470-481, 494-497, 536-549
     //
-    // The `take_parked` chain, pulled forward from U4 into U3b by
-    // `docs-sam/fibmalloc-arena-lane-sam.md` section 2 item 4: `take_parked` is the only consumer of
+    // The `take_parked` chain, pulled forward from U4 into U3b: `take_parked` is the only consumer of
     // a parked run and it reaches `spill_hot` -> `store_slot` -> `vacate_slot`, so those three come
     // with it to close the dependency chain inside one build step rather than leaving a `TODO(U4)`
     // hole in the middle of U3. store_slot bottoms out in `Magazine::put` ([arena-reserve-run-38], already

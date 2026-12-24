@@ -4,9 +4,8 @@
 //! in a system requirements specification ... then drill them down into lower-level test cases for breadth."*
 //! `tests/uc_slice_test.rs` supplies the level-0 pair (`uc02_grow_preserves_content`,
 //! `uc03_shrink_is_in_place_and_keeps_the_block_live`). This file is the level-1 matrix for the same two use
-//! cases: size ladder, boundary values, negative cases, profile variants. `docs-sam/api-crust-rtm-sam.md` §5
-//! lists the owed cases and §7.1 ranks this file's neighbour-isolation case as the highest-value gap in the
-//! audit, because `abcmalloc_realloc.cpp:10-17` records that the C++ test exists after a real defect: a
+//! cases: size ladder, boundary values, negative cases, profile variants. The neighbour-isolation case
+//! below is the highest-value one because `abcmalloc_realloc.cpp:10-17` records that the C++ test exists after a real defect: a
 //! `realloc` that over-reported a block's usable size wrote past the grant and corrupted an adjacent live
 //! block. Rust had **zero** unit-level `resize` call sites before this file.
 //!

@@ -17,8 +17,8 @@
 //!
 //! Upstream guards the free lists with a spin lock and touches them through plain fields. This port uses
 //! atomic storage for every global instead, for two reasons. `static mut` references are a hard error in
-//! edition 2024, and the micron analysis in `docs-sam/fibmalloc-micron-dependency-sam.md` found 44 live
-//! `atom::*` sites sitting on non-atomic fields across 11 storage locations; making the storage atomic now
+//! edition 2024, and the micron analysis found 44 live `atom::*` sites sitting on non-atomic fields across 11
+//! storage locations; making the storage atomic now
 //! is what keeps phase 4 from having to rewrite these types.
 //!
 //! The result is that this module needs `unsafe` only where it crosses into the kernel.

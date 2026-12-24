@@ -25,8 +25,8 @@
 //! store is a Release, so an Acquire load that finds the pointer also sees every field. The one exception is
 //! [`Region::frozen`], which [region-top-1] sets after publication. Upstream keeps that a plain `bool`
 //! because the write happens under the owning arena's exclusive gate; this port makes it an `AtomicBool`
-//! anyway, following the finding in `docs-sam/fibmalloc-micron-dependency-sam.md` that 44 live `atom::*`
-//! sites sit on non-atomic storage and that a porter must fix the storage, not just the access.
+//! anyway, following the finding that 44 live `atom::*` sites sit on non-atomic storage and that a porter must
+//! fix the storage, not just the access.
 //!
 //! # The hazard this module cannot remove
 //!

@@ -22,8 +22,7 @@
 //! present.
 //!
 //! So: do not replace the atomic load with a non-atomic load plus `spin_loop()`, and do not add a fence to
-//! "make the hint work". Both changes look equivalent and are not. See
-//! `docs-sam/fibmalloc-rust-port-design-sam.md` and `docs-sam/fibmalloc-micron-dependency-sam.md`.
+//! "make the hint work". Both changes look equivalent and are not.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 

@@ -7,8 +7,7 @@
 //! RV, carrying over only the tuning values that are genuinely portable.
 //!
 //! The one place the architecture does show up is memory ordering, and that is a correctness
-//! difference rather than a tuning one. See the module comment in [`crate::topology`] and the RVWMA
-//! note in `docs-sam/fibmalloc-rust-port-design-sam.md`.
+//! difference rather than a tuning one. See the module comment in [`crate::topology`].
 
 /// OS page size on the Milk-V Titan (UltraRISC UR-DP1000), measured on the board.
 ///
@@ -98,7 +97,7 @@ pub const CLASS_HUGE: usize = 1 << 18;
 /// Upstream derives this as `sizeof(micron::simd::i256)`, which is a type that cannot exist on riscv64 (the
 /// build dies at [config-top-22], "no SIMD type backend matched"). The value 32 is nevertheless settled
 /// rather than guessed: the upstream `static_assert` passes for x86_64 (`__m256i`) and aarch64
-/// (`int32x4x2_t`), both 32 bytes. See docs-sam/fibmalloc-micron-dependency-sam.md section 6.
+/// (`int32x4x2_t`), both 32 bytes.
 pub const HDR_OFFSET: usize = 32;
 
 /// Redzone width when redzones are enabled, `__default_redzone_size` ([config-top-23]).

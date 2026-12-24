@@ -4,9 +4,8 @@
 //! sequences that only real allocation traffic would produce". So the weight is on the conservation checks and
 //! the soak, which catch an off-by-one in the intrusive list arithmetic that a happy-path test would not.
 //!
-//! Every expected number comes from the same probe-derived spec as `topology_test.rs`, recorded in
-//! `docs-sam/fibmalloc-buddy-tree-and-runs-sam.md`. These are spec-conformance tests, not tests against a running
-//! fibmalloc, since upstream cannot be built on riscv64.
+//! Every expected number comes from the same probe-derived spec as `topology_test.rs`. These are
+//! spec-conformance tests, not tests against a running fibmalloc, since upstream cannot be built on riscv64.
 
 use super::*;
 use crate::config::{FIB_UNITS, PAGE_SIZE, SHEET_ALIGN};

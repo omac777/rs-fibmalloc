@@ -271,9 +271,6 @@ mechanism that caught them is the same one worth reusing - run the probe, and wh
 the probe before believing the finding. A coordinate that resolves against the wrong same-named file reports
 a true statement as a defect; check which tree you resolved it in.
 
-Cross-reference: `docs-sam/riscv-fence-encodings-sam.md` for the bit-level `FENCE` and `pause` encodings,
-which is where the `fence.tso` value that two earlier documents had wrong is pinned to `llvm-mc` output.
-
 ## 9. Inline `asm!` as a way to get around this list: mostly a trap
 
 The natural follow-up question is whether `asm!` can buy instructions the compiler will not emit,
