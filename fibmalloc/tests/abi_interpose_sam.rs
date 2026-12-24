@@ -69,7 +69,7 @@ const A_NAME: &str = "libfibmalloc_abi.a";
 /// whole RVA22 feature list. Measured here with `cargo build -p fibmalloc-abi -vv`: with
 /// `RUSTFLAGS="-C instrument-coverage"` the log carried 6 copies of `instrument-coverage` and zero of
 /// `fuse-ld=wild`, zero of `target-feature=+zba`; the same build with no override carried 12 of each. Instrumentation
-/// lives in that config file, where it merges and where `cargo` and `mitts` both read it.
+/// lives in that config file, where it merges and where every cargo subcommand reads it.
 const INSTRUMENT_FLAG: &str = "-C instrument-coverage";
 /// Where `config.toml` says profiles land, used when the variable is somehow unset. Relative to the repo root,
 /// which is the parent of this crate's manifest directory.
@@ -95,7 +95,7 @@ fn instrumented(candidate: &Path) -> bool {
 ///
 /// Taken from `LLVM_PROFILE_FILE`, which cargo sets in the test process's environment from `config.toml`, so the
 /// harness follows the project's setting instead of second-guessing it - including when a caller overrides the
-/// path or when `mitts coverage` points profiles at its own run directory. Only the directory is reused; the
+/// path or when a caller's own runner points profiles at its run directory. Only the directory is reused; the
 /// template is not, because the filename has to stay distinguishable per process.
 fn profile_dir() -> Option<PathBuf> {
     let dir = match std::env::var("LLVM_PROFILE_FILE") {

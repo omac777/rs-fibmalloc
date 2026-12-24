@@ -383,7 +383,7 @@ first pass needs:
 - Re-verify every line number against the header at the moment of writing, including the ones in
   this document. Plan §10 item 5 is the cautionary example, and this document already caught one of
   the plan's own ranges being wrong in kind (`evict`'s template declaration sits above `:1221`).
-- Build with `/mitts-build` and a lane-specific `CARGO_TARGET_DIR` + `MITTS_CACHE_DIR`; two lanes
+- Build with plain `cargo` and a lane-specific `CARGO_TARGET_DIR`; two lanes
   sharing a target dir serialise on the lock.
 - Commit identity: `git -c user.name="David Marceau" -c user.email="uticdmarceau2007@yahoo.ca" commit`.
 
@@ -2075,7 +2075,7 @@ actual outcome rather than the one the constant appears to ask for.
 
 ### 24.5 Gates for U6b
 
-Measured on this board after the final edits:
+Measured on this board after the final edits (under the then-current `mitts` runner, since superseded):
 
 | check | result |
 |---|---|

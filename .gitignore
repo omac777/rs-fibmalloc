@@ -15,7 +15,7 @@
 
 **/*.rs.bk
 
-# mitts / wild scratch
+# wild linker scratch
 .wild/
 
 # Emacs and editor backups, plus editor/tooling state.

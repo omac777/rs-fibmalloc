@@ -4,13 +4,13 @@
 # Stages: test, clippy, release, clippy-cold, doc, fmt, linker-evidence, linker-banner, footprint, feature-run,
 # quote/citation, bare, orphan, pins, coordination, gate_tests, gate_clippy, gate_fmt. A stage logs separately so a failure names itself.
 #
-# Mitts verbosity always goes AFTER the subcommand: `mitts test -v`, never `mitts -v test`. run_stage enforces
-# that order for every stage it runs, because the owner made the trailing position a hard rule.
+# Cargo verbosity goes AFTER the subcommand: `cargo test -v`, not `cargo -v test`. run_stage keeps that
+# order for every stage it runs; cargo accepts either position, measured, so the trailing form is convention.
 #
 # The linker policy is proven three ways here:
-#   1. `-C linker=clang` and `-fuse-ld=wild` are grepped out of rustc's own printed command line. Note this
-#      only shows the DRIVER, and under `mitts test` the driver is the mitts link-timing wrapper rather than
-#      clang directly, because mitts substitutes itself, execs clang, and resolves wild underneath it.
+#   1. `-C linker=clang` and `-fuse-ld=wild` are grepped out of rustc's own printed command line. Under plain
+#      cargo this shows the real driver, clang, because cargo execs the configured linker directly and there
+#      is no timing wrapper substituting itself in front of it. The banner stage below is still the backstop.
 #   2. The footprint stage proves the built rlib carries one copy of each topology table, reading every codegen
 #      object in the archive rather than one, which is what lets it see a duplication across codegen units.
 #   3. The linker-banner stage reads the backend straight out of the linked unit-test executable's .comment
@@ -28,11 +28,11 @@ set -uo pipefail
 PROJECT_DIR=${FIB_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 cd "$PROJECT_DIR" || exit 1
 export PATH="$HOME/.cargo/bin:$PATH"
-# MITTS names the tool binary. It must point at the patched build, not the installed one: the installed mitts
-# predates the riscv64 fixes this workspace needs. Same reasoning as points-cube's script.
-MITTS=${MITTS:-/home/fedora/mitts/target/release/mitts}
-command -v "$MITTS" >/dev/null 2>&1 || { echo "error: MITTS='$MITTS' not found or not executable" >&2; exit 2; }
-export MITTS_CACHE_DIR=${MITTS_CACHE_DIR:-/home/fedora/.cache/mitts-sam}
+# CARGO names the tool binary, and it is plain cargo. mitts is no longer used: it is not a ready drop-in
+# replacement for cargo, so nothing here depends on a patched build of it. Overridable for a wrapper script.
+CARGO=${CARGO:-cargo}
+command -v "$CARGO" >/dev/null 2>&1 || { echo "error: CARGO='$CARGO' not found or not executable" >&2; exit 2; }
+# No shared CAS directory is configured, because cargo keeps its artifacts in CARGO_TARGET_DIR below.
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/mnt/rust-ramdisk/target-fibmalloc-sam}
 # JOBS bounds cargo's parallelism. This board also runs the user's web server, so the default is 4 rather than
 # the 8 earlier revisions used. A definitive full pass is still `JOBS=8 scripts/run-gates-sam.sh`.
@@ -53,15 +53,15 @@ CITE_DEV_LOG=$SCRATCH/fib-citation-advisory-sam.log
 : > "$SUMMARY"
 say() { echo "$@" | tee -a "$SUMMARY"; }
 
-# The patched mitts must come first on PATH. Mitts substitutes *itself* as the linker driver when it wraps a
-# link to measure it, and it finds "itself" by PATH lookup, not via $MITTS. With ~/.cargo/bin first, that
-# wrapper silently resolved to the installed mitts 0.5.23@7924bb7 instead of the required patched
-# 0.5.23@0376616, so the riscv64 link fixes were not on the path that actually linked the test binaries.
-export PATH="$(dirname "$MITTS"):$PATH"
-say "=== link-wrapper mitts on PATH: $(command -v mitts) ($(mitts --version 2>/dev/null | head -1)) ==="
+# Nothing has to precede cargo on PATH any more. Under mitts the tool substituted *itself* as the linker
+# driver when it wrapped a link to measure it, and it found itself by PATH lookup rather than via $MITTS, so
+# the installed 0.5.23@7924bb7 silently took over the link step from the patched 0.5.23@0376616 and the
+# riscv64 link fixes never reached the test binaries. Cargo has no such indirection: see PATH set above.
+say "=== build tool PATH resolves to: $(command -v cargo) ==="
+say "=== linker driver on PATH: $(command -v clang) ($(clang --version 2>/dev/null | head -1)) ==="
 
 say "=== fibmalloc gates start $(date -Is) ==="
-say "=== tool: $MITTS ($("$MITTS" --version 2>/dev/null | head -1)) ==="
+say "=== tool: $CARGO ($("$CARGO" --version 2>/dev/null | head -1)) ==="
 say "=== target: $CARGO_TARGET_DIR ==="
 
 LAST_RC=0
@@ -69,9 +69,9 @@ run_stage() {
   name=$1; shift
   log=$SCRATCH/fib-$name-sam.log
   local sub=$1; shift
-  say "--- $name: $MITTS $sub -v $* (log: $log)"
+  say "--- $name: $CARGO $sub -v $* (log: $log)"
   local start=$SECONDS
-  "$MITTS" "$sub" -v "$@" > "$log" 2>&1
+  "$CARGO" "$sub" -v "$@" > "$log" 2>&1
   local rc=$?
   local dur=$((SECONDS - start))
   local errs warns
@@ -81,7 +81,7 @@ run_stage() {
   warns=$(sed -e 's/\x1b\[[0-9;]*m//g' "$log" | grep -cE '^warning' 2>/dev/null || true)
   errs=${errs:-0}; warns=${warns:-0}
   local verdict
-  verdict=$(sed -e 's/\x1b\[[0-9;]*m//g' "$log" | grep -E "profile completed|failed" | tail -1 | tr -s ' ')
+  verdict=$(sed -e 's/\x1b\[[0-9;]*m//g' "$log" | grep -E "Finished|test result:|^error" | tail -1 | tr -s ' ')
   say "    $name -> rc=$rc ${dur}s errors=$errs warnings=$warns |$verdict"
   printf 'JCODE_PROGRESS {"message":"%s rc=%s %ss errs=%s","percent":null}\n' "$name" "$rc" "$dur" "$errs"
   LAST_RC=$rc
@@ -195,11 +195,11 @@ fi
 # Prove no gcc driver reached rustc, and that wild was selected via clang's -fuse-ld. Fail closed: an empty
 # grep must never read as a pass.
 #
-# The driver record only exists if rustc actually RAN. When every stage above is a cache hit, mitts restores
+# The driver record only exists if rustc actually RAN. When every stage above is a cache hit, cargo reuses
 # artifacts and prints no rustc command line at all, so a zero count is an absence of evidence rather than
-# evidence of a gcc fallback. Forcing a cold target dir is not enough either, because mitts also consults the
-# shared CAS in MITTS_CACHE_DIR and can restore from it without compiling. This stage therefore uses plain
-# cargo with a fresh target dir, which has no such cache and must invoke rustc. `cargo build -v` prints the full
+# evidence of a gcc fallback. A populated target dir is the only cache in play now, since there is no shared
+# CAS directory to restore from, so wiping CARGO_TARGET_DIR for this stage is sufficient to force a compile.
+# This stage therefore uses plain cargo with a fresh target dir, which must invoke rustc. `cargo build -v` prints the full
 # compiler command line, and it still honours .cargo/config.toml, so the linker flags it shows are the ones
 # the real build uses. Same reason the clippy-cold check above uses cargo.
 LINK_LOG=$SCRATCH/fib-linker-sam.log
@@ -232,10 +232,10 @@ else
   NOGCC_RC=0
 fi
 
-# Linker proof from the artifact itself, not only from command lines. `mitts test` links a real executable, so
+# Linker proof from the artifact itself, not only from command lines. `cargo test` links a real executable, so
 # its .comment section carries the backend's own banner. This closes a gap the argv grep cannot: rustc's
-# command line shows the DRIVER, and under mitts the driver is the mitts link-timing wrapper, which then
-# execs clang with -fuse-ld=wild. Only the output binary records which backend actually wrote it.
+# command line shows the DRIVER, which is clang, and clang then selects the backend with -fuse-ld=wild.
+# Only the output binary records which linker actually wrote it, so this stage stays even under plain cargo.
 #
 # A note on what is NOT a violation: .comment also carries `GCC: (GNU) ...` producer strings. Those come from
 # the distro's prebuilt crt objects and libc startup files, which were compiled by GCC long before this build.
@@ -325,7 +325,7 @@ fi
 # Non-default feature profiles. `run-batch` selects a different magazine TYPE (`__fib_magazine<true>`'s batch
 # specialisation), so it changes struct sizes and could break a build without affecting the default one at all.
 # Every stage above runs with default features only, so nothing else would notice. Uses plain cargo with its own
-# throwaway dir because mitts can restore a cached build, and a restored build proves nothing about compilation.
+# throwaway dir so a reused artifact cannot stand in for a compile, which would prove nothing about the profile.
 FEAT_LOG=$SCRATCH/fib-features-sam.log
 say "--- feature-run-batch: cargo test --all-features, which selects the batch magazine type (log: $FEAT_LOG)"
 rm -rf "$SCRATCH/fibfeatures-sam"

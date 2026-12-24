@@ -348,13 +348,13 @@ From the owner, enforced per-project and never globally:
 - No gcc anywhere. clang as compiler *and* linker driver, enforced in `.cargo/config.toml` with
   `CC`/`CXX` set with `force = true`, as in points-cube.
 - `wild` as linker, reached through clang via `-C link-arg=-B$HOME/.cargo/bin -C link-arg=-fuse-ld=wild`.
-  Never `mitts`' own linker. Proof is `Linker: Wild` in `.comment`; note that a `-v` log may legitimately
-  show `-C linker=/path/to/mitts`, which is mitts' link-timing pass-through wrapper re-execing clang, not
-  a violation (see `rs-dma-wgpu-points-cube/ENVIRONMENT.md`).
-- `mitts`, not `cargo`, and verbosity always *after* the subcommand: `mitts test -v ...`, never
-  `mitts -v test`.
-- `MITTS_CACHE_DIR` on NVMe (`~/.cache/mitts`), build output on the ramdisk
-  (`CARGO_TARGET_DIR=/mnt/rust-ramdisk/target`). Current spare: 32 GiB ramdisk with 28 GiB free, 54 GiB
+  Never a wrapper's own linker. Proof is `Linker: Wild` in `.comment`, read off the linked artifact, plus
+  `-C linker=clang` and `-fuse-ld=wild` in a cold verbose build log (see
+  `rs-dma-wgpu-points-cube/ENVIRONMENT.md`).
+- `cargo`, not a build wrapper, and verbosity always *after* the subcommand: `cargo test -v ...`, never
+  `cargo -v test`.
+- Build output on the ramdisk (`CARGO_TARGET_DIR=/mnt/rust-ramdisk/target`); the crates registry stays on
+  NVMe under `~/.cargo`. Current spare: 32 GiB ramdisk with 28 GiB free, 54 GiB
   available RAM.
 - Latest nightly, native riscv64 only.
 - No `nohup` for long builds; use the harness's tracked background mechanism.
@@ -365,9 +365,10 @@ From the owner, enforced per-project and never globally:
   `pull: true`, `push: false`, and `omac777/rs-fibmalloc` does not exist yet. Need either credentials or
   an org membership for `rfgplk`, or a decision to create `omac777/rs-fibmalloc`. Implementation proceeds
   locally regardless; nothing is pushed until this is resolved.
-- Whether to report the mitts `digest_path_recursive` cycle upstream. The fix is validated and on branch
-  `fix/digest-path-recursive-symlink-cycle` in `/home/fedora/mitts`; `origin` is `alex09x/mitts`, so this
-  is an upstream PR, not a push to our own repo.
+- ~~Whether to report the mitts `digest_path_recursive` cycle upstream.~~ Dormant: the harness now runs plain
+  cargo, so this project no longer depends on the fix. The branch `fix/digest-path-recursive-symlink-cycle`
+  is still validated in `/home/fedora/mitts` (verified: `git branch` lists it, `origin` is `alex09x/mitts`),
+  so an upstream PR remains possible; it is just no longer on this project's critical path.
 
 ## 12. Phasing
 
@@ -512,7 +513,7 @@ From the owner, enforced per-project and never globally:
 6. Tests from the invariant set, then soak/concurrency/RSS-reclaim.
 7. `inspect.rs` with generated offsets, last.
 
-Each phase ends with `mitts test -v`, `mitts clippy -v`, `mitts build -v --release`, and a commit.
+Each phase ends with `cargo test -v`, `cargo clippy -v`, `cargo build -v --release`, and a commit.
 Since phase 1 that is automated: `scripts/run-gates-sam.sh` runs the whole set plus doc, rustfmt drift,
 footprint, linker-driver, linker-banner, cold-clippy, and feature-profile checks, and writes the evidence log
 to `$SCRATCH/fib-gates-sam.log`. Both clippy stages deny warnings; the cold one exists because a warm run can

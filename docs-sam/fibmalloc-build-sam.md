@@ -48,7 +48,7 @@ the allocator surface, and the gates.
 
 From `rs-fibmalloc-wrkspc/` you can drive every crate (`-p fibmalloc-core`, `-p fibmalloc`,
 `-p fibmalloc-abi`, `-p fibmalloc-sam-tools`); from `rs-fibmalloc/` you get the library only. Gates must be run
-from the library directory so the runner's `PROJECT_DIR` (`scripts/run-gates-sam.sh:35`) resolves correctly; it
+from the library directory so the runner's `PROJECT_DIR` (`scripts/run-gates-sam.sh:28`) resolves correctly; it
 walks up to find the tools crate, or take `FIB_TOOLS`.
 
 ## The commands
@@ -57,12 +57,12 @@ walks up to find the tools crate, or take `FIB_TOOLS`.
 export CARGO_TARGET_DIR=/mnt/rust-ramdisk/target-fibmalloc-sam   # the runner's own default (tmpfs)
 cd rs-fibmalloc-wrkspc/rs-fibmalloc
 
-mitts build --release                     # the library
-mitts test -v                             # unit + integration, default profile
-mitts test --offline --release --test uc_slice_test -v    # the vertical-slice scenarios
-mitts clippy --all-targets --release      # lint gate is `-D warnings`
-mitts fmt --check
-MITTS=/path/to/patched/mitts ./scripts/run-gates-sam.sh   # the full pipeline, all profiles
+cargo build --release                     # the library
+cargo test -v                             # unit + integration, default profile
+cargo test --offline --release --test uc_slice_test -v   # the vertical-slice scenarios
+cargo clippy --all-targets --release      # lint gate is `-D warnings`
+cargo fmt --check
+./scripts/run-gates-sam.sh                # the full pipeline, all profiles
 ```
 
 Four rules the runners learned the hard way, restated here because builds that ignore them produce false greens:
@@ -70,13 +70,13 @@ Four rules the runners learned the hard way, restated here because builds that i
 1. **Never share a `CARGO_TARGET_DIR` between concurrent measurements.** Two workers building in one target dir
    corrupt each other's timing. Cold or timing-sensitive runs get a throwaway directory (this is what the gate
    script does for its clippy-cold, doc, linker, and feature stages).
-2. **Cache placement is not symmetric:** mitts cache on NVMe (`~/.cache/mitts` default), build output on tmpfs
-   (`/mnt/rust-ramdisk`). Pointing the mitts cache at tmpfs loses it on reboot.
+2. **Cache placement is not symmetric:** the crates registry cache lives on NVMe (`~/.cargo/registry`, on the
+   `/home` filesystem), build output on tmpfs (`/mnt/rust-ramdisk`). Pointing `CARGO_HOME` at tmpfs loses it on reboot.
 3. **`RUSTFLAGS="-C opt-level=1 -Z threads=1"` is mandatory on this board** for unguarded optimising builds;
    never put linker args in `RUSTFLAGS`, because environment `RUSTFLAGS` *replaces* the config `rustflags` key
    and would silently drop the project's linker settings.
 4. **A cached clippy run can report nothing without looking at anything.** Check the summary says units were
-   linted, or force it: `mitts clippy -p fibmalloc-sam-tools --all-targets --release --no-cache`.
+   linted, or force it: `cargo clippy -p fibmalloc-sam-tools --all-targets --release` in a throwaway target dir.
 
 ## Feature profiles
 

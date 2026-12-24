@@ -32,8 +32,8 @@ I edited no tracked file. Artifacts under `$JCODE_SCRATCH_DIR`: logs `u10-measur
 `u10-borrow-probe-1-sam`, `u10-unsafe-probe-sam`, `u10-reacq-probe-sam`, each with its own
 `CARGO_TARGET_DIR`. Scratch is disposable, so verbatim results are quoted here, not left in the logs.
 
-Gate conventions, read from `scripts/run-gates-sam.sh` rather than assumed: every cargo stage runs through
-`$MITTS` (`:33`, the patched 0.5.23@0376616, not the installed one) via `run_stage` (`:58`-`:79`), with
+Gate conventions, read from `scripts/run-gates-sam.sh` rather than assumed; its `:NN` coordinates are the
+pre-cargo runner: every stage ran through `$MITTS` (`:33`, patched 0.5.23@0376616) via `run_stage` (`:58`-`:79`), with
 `CARGO_TARGET_DIR=/mnt/rust-ramdisk/target-fibmalloc-sam` (`:36`) and `MITTS_CACHE_DIR` (`:35`). Stage 1 is
 `test --workspace --all-targets -j 4 -- --test-threads=1` (`:114`), stage 2
 `clippy --workspace --all-targets -j 4 -- -D warnings` (`:122`), then `release build` (`:125`), a
@@ -387,7 +387,7 @@ No tracked file was edited. `git status --short` after my work is
 uncommitted on purpose: wolf holds the `arena.rs` claim and the plan's unit convention is one commit per
 unit by the implementer, so a doc commit from me could split a commit wolf is about to make. I did not run
 `scripts/run-gates-sam.sh` end to end, because it writes to the shared ramdisk target dir and the mitts CAS
-(`run-gates-sam.sh:35`) while another lane holds the same tree, and it would also run `--all-features`
+(removed when the runner was converted to plain cargo) while another lane holds the same tree, and it would also run `--all-features`
 builds I have no reason to trigger; I ran the three stage-equivalent commands and the citation screen
 instead. I did not re-run wolf's release-asm or miri probes; both conclusions are consistent with
 `config.rs:402` and `arena_test.rs:6938`-`:6945` and neither affects a verdict.

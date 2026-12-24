@@ -1,5 +1,5 @@
 # Project-local toolchain policy. Deliberately NOT in ~/.cargo/config.toml: a global linker entry would
-# break `mitts build --linker=...` for every other project on this board.
+# break a global `--linker=...` override for every other project on this board.
 
 # No gcc anywhere (owner directive). `cc` on this box is /usr/lib64/ccache/cc forwarding to GCC, so
 # leaving CC unset makes C build scripts silently use gcc. `force = true` is required: without it cargo
@@ -39,8 +39,8 @@ CLANGCXX = "clang++"
 LLVM_PROFILE_FILE = { value = "fcov-sam/fibmalloc-sam-%p-%m.profraw", relative = true }
 # The board convention: one test thread, so the evidence log is deterministic and a suite cannot interleave arena
 # state between tests. This used to live on the command line as `-- --test-threads=1`, where it was easy to omit
-# and was a different incantation for `cargo test` and `mitts coverage` (a bare `mitts coverage --test-threads=1`
-# fails, because that argument belongs after `--`). Setting it here makes the convention hold for whichever runner
+# and was a different incantation per runner (a coverage wrapper could take `--test-threads=1` only after
+# `--`, and a bare pre-`--` form fails outright). Setting it here makes the convention hold for whichever runner
 # is used, since cargo puts it in the environment of the test process it launches - measured, with a probe `[env]`
 # entry read back from inside a test. It is not `force`d for the same reason as above: a lane debugging a
 # throughput problem, or running the suite by hand outside cargo, can still raise it.

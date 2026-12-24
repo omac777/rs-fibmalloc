@@ -210,7 +210,7 @@ inbox, and unlike the counters it is reached from a foreign thread on the *write
 ## Lane process notes
 
 Two of these gates are being ported by workers in separate worktrees off the same repo (`phase4-gate`,
-`phase4-mpsc`), each with its own `CARGO_TARGET_DIR` and `MITTS_CACHE_DIR`. The reason is that cargo takes a
+`phase4-mpsc`), each with its own `CARGO_TARGET_DIR`. The reason is that cargo takes a
 lock on the whole target directory, so two agents building the same workspace serialise on it regardless of
 `-j`, and two of them editing `lib.rs` at once is a lost update waiting to happen. Both module files and their
 `pub mod` lines were created and committed by the coordinator *before* branching, so neither worker touches a

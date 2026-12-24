@@ -6,7 +6,7 @@ front page can stay about capability. This is the operator's manual for proving 
 ## Running things, fast
 
 All counts below were measured on this board (Milk-V Titan, riscv64), not quoted from another machine. Build and
-timing rules (isolated `CARGO_TARGET_DIR` for cold runs, mitts cache on NVMe) are in
+timing rules (isolated `CARGO_TARGET_DIR` for cold runs, registry cache on NVMe) are in
 `fibmalloc-build-sam.md`. The one-command full pipeline is `./scripts/run-gates-sam.sh` from the library root.
 
 ## Tests
@@ -73,7 +73,7 @@ A run across both repos is therefore **884 passed, 0 failed, 2 ignored in debug*
 ## Gates
 
 ```sh
-MITTS=/path/to/patched/mitts ./scripts/run-gates-sam.sh
+CARGO_TARGET_DIR=/mnt/rust-ramdisk/target-fibmalloc-sam ./scripts/run-gates-sam.sh
 ```
 
 Runs test, clippy, a cold clippy pass, `cargo doc`, a rustfmt drift check, a
@@ -114,14 +114,13 @@ Five properties of the harness are worth knowing if you reuse it:
   no `rustc` command line, which would let a zero count read as either a
   violation or a clean pass when in fact nothing ran.
 * The feature-profile stage runs under plain `cargo` with its own throwaway
-  target directory, not through mitts in the shared one. Mitts can restore a
-  cached build, and a restored build says nothing about whether the alternate
-  profile compiles. Plain cargo is the stricter check; the stages that need
-  mitts' link timing are the ones that use it.
-* The patched mitts has to be first on `PATH`, not just named by `$MITTS`. When
-  mitts wraps a link to time it, it substitutes itself as the linker driver and
-  resolves itself by `PATH` lookup, so a stale `mitts` on `PATH` silently takes
-  over the link step. The gate prints which binary it resolved to.
+  target directory rather than the shared one, so no cache of any kind can stand
+  in for a real compile of the alternate profile. That is the stricter check.
+  There is no wrapper on the link path any more: cargo honours the linker
+  settings in `.cargo/config.toml`, and the linker-evidence stage reads them
+  directly out of a cold verbose build and the artifact's `.comment`, which is
+  the same proof the old PATH-precedence rule reached indirectly. The runner
+  prints which `cargo` it resolved to, so a stale wrapper still shows up.
 
 ## Known open defect
 
@@ -194,7 +193,7 @@ The migration is partly done and this README states which part:
 
   The citations that do block deletion are the record of which upstream shell or Python step each Rust
   mutation replaced, which is what makes them worth migrating rather than dropping along with the file.
-* **Shell that is legitimately shell:** `run-gates-sam.sh` itself is a stage runner. It invokes `mitts` and
+* **Shell that is legitimately shell:** `run-gates-sam.sh` itself is a stage runner. It invokes `cargo` and
   collects pass/fail into an evidence log. Deleting the checkers it calls shrinks it; whether the runner
   should also become a Rust binary is an open question, not a decided one.
 
@@ -204,7 +203,7 @@ The migration is partly done and this README states which part:
 mapped 1:1 to the C++ examples and tests catalogued in `../../API-SPEC-sam.md` §2 and its Appendix A. Run:
 
 ```sh
-CARGO_TARGET_DIR=/mnt/rust-ramdisk/target-fibmalloc-sam mitts test --offline --release --test uc_slice_test -v
+CARGO_TARGET_DIR=/mnt/rust-ramdisk/target-fibmalloc-sam cargo test --offline --release --test uc_slice_test -v
 ```
 
 Measured 05:51: 8 passed, 0 failed, 1 ignored (UC-09 teardown, blocked on the reclaim/remote units; see the

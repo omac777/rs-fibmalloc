@@ -976,8 +976,8 @@ Each item was verified this session; disagreement is stated with its evidence, p
 - No `Send`/`Sync` markers on `Run`/`Window`/`Direct`. `runs.rs` explains at length that phase 4
   (this lane) owns that decision because it depends on who may hold what under which lock. Add the
   impls in `arena.rs` with a comment, or add none, but do not go back and edit `runs.rs` for it.
-- Do not build or run cargo. This is a planning lane. When U1 starts in a build lane, use the
-  `mitts` skill (`/mitts-build`) with the per-lane `CARGO_TARGET_DIR` and `MITTS_CACHE_DIR`, per
+- Do not build or run cargo. This is a planning lane. When U1 starts in a build lane, use plain `cargo`
+  with a per-lane `CARGO_TARGET_DIR`, per
   `fibmalloc-phase4-ordering-sam.md:212-217` — two agents sharing a target directory serialise on
   its lock regardless of `-j`.
 - Commit with the project's identity: `git -c user.name="David Marceau" -c user.email="uticdmarceau2007@yahoo.ca" commit`.

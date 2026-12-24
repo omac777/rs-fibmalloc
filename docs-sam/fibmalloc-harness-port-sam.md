@@ -28,9 +28,9 @@ still feed the assertions line. The `quotes` list is check 12's output, not a se
 
 | # | check | what it decides | lives where today |
 |---|---|---|---|
-| 1 | `test` | dev-profile tests | `mitts test -v --workspace --all-targets -j 4 -- --test-threads=1` |
-| 2 | `clippy` | lints | `mitts clippy -v --workspace --all-targets -j 4 -- -D warnings` |
-| 3 | `release` | release build | `mitts build -v --workspace --release -j 4` |
+| 1 | `test` | dev-profile tests | `cargo test -v --workspace --all-targets -j 4 -- --test-threads=1` |
+| 2 | `clippy` | lints | `cargo clippy -v --workspace --all-targets -j 4 -- -D warnings` |
+| 3 | `release` | release build | `cargo build -v --workspace --release -j 4` |
 | 4 | `clippy-cold` | lints provably ran | fresh `CARGO_TARGET_DIR`, counts `Checking` lines |
 | 5 | `doc` | no source doc warnings | `cargo doc --workspace --no-deps`, counts `^warning` |
 | 6 | `fmt` | drift only, never fatal | `cargo fmt -p fibmalloc-core -- --check` |
@@ -929,7 +929,7 @@ the comment above is a scar from exactly this mistake already happening once.
 * The seven gate suites in the parent workspace (`fibmalloc-sam-tools/tests/{citation,bare,disasm,topology,mutate,quote,runner}_gate_sam.rs`),
   each a `cargo test` target. There is no dispatcher script for them, and none is needed: the runner's
   `gate_tests` stage now invokes the crate directly (see G12), so the suites gate the build instead of
-  depending on someone remembering to run them. Their replacement of ad-hoc `mitts test` invocations remains
+  depending on someone remembering to run them. Their replacement of ad-hoc `cargo test` invocations remains
   the subcommand surface `fib-gates-sam` should present.
 * Fixing the three failures in section 2.1. Those are code and documentation defects, and they are
   independent of the harness rewrite. This document only guarantees they stay visible.

@@ -12,7 +12,7 @@ are about which contract to adopt, and nothing in either repo installs the facad
 `fibmalloc-core` depends on `libc` and nothing else - verified, not asserted:
 
 ```sh
-mitts tree -p fibmalloc-core    # must print libc and nothing else
+cargo tree -p fibmalloc-core    # must print libc and nothing else
 ```
 
 The crate ships `#![cfg_attr(not(test), no_std)]`: an allocator cannot depend on an allocator.

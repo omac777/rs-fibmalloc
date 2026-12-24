@@ -16,7 +16,7 @@ fibmalloc-core v0.1.0
 └── libc v0.2.191
 ```
 
-That output is the point of the whole restructure, and it is reproducible with `mitts tree -p fibmalloc-core`
+That output is the point of the whole restructure, and it is reproducible with `cargo tree -p fibmalloc-core`
 from the workspace root. Before the split it read `libc`, `regex`, `nom`, because the gating tools lived inside
 the library at `fibmalloc-core/src/tools/` and were compiled into that crate's test targets. An allocator that
 drags a regex engine into a production build is an allocator nobody can ship, and the dependency was not even
@@ -230,23 +230,23 @@ From the workspace root, both members are addressable because `rs-fibmalloc/fibm
 though it is also the root package of its own nested workspace:
 
 ```sh
-mitts check -p fibmalloc-core --all-targets --release
-mitts test -p fibmalloc-core --release
-mitts test -p fibmalloc-sam-tools --test citation_gate_sam --release
-mitts test -p fibmalloc-sam-tools --test bare_gate_sam --release
-mitts test -p fibmalloc-sam-tools --test disasm_gate_sam --release
-mitts test -p fibmalloc-sam-tools --test topology_gate_sam --release
-mitts test -p fibmalloc-sam-tools --test mutate_gate_sam --release
-mitts clippy -p fibmalloc-sam-tools --all-targets --release
+cargo check -p fibmalloc-core --all-targets --release
+cargo test -p fibmalloc-core --release
+cargo test -p fibmalloc-sam-tools --test citation_gate_sam --release
+cargo test -p fibmalloc-sam-tools --test bare_gate_sam --release
+cargo test -p fibmalloc-sam-tools --test disasm_gate_sam --release
+cargo test -p fibmalloc-sam-tools --test topology_gate_sam --release
+cargo test -p fibmalloc-sam-tools --test mutate_gate_sam --release
+cargo clippy -p fibmalloc-sam-tools --all-targets --release
 ```
 
 The clippy line above is only trustworthy if its summary reports the units as linted rather than cached; see
-section 11. For a result that stands on its own, add `--no-cache`.
+section 11. For a result that stands on its own, use a throwaway `CARGO_TARGET_DIR`.
 
 The artefact gates need a build first, since they read the rlib rather than compile it:
 
 ```sh
-mitts build --release
+cargo build --release
 ```
 
 `fib-citation-sam` resolves the tree through the rules in section 3, and whether the working directory matters
@@ -295,7 +295,7 @@ out of range, zero hard, zero read errors. Section 6 says 64 files; that was the
 measured, and this document is the file the split added. The coordinate and finding counts being unchanged is the
 point of stating both, since a new scanned file that asserted its own coordinates would have moved them.
 
-A clippy run on this workspace can report zero warnings without having linted anything. Mitts caches lint units
+A clippy run on this workspace can report zero warnings without having linted anything. Cargo caches lint units
 the same way cargo caches compile units, so when a source file has not changed since the last clippy invocation
 the driver is not re-run and the output contains no diagnostics for it. That is indistinguishable from a clean
 tree by looking for the absence of warnings.
@@ -305,13 +305,14 @@ This caught the split: a run reported nothing, and forcing the affected units to
 units were linted or taken from cache, not whether a warning line appears. Read that line rather than the exit
 status, and after moving a file between crates expect a cache hit on both sides of the move.
 
-`--no-cache` is the way to make the claim honestly, and it is worth one run per phase for that reason:
+`--no-cache` was the wrapper flag for this; under plain cargo the equivalent is a cold `CARGO_TARGET_DIR`, and it
+is worth one run per phase for that reason:
 
 ```sh
-mitts clippy -p fibmalloc-sam-tools --all-targets --release --no-cache
+cargo clippy -p fibmalloc-sam-tools --all-targets --release
 ```
 
-That bypasses the shared action cache rather than the incremental one, so all 19 units go through
+A cold target dir bypasses the incremental cache entirely, so all 19 units go through
 `clippy-driver`. Touching the sources does not achieve this: cache keys are content hashes, so a `touch` that
 leaves bytes unchanged is a 100 percent cache hit and lints nothing. The tools crate is clean under the uncached
 run as of the commit this section was written in.
@@ -414,13 +415,13 @@ gates in commits before it.
 ## 13. Defect (fixed): the artefact gates reported "build one first" against a built tree
 
 `repo::target_dir` located the build output by climbing a fixed three parents from `current_exe`, on the
-assumption a test harness always sits at `<target>/<profile>/deps/<name>-<hash>`. That is true under `mitts`, which
-exports `CARGO_TARGET_DIR` and so takes the earlier branch and never runs the walk. It is not true under plain
+assumption a test harness always sits at `<target>/<profile>/deps/<name>-<hash>`. That was true under `mitts`, which
+exported `CARGO_TARGET_DIR` and so took the earlier branch and never ran the walk. It is not true under plain
 `cargo test`, where the harness lands one level deeper, under `<target>/<profile>/build/<pkg>/<hash>/out/`. The
 climb then stops inside the `build` tree, and the two artefact gates report:
 
 ```text
-topology footprint gate: could not scan the rlib: no rlib found. Build one first, e.g. `mitts build -v --release`.
+topology footprint gate: could not scan the rlib: no rlib found. Build one first, e.g. `cargo build -v --release`.
 Looked in: .../target/release/build/release/libfibmalloc_core.rlib,
 .../target/release/build/debug/libfibmalloc_core.rlib
 ```
@@ -428,7 +429,8 @@ Looked in: .../target/release/build/release/libfibmalloc_core.rlib,
 against a tree that had just been built. The message is the problem more than the failure is: it is accurate about
 its own search and wrong about the premise, and the first thing it tells a reader to do is something they already
 did. Plain `cargo test` failed 7 of 13 disasm tests and 5 of 12 topology tests this way, while the same tests were
-green under `mitts`, which is how the difference in driver was found at all.
+green under `mitts`, which is how the difference in driver was found at all. The fix made the walk depth-independent,
+so cargo is the driver now and the earlier branch is no longer relied on.
 
 The walk now climbs to the nearest ancestor holding `CACHEDIR.TAG`, the marker cargo writes at the root of every
 target directory it manages. That is both the correct question and the depth-independent one. On this tree the
@@ -445,7 +447,7 @@ callers fall back to their root-relative guess instead of trusting an unmarked t
 
 Verified in the direction that matters: reverting the body to the original three-parent chain fails the new test on
 the deep layout, with the reported directory being inside `release/build`. Both gates pass under plain
-`cargo test --release` and under `mitts test -p fibmalloc-sam-tools --release`, 13 and 12 tests respectively.
+`cargo test --release` (the mitts comparison at `--release` gave 13 and 12 tests respectively before the switch).
 
 ## Do not run `cargo fmt` in this repository
 

@@ -91,7 +91,7 @@ cd rs-fibmalloc                      # this repo, inside the workspace
 cargo build --release                # wild + RVA22 + instrument-coverage come from .cargo/config.toml
 cargo test                           # debug suite; RUST_TEST_THREADS=1 comes from [env] too
 cargo test --offline --release --test uc_slice_test   # the user-scenario slice
-./scripts/run-gates-sam.sh           # full gate pipeline; still mitts-backed, conversion pending (see below)
+./scripts/run-gates-sam.sh           # full gate pipeline, all profiles (plain cargo, no wrapper)
 ```
 
 `fibmalloc-core` depends on `libc` and nothing else; `cargo tree -p fibmalloc-core --depth 1` must print `libc` alone.
