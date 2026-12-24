@@ -247,7 +247,7 @@ landed. Then U12, which is the real remaining mass: eight names, none started.
 |---|---|---|
 | `launder` (plan U8) | its body calls `sync_remote` (`arena.hpp:1075`), which is U12; left unbuilt rather than stubbed | lane §31 (line 2773); `README.md:113-115`; `config::LAUNDER` is false (`config.rs:269`, asserted `config.rs:459`), so `push`'s launder arm is compile-time dead |
 | `__maybe_drain` (plan U8) | calls `__remote_drain` (`arena.hpp:1503`), U12 | same lane §31 |
-| `adopt_worker`, `release_worker_cache`, `Drop for Arena` (plan U7 tail) | call `__maybe_drain` / `__remote_drain` / `sync_remote`, so they wait on U12 | plan §10 item 6 (lines 957-964); `arena.rs:6630` says "Neither is ported yet" |
+| `adopt_worker`, `release_worker_cache` (plan U7 tail) | call `__maybe_drain` / `__remote_drain` / `sync_remote`, so they wait on U12 | plan §10 item 6 (lines 957-964); `Arena::teardown` is written instead of waiting, and asserts `pending == 0` rather than draining remotely |
 | U12 as a whole | sequencing plus test coupling, **not** missing callees. `consume` calls only landed names. The edge that matters runs U11 -> U12: `reset_page` calls `sync_remote` (`arena.hpp:1308`), and U12's done-when is a two-thread stress test (§9.9) | plan `:759-766`; lane §31 (from line 2764) |
 | `freeze` (U11) | honest testing needs the reclaim path that owns `frozen`; hand-setting it breaks `release_run`'s tracked-state invariant | `README.md:116-118` |
 
@@ -326,7 +326,7 @@ Every claim above, with the file:line and the command that checked it.
 - `arena.rs:2410` `pub(crate) fn evict`; `arena.rs:2721` `pub(crate) unsafe fn purge`
 - `arena.rs:2805` `pub(crate) fn reclaim_for`, whose call to `evict` at `arena.rs:2859` is the site plan row 172 names
 - `arena.rs:6108` `pub fn size_of_alloc`; `arena.rs:6147` `pub fn present` (U9 const queries)
-- `arena.rs:6366` and `:6630` the doc comments that say the destructor (`impl Drop for Arena`) is not yet written
+- `arena.rs:6366` and `:6630` the doc comments recording that `impl Drop for Arena` is now written, reaching `self.gate` and `self.state`
 - `arena.rs:7141-7142` the `#[allow]` and `pub fn resize`, uncommitted
 - `config.rs:135` `DOCTOR`, `config.rs:140` `REDZONE`, `config.rs:269` `LAUNDER`, `config.rs:321` `SUBTREE_RECLAIM` (each `pub const .. = false;`)
 - `config.rs:401` `assert!(!DOCTOR)`, `:402` `!REDZONE`, `:459` `!LAUNDER`, `:468` `!SUBTREE_RECLAIM`; `:461-463` the three `*_ON_FREE` pins

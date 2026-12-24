@@ -35,8 +35,8 @@ corpus, so every coordinate below is range-checked by `fib-citation-sam`.
   - *Where it surfaces:* `Arena::boot` only
   - *What closes it:* budgeted provisioning
 - **9 - hand the memory back (teardown)**
-  - *Where it surfaces:* nothing - no `Drop for Arena`
-  - *What closes it:* reclaim + freeze
+  - *Where it surfaces:* `Arena::teardown` plus `impl Drop for Arena`; UC-09 asserts the memory comes back. The mechanism ledger stays 58 of 74 after this, because it matches `fn name(` and upstream's `~__arena()` normalises to the name `arena`, which a Rust `impl Drop` does not produce
+  - *What closes it:* an advertised entry point, then a case matrix and mutation sweep
 - **10 - free from another thread**
   - *Where it surfaces:* inbox field, 0 call sites
   - *What closes it:* remote driver + concurrency contract

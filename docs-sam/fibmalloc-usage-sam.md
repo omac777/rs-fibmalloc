@@ -40,7 +40,9 @@ bytes, and shrinks in place (same pointer, contents intact). A foreign or dead p
 left alone. Freeing from a *different* thread than the allocating arena does not work yet - the inbox exists
 as a field but no path drains it, so cross-thread free is refused rather than silently miscounted.
 
-There is no `Drop for Arena`: an arena's windows stay mapped for the process lifetime. Do not churn arenas.
+An arena hands its memory back when it goes out of scope: `Arena` implements `Drop`, which calls
+`Arena::teardown` (windows, dedicated ranges, spare, standby, and idle descriptors). Explicit
+`a.teardown()` is available too, and a later scope-exit drop on the same arena is inert.
 
 ## What you cannot use yet
 
@@ -49,7 +51,7 @@ There is no `Drop for Arena`: an arena's windows stay mapped for the process lif
 | `malloc`/`free` replacement for a C program | not built; needs the C ABI decision (parent `API-SPEC-sam.md` D1) |
 | `#[global_allocator]` for a Rust program | not built; same decision family, plus the threading contract |
 | `calloc` / `aligned_alloc` / `realloc` as free functions | not built; the guarantees they need are met at `Arena` level today |
-| returning an arena's memory to the OS | not built (reclaim units pending; see implementation-status doc) |
+| returning an arena's memory to the OS | works at `Arena` level (`Arena::teardown`, and `Drop` on scope exit); not reachable as a free function or `GlobalAlloc` method yet |
 | multithreaded arenas | the type is `!Send + !Sync` structurally, which is protection by absence, not a design |
 
 ## Where the examples come from

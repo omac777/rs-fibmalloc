@@ -71,9 +71,9 @@ audit trail. The remaining honest gap: `4a3306c` and everything after `20c606f` 
 | `mpsc_test.rs` | integration | 11 | yes | queue primitives, never wired to `Arena` |
 | `uc01_sizes_test.rs` | integration (**scenario**) | 7 | **yes** `328f220` + `8034e00` | level-0 plus the level-1 size ladder, boundary walk, and case 7's bucket/accounting discriminator |
 | `uc02_realloc_test.rs` | integration (**scenario**) | 9 | **yes** `d03f1c8` | UC-02/03 level-1: 19-value boundary walk both directions, the `keep` matrix, neighbour isolation |
-| `uc_slice_test.rs` | integration (**scenario**) | 10 | **yes** `4a3306c` (this session) | UC-01..UC-09 level-0 slice; 1 `#[ignore]`d (UC-09 teardown, blocked on U11/U12) |
+| `uc_slice_test.rs` | integration (**scenario**) | 10 | **yes** `4a3306c` (this session) | UC-01..UC-09 level-0 slice; 1 `#[ignore]`d (UC-09 teardown, blocked on U11/U12). **[Superseded 2026-12-24T03:00Z: 9 `#[test]`, 0 `#[ignore]`, measured both ways. Note the audited count was already off: `4a3306c` carried 10 tests with 2 `#[ignore]` attributes, not 1.]** |
 
-Scenario-level coverage of the API crust is therefore **26 `#[test]` cells across three committed files, 25 passing and 1 `#[ignore]`d** - measured at 08:08 UTC on the committed tree: `uc01_sizes_test` 7 passed, `uc02_realloc_test` 9 passed, `uc_slice_test` 9 passed + 1 ignored. All three files are in git now, so the scorecard no longer rests on an unversioned artifact.
+Scenario-level coverage of the API crust is therefore **26 `#[test]` cells across three committed files, 25 passing and 1 `#[ignore]`d** - measured at 08:08 UTC on the committed tree: `uc01_sizes_test` 7 passed, `uc02_realloc_test` 9 passed, `uc_slice_test` 9 passed + 1 ignored. All three files are in git now, so the scorecard no longer rests on an unversioned artifact. **[Measured 2026-12-24T03:00Z: 25 cells, 25 passing, 0 ignored; the UC-09 stub became an executed assertion and its negative sentinel was removed with it.]**
 
 ### 1.2 Requirement rows: forward result
 
@@ -120,7 +120,7 @@ Every quote is the literal line, with `file:line`.
 | **P6** `musage()` reports mapped capacity of published windows plus dedicated mappings, per-class variants exist, and reading does not change the heap | first clause only | **PARTIAL** | `arena_test.rs:10247`: `assert_eq!(a.state.total_usage(), mapped, "`total_usage` is exactly `mapped_bytes`");` and `:10270` region for `total_usage_of_class` (`total_usage_of_class_matches_the_position_in_upstream_s_table`, `:10271`). Gaps: the *dedicated mappings* half of the capacity claim is never summed in a test; the side-effect-free clause is only asserted as self-equality (`uc_slice_test.rs:214`: `assert_eq!(a.state.size_of_alloc(c.ptr), a.state.size_of_alloc(c.ptr));`), which cannot fail and proves nothing; and no test asserts the README's capacity-not-live-payload caveat (upstream `../fibmalloc-upstream-sam/README.md:210`; see the provenance note at the end of §2.1 on which README the bare `README.md:NNN` cites in this project mean) |
 | **P7** cross-thread free routes to the owner via the inbox and drains, with overflow when the inbox is full | entirely | **TESTED (unit altitude, committed `20c606f`)** | `arena_test.rs:10203-10206`: `assert!(` / `!b.state.has_provenance(ca.ptr),` (from `size_of_alloc_refuses_a_pointer_that_is_not_this_arena_s`, `:10181`) and `arena_test.rs:8671`: `assert!(!b.release(c.ptr, c.len, false, None), "the other arena must refuse it");` plus `:8676`: `assert!(a.release(c.ptr, c.len, false, None), "the owner accepts the same free");` (`release_refuses_a_region_owned_by_another_arena`). **The actual inbox routing, `remote_push`, `remote_drain`, and the overflow spill are UNTESTED and UNWRITTEN: `grep -c remote_push fibmalloc-core/tests/uc_slice_test.rs` = 0 and the 8 U12 names are absent from `arena.rs`** (`docs-sam/fibmalloc-unit-map-sam.md:63`) |
 | **P8** `__boot_abcmalloc()` pre-maps and prefaults to a byte budget or class demand, so the first hot-path allocation does not fault | entirely | **UNTESTED - defect** | `arena_test.rs:9295` (`boot_provisions_one_window_and_leaves_the_demand_loop_at_the_end`) asserts `assert_eq!(a.state.mapped_bytes.load(Ordering::Relaxed), 61440, "one layout-0 window");` - that is *window* provisioning, not the prefault/budget promise, and `BYTES_PER_WORKER` is 0 (`config.rs:204`) and `CLASS_DEMAND` is all-zero (`config.rs:225`), so `PROVISIONED` is false (`config.rs:232`) and the budget path cannot be exercised in this profile. No API entry point exists either (UC-13) |
-| **P9** an arena can be destroyed and its memory returned | the refusal half | **TESTED (negative, committed `4a3306c`)** | `uc_slice_test.rs:136`: `assert!(!a.pop(same, 0), "UC-03: and not freeable twice");` is the double-free half; the teardown half is recorded as an ignored stub: `uc_slice_test.rs:293`: `#[ignore = "blocked on U11 (freeze/reset_page) and U12 (remote drain); no Drop for Arena exists yet"]`, whose body is `drop(a);` (`:299`) with no assertion. **The promise itself is UNTESTED**; `grep -rn "impl Drop for Arena" fibmalloc-core/src/` = 0 |
+| **P9** an arena can be destroyed and its memory returned | the refusal half | **TESTED (negative, committed `4a3306c`)** | `uc_slice_test.rs:136`: `assert!(!a.pop(same, 0), "UC-03: and not freeable twice");` is the double-free half; the teardown half is recorded as an ignored stub: `uc_slice_test.rs:293`: `#[ignore = "blocked on U11 (freeze/reset_page) and U12 (remote drain); no Drop for Arena exists yet"]`, whose body is `drop(a);` (`:299`) with no assertion. **The promise itself is UNTESTED**; `grep -rn "impl Drop for Arena" fibmalloc-core/src/` = 0. **[Superseded 2026-12-24T03:00Z: the destructor landed (`Arena::teardown`, called from `impl Drop for Arena`) and UC-09 now asserts the return, so P9's teardown half is tested at scenario altitude. Recording also that the `:293` coordinate below was wrong even at audit time: in `4a3306c` the `#[ignore]` attribute sat directly above `uc09_arena_teardown_returns_its_memory`, not at 293, and its text named the sentinel (`see uc09_gap_arena_has_no_destructor`) rather than “no Drop for Arena exists yet”. The audit verdict stands for the moment it was written; the coordinate does not.]** |
 | **P10** each allocation belongs to its provider; mixing `abc::alloc` with host `free` is user error | entirely | **UNTESTED - defect** | no test names this. It is arguably untestable as stated (it is a warning, not a behaviour), which is exactly why it must be recorded as a decided descope or a documented non-promise rather than left as a silent P-row |
 | **P11** predictability: fixed-stride runs small, Fibonacci buddy for page grants, dedicated mappings for huge, and **no operation takes a lock on the single-thread profile** | first two clauses | **PARTIAL** | dedicated: `arena_test.rs:8164`: `assert!(!c.ptr.is_null(), "a tier-4 request must be granted");` and `:8165`: `assert_eq!(c.len, 720_896, "bin 19 rounds to a 32768 step, so 700_000 becomes 720_896");` (`dedicated_grants_a_region_of_its_own_and_accounts_the_rounded_length`, `:8155`); refusal path `:8326`: `assert_eq!(c.ptr, core::ptr::null_mut(), "an exabyte-scale request cannot be backed");`. Buddy/classing: `arena_test.rs:9361` above. **The lock clause is UNTESTED and untestable in the shipped profile: `MULTITHREAD_SAFE` is `true` (`config.rs:155`) and `arena.rs` contains zero occurrences of the const, so no code path compiles a guard out** (ARENA-15, `docs-sam/fibmalloc-requirements-traceability-sam.md:131`) |
 
@@ -230,7 +230,7 @@ summary table (`:84`) is consistent with A=7, B=9, C=9.
 | API-C04 allocation failure is a value | **PARTIAL** | mechanism: `:9318`, `:9326`, `:8326` all assert a null return rather than a panic, and `:10080` region (`push_refuses_zero_and_falls_through_on_a_queue_miss`) asserts the zero arm. **The row's gate is "failure-injection test at every public entry" - there is no failure-injection harness in the crate**, so the only failure paths proven are those reachable by absurd sizes |
 | API-C05 `no_std`, allocator never allocates through itself | **TESTED (compile-time)** | the crate-level attribute is the assertion: `#![cfg_attr(not(test), no_std)]` (`lib.rs`), and the absence is itself measured: zero `no_mangle`, zero `extern "C"` definitions, zero `GlobalAlloc` in `fibmalloc-core/src/` (`docs-sam/fibmalloc-requirements-traceability-sam.md:147`, ARENA-26). A `cargo tree` gate is not implemented, but a build cannot link std silently under `no_std`, so the compile *is* the test |
 | API-C06 layout parity is compile-time checkable | **TESTED** | `arena_test.rs:36` `measured_layout` (asserts the `repr(C)` sizes against the C++), plus `arena_test.rs:368` `profile_gates_this_unit_depends_on`, whose own const block pins the profile (`:381` asserts `HOT_ENABLED`). Also `arena_test.rs:10271` `total_usage_of_class_matches_the_position_in_upstream_s_table` pins the table position claim |
-| API-C07 memory returned to the OS is provably unused | **PARTIAL -> effectively UNTESTED for the teardown claim** | `evict` and `purge` accounting asserted (`:7548` region); **`Drop for Arena` does not exist**, so the promise has no artifact to test. UC-09's ignored stub is the honest record |
+| API-C07 memory returned to the OS is provably unused | **PARTIAL -> effectively UNTESTED for the teardown claim** | `evict` and `purge` accounting asserted (`:7548` region); **`Drop for Arena` does not exist**, so the promise has no artifact to test. UC-09's ignored stub is the honest record. **[Superseded 2026-12-24T03:00Z: `Arena::teardown` and `impl Drop for Arena` exist, so the promise now has an artifact and UC-09 executes it. Still PARTIAL, not cleared: no level-1 case matrix and no level-2 sweep covers teardown, and the row's OS-level “provably unused” claim is asserted only by the reuse-address proof in UC-09.]** |
 | API-C08 cross-thread free is a first-class path | **UNTESTED - defect, 0 of 8 names** | the row's gate (*"two-thread mpsc free test"*) has not been written; `mpsc.rs` primitives are tested in isolation (`mpsc_test.rs:190` `many_producers_one_consumer_no_loss_no_duplicates`) but nothing wires the queue to `Arena::pop`/`ts_pop` |
 | API-C09 introspection is safe from any thread | **UNTESTED - defect** | plan §9.6's concurrent-read test was never built (`docs-sam/fibmalloc-unit-map-sam.md:60`: "**test not built as written**: no `thread::spawn` in `arena_test.rs` (measured 0)"). Self-equality assertions (`uc_slice_test.rs:214`) are tautologies and I do not credit them |
 
@@ -774,7 +774,7 @@ of this table, and both are now rules in the script rather than one-off correcti
    `objs.push` sit beside the 12 real `a.push` calls.
 
 There is **no public `calloc`, no aligned allocation, no `posix_memalign`, no `usable_size`, and no
-`impl Drop for Arena`**. The citation for the last one is two different statements and they should not be
+`impl Drop for Arena`**. **[Superseded 2026-12-24T03:00Z: the destructor is written, as `Arena::teardown` plus `impl Drop for Arena`; the other four absences in this sentence still hold.]** The citation for the last one is two different statements and they should not be
 quoted interchangeably: `arena.rs:6366` is inside the `Arena` type's own doc block and says a teardown
 *must write* `impl Drop for Arena` because it has to reach both `self.gate` and `self.state`;
 `:6629`-`:6630` is the tail of the `release_spare` doc and says "Neither is ported yet: the destructor is
@@ -819,7 +819,8 @@ each was a defect is the finding.
    The UC-09 row inside the same test was corrected in the same edit - dromedary's draft asserted
    `a.total_pages()`, which is not a method on `Arena` (no such symbol in the crate), and `drop(a)`, which is a
    no-op because `Arena: !Drop` (`arena.rs:6366`, `:6630`); the live version compares `a.boot()` against
-   `a.state.total_usage()` and carries the executed gap sentinel instead (§4.1).
+   `a.state.total_usage()` and carries the executed gap sentinel instead (§4.1). **[Both clauses were true as
+   written; U7 has since landed the destructor and replaced the sentinel with a real teardown assertion.]**
 3. **U4 - add the neighbour-isolation case to UC-02.** **Fixed at 06:17**, in a new file rather than in the
    slice: `uc02_realloc_test.rs`. `growing_one_block_never_tramples_another` (`:258`-`:337`) is the field
    version of `abcmalloc_realloc.cpp:147-200`: 256 live grants at mixed strides `{96, 700, 1025, 4096}` (`:267`, so
@@ -842,11 +843,12 @@ each was a defect is the finding.
    saturating arm is `keep = usize::MAX` inside the clamp case; the refusal arms are `:343`-`:411` (foreign
    pointers) and `:416`-`:438` (a grow that fails leaves the original owned). Cost paid: 80 lines for the
    neighbour case alone. `resize` now has 20 scenario sites (see §6).
-4. **U6 - delete `uc09`'s `#[ignore]` stub or assert it.** **Fixed - third option taken**, committed at
-   `4a3306c`. The stub was not
-   deleted and the API was not built; instead UC-09 is now a **BLOCKED** row (§4.1) whose gap is asserted by an
-   executed sentinel, `uc_slice_test.rs:363-370`, which passes and will fail loudly the day someone adds
-   `impl Drop for Arena`. A `let a = Arena::new(); drop(a);` body is gone.
+4. **U6 - delete `uc09`'s `#[ignore]` stub or assert it.** **Resolved 2026-12-24: the sentinel fired as designed.**
+   It was written to "fail loudly the day someone adds `impl Drop for Arena`"; that day came, and U7 landed the
+   destructor in `fibmalloc-core/src/arena.rs` (`Arena::teardown`, called by `impl Drop for Arena`). UC-09 is no
+   longer a **BLOCKED** row: the `#[ignore]` stub and the negative sentinel are both gone, replaced by
+   `uc09_arena_teardown_returns_its_memory`, which asserts `needs_drop::<Arena>()`, that `total_usage()` reaches
+   zero with every list empty, that a second pass is inert, and that a scope-exit drop frees the range.
 5. **U2 - fix the spec's C++ evidence column** for UC-02 and UC-03 (`realloc.cpp` calls no `realloc`), UC-04
    (`doctor/wild.cpp` is a fault-injection test, `:35`), UC-06 (`abcmalloc_info.cpp:19` is `return 1;` with no
    assertion). Cost: 4 cells, no code. **Open, and it is upstream's file** - upstream's requirements doc (named in
@@ -1402,7 +1404,7 @@ claim holds too.]** New cases owed, itemised above: **~176** level-1 cases acros
 (§7.3), **4** level-0 scenarios (§7.2), **8** mutation rounds (§7.4).
 
 **The crust's requirements are held by design, not covered by tests.** The design is candid about the holes -
-`arena.rs:6366`, `:6630`, `uc_slice_test.rs:29-30` and `:293` all name the missing `Drop`/teardown - and every
+`arena.rs:6366`, `:6630`, `uc_slice_test.rs:29-30` and `:293` all name the missing `Drop`/teardown (as of 2026-12-24 the first two name the landed destructor instead, and the `Drop` is no longer missing) - and every
 API row I could check mechanically is satisfied by construction. The failure is that no assertion at caller
 altitude proves it. The suite that now does, `uc_slice_test.rs`, is committed at `4a3306c`.
 
