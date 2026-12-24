@@ -67322,6 +67322,125 @@ macro_rules! cite_va_carve_1 {
 
 #[rustfmt::skip]
 #[macro_export]
+macro_rules! cite_facade_lib_balloc_in_1 {
+    () => {
+        (
+            &[
+                ("malloc.hpp", 143, 153),
+                ("malloc.hpp", 145, 146),
+            ],
+            &[
+                "balloc",
+                "is",
+                "an",
+                "inline",
+                "free",
+                "function",
+                "returning",
+                "a",
+                "byte",
+                "chunk",
+                "and",
+                "a",
+                "zero",
+                "size",
+                "answers",
+                "with",
+                "a",
+                "null",
+                "pointer",
+                "and",
+                "zero",
+                "length",
+                "without",
+                "taking",
+                "a",
+                "grant",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! cite_facade_lib_balloc_in_2 {
+    () => {
+        (
+            &[
+                ("tapi.hpp", 231, 236),
+            ],
+            &[
+                "worker",
+                "alloc",
+                "is",
+                "always",
+                "inline",
+                "static",
+                "and",
+                "resolves",
+                "the",
+                "current",
+                "thread",
+                "arena",
+                "or",
+                "returns",
+                "an",
+                "empty",
+                "chunk",
+                "so",
+                "the",
+                "batch",
+                "family",
+                "has",
+                "no",
+                "arena",
+                "parameter",
+                "upstream",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! cite_facade_lib_balloc_in_3 {
+    () => {
+        (
+            &[
+                ("malloc.hpp", 148, 150),
+                ("malloc.hpp", 36, 39),
+            ],
+            &[
+                "balloc",
+                "tests",
+                "the",
+                "grant",
+                "pointer",
+                "against",
+                "is",
+                "sentinel",
+                "which",
+                "compares",
+                "it",
+                "to",
+                "an",
+                "all",
+                "ones",
+                "byte",
+                "pointer",
+                "and",
+                "answers",
+                "with",
+                "an",
+                "empty",
+                "chunk",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
 macro_rules! cite_facade_lib_exhaustion_reports_the_l_1 {
     () => {
         (

@@ -829,6 +829,40 @@ impl Default for Heap {
     }
 }
 
+/// Batch-grant a block from an arena: the facade counterpart of upstream `balloc`
+/// ([facade-lib-balloc-in-1]).
+///
+/// This is the batch profile, not the tagged path, and the difference is the whole point of the
+/// family. `alloc_in` reserves `size + TAG_SIZE + align`, grants that much, and hands back the
+/// aligned usable pointer inside it, so the caller owns one payload and nothing else. This function
+/// grants `size` and returns the Chunk itself: ptr is the grant start and len is the whole span the
+/// arena committed, which the caller then subdivides on its own. No header word is written and no
+/// rounding is applied here, so len can be far larger than size: upstream push answers with a
+/// block's full capacity rather than the shortened request ([arena-push-7]).
+///
+/// Upstream reaches the arena through `__worker_alloc`, which is the current thread's arena and
+/// nothing else ([facade-lib-balloc-in-2]); here the arena is a parameter, which is how the rest of
+/// this crate arrives at an Arena. Upstream also tests the grant against `__is_sentinel` and answers
+/// with an empty chunk ([facade-lib-balloc-in-3]).
+#[must_use]
+pub fn balloc_in(arena: &mut Arena, size: usize) -> Chunk {
+    // A zero request is not an error, it is the empty chunk, and no grant is taken: upstream answers
+    // the same way ([facade-lib-balloc-in-1]). Same shape as `alloc_in`'s zero arm, which answers
+    // with a dangling pointer instead, because that path must still be freeable.
+    if size == 0 {
+        return Chunk::EMPTY;
+    }
+    let c = arena.push(size);
+    // Upstream's sentinel test plus its null test collapse into the one null check every `push`
+    // caller in this crate already makes: an empty ptr means nothing was committed, and the batch
+    // contract is then no span rather than a zero-length one. The all-ones sentinel is not ported
+    // because no path in this port produces it; see [facade-lib-balloc-in-3].
+    if c.ptr.is_null() {
+        return Chunk::EMPTY;
+    }
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
