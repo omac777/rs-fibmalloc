@@ -67441,6 +67441,160 @@ macro_rules! cite_facade_lib_balloc_in_3 {
 
 #[rustfmt::skip]
 #[macro_export]
+macro_rules! cite_facade_lib_retire_in_1 {
+    () => {
+        (
+            &[
+                ("malloc.hpp", 174, 187),
+                ("malloc.hpp", 181, 186),
+            ],
+            &[
+                "retire",
+                "leaves",
+                "a",
+                "tombstone",
+                "and",
+                "on",
+                "a",
+                "refused",
+                "route",
+                "it",
+                "reports",
+                "through",
+                "a",
+                "memory",
+                "error",
+                "exception",
+                "rather",
+                "than",
+                "a",
+                "return",
+                "value",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! cite_facade_lib_retire_in_2 {
+    () => {
+        (
+            &[
+                ("arena.hpp", 1110, 1115),
+                ("arena.hpp", 1091, 1095),
+            ],
+            &[
+                "ts_pop",
+                "passes",
+                "release",
+                "the",
+                "retire",
+                "flag",
+                "true",
+                "where",
+                "pop",
+                "passes",
+                "it",
+                "false",
+                "and",
+                "the",
+                "bare",
+                "pointer",
+                "form",
+                "claims",
+                "zero",
+                "length",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! cite_facade_lib_retire_in_3 {
+    () => {
+        (
+            &[
+                ("tapi.hpp", 263, 274),
+                ("arena.hpp", 21, 21),
+            ],
+            &[
+                "route",
+                "retire",
+                "looks",
+                "the",
+                "owner",
+                "up",
+                "in",
+                "the",
+                "region",
+                "directory",
+                "and",
+                "when",
+                "it",
+                "differs",
+                "from",
+                "the",
+                "current",
+                "arena",
+                "pushes",
+                "the",
+                "pointer",
+                "into",
+                "the",
+                "owner",
+                "with",
+                "the",
+                "remote",
+                "tombstone",
+                "size",
+                "sentinel",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! cite_facade_lib_retire_in_4 {
+    () => {
+        (
+            &[
+                ("malloc.hpp", 540, 544),
+                ("malloc.hpp", 473, 477),
+                ("malloc.hpp", 462, 471),
+            ],
+            &[
+                "every",
+                "chunk",
+                "form",
+                "of",
+                "retire",
+                "also",
+                "takes",
+                "an",
+                "alignment",
+                "and",
+                "aligned",
+                "retire",
+                "forwards",
+                "only",
+                "the",
+                "pointer",
+                "part",
+                "so",
+                "the",
+                "length",
+                "is",
+                "dropped",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
 macro_rules! cite_facade_lib_fetch_in_1 {
     () => {
         (

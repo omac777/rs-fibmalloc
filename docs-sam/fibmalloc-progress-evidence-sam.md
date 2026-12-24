@@ -65,7 +65,7 @@ without any core promise changing. The spellings, measured at HEAD: `Allocator::
 `malloc`/`calloc` ABI entries for row 1; `Allocator::dealloc` / `dealloc_in`, `free`/`cfree`, and `Drop` for row
 2; `Allocator::realloc` / `realloc_in`, `Arena::resize` via `Heap::realloc` and the `realloc` ABI for rows 3-4, with
 the in-place arm at `fibmalloc/src/lib.rs:402` and a same-address test on the public entry;
-`alloc_zeroed` (`write_bytes` at `fibmalloc/src/lib.rs:560`, payload-all-zero asserted at `fibmalloc/src/lib.rs:932`)
+`alloc_zeroed` (`write_bytes` at `fibmalloc/src/lib.rs:560`, payload-all-zero asserted at `fibmalloc/src/lib.rs:984`)
 plus `calloc` for row 5; `Allocator::alloc` with a layout (alignment is emergent: `grant_bytes` reserves
 `size + TAG_SIZE + align` and `tag` rounds the payload up, so there is no `allocate_aligned` to name) and all
 five C alignment entries for row 6; `Allocator::total_usage` (`fibmalloc/src/lib.rs:646`), `available_buffer` and

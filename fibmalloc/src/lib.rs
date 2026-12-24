@@ -880,6 +880,58 @@ pub fn fetch_in(arena: &mut Arena, size: usize) -> Chunk {
     balloc_in(arena, size)
 }
 
+/// Leave a tombstone for a batch grant: the facade counterpart of upstream `retire`.
+///
+/// This is the deallocation half of the batch family, and the tombstone is the point of it. `dealloc_in`
+/// calls `pop`, which passes the retire flag false and parks a whole idle grant for reuse; this calls
+/// `ts_pop`, which passes it true, so the extent stays marked as recently freed rather than being handed
+/// straight back out. Upstream's own comment for the function is the three-word phrase "leave a
+/// tombstone" ([facade-lib-retire-in-1]), and the flag difference is the whole difference
+/// ([facade-lib-retire-in-2]).
+///
+/// The return value says whether the arena accepted the pointer, where upstream reports a refusal by
+/// raising instead ([facade-lib-retire-in-1]). This crate is a library over an allocator, not an
+/// exception-throwing one, and its `dealloc_in` has no way to report a refusal at all, so a `bool` is
+/// the honest Rust form: a bad pointer is an ordinary failure a caller can branch on.
+///
+/// A null pointer reports false rather than being the no-op upstream's own `ts_pop` would give it.
+/// Upstream has to write `p && release(...)` because it cannot express the check any other way, and
+/// `retire` then tests `!ptr` first and returns quietly ([facade-lib-retire-in-1]); here the `ts_pop`
+/// null arm is pinned as a refusal, so `retire_in` keeps that order and returns before it.
+///
+/// # Deviations
+///
+/// 1. Upstream routes by owner: it looks the pointer up in the region directory, retires locally when the
+///    arena owns it, and otherwise pushes the pointer into the owner's inbox for a foreign thread to
+///    retire ([facade-lib-retire-in-3]). The remote half is not ported, because `__remote_push` is not
+///    landed in this port and is deferred to U12. What this function does instead is the local half and
+///    nothing more, and an owner mismatch is a `false` answer rather than a cross-thread hand-off: core
+///    `release` refuses a region whose owner field names a different arena.
+/// 2. There is no overload taking a Chunk. Upstream's chunk forms of `retire` all carry an alignment and
+///    reduce to the pointer form by taking `.ptr` and dropping `.len` ([facade-lib-retire-in-4]); a batch
+///    span a caller holds from `balloc_in` retires the same way, through its `ptr`, because the extent is
+///    what `release` re-derives from region metadata rather than what the caller supplies. The aligned
+///    variants belong to `aligned_balloc`, which this slice of the family does not port.
+///
+/// # Safety
+/// `p` must be null or the start of a live batch grant of `arena` that the caller owns.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "mirrors the C retire(ptr) shape the ABI would call this with"
+)]
+pub unsafe fn retire_in(arena: &mut Arena, p: *mut u8) -> bool {
+    if p.is_null() {
+        return false;
+    }
+    // The claimed length is 0, which is what upstream's bare-pointer form passes: `ts_pop(byte *)` is
+    // `release(p, 0, true)` ([facade-lib-retire-in-2]), so the extent comes from the region rather than
+    // from a caller who may no longer remember it.
+    //
+    // SAFETY: `p` is a live grant of `arena` per the contract above, and `ts_pop` takes the owner scope
+    // itself, which is the same reason `pop` is safe to call from `dealloc_in`.
+    arena.ts_pop(p, 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
