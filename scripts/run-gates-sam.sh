@@ -118,12 +118,15 @@ find_tools() {
 }
 
 # --test-threads=1 matches the board convention and keeps output deterministic for the evidence log.
-# `--workspace` is explicit on every stage rather than left to the default. Today the workspace has one member
-# and no `default-members`, so a bare invocation happens to cover it; once `fibmalloc-abi` lands it would not,
-# and a gate that silently narrows its own scope is worse than one that fails.
+# `--workspace` is explicit on every stage rather than left to the default. The workspace now has three members
+# (core, facade, abi) and no `default-members`, so a bare invocation would cover only the current package and a
+# gate that silently narrows its own scope is worse than one that fails.
 run_stage test test --workspace --all-targets -j $JOBS -- --test-threads=1
 TEST_RC=$LAST_RC
-TESTS=$(sed -e 's/\x1b\[[0-9;]*m//g' "$SCRATCH/fib-test-sam.log" | grep -oE "[0-9]+ passed; [0-9]+ failed; [0-9]+ ignored" | head -1)
+# Summed across every test binary, not `head -1`: with three members the log carries one `test result:` line per
+# binary, so a first-line count would report only the first crate and read as a shrinking suite when the board
+# grows. Same awk the feature and gate stages below already use.
+TESTS=$(sed -e 's/\x1b\[[0-9;]*m//g' "$SCRATCH/fib-test-sam.log" | awk -F'[ ;]+' '/^test result:/{for(i=1;i<=NF;i++){if($i=="passed")p+=$(i-1);if($i=="failed")f+=$(i-1);if($i=="ignored")g+=$(i-1)}}END{print p+0" passed; "f+0" failed; "g+0" ignored"}')
 say "    test counts: ${TESTS:-none parsed}"
 
 # `-D warnings` here too, not just in the cold pass below. Without it the stage happily prints `warnings=10` and

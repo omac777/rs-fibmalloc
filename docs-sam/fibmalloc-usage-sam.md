@@ -1,9 +1,11 @@
 # Using rs-fibmalloc
 
-Written 2026-12-21 06:05. What works today, what it looks like, and what you cannot use yet. Honest scope:
-this port currently offers an **arena you drive explicitly**, not a drop-in allocator. The process-level
-surfaces (`impl GlobalAlloc`, the C symbols) are designed but not built; their open decisions are in the parent
-workspace's `API-SPEC-sam.md` §3.2.
+Written 2026-12-21 06:05, entry-point section rewritten 05:11Z. What works today, what it looks like, and what
+you cannot use yet. Honest scope: this port offers both an **arena you drive explicitly** (`Arena`, `Heap`) and a
+drop-in surface - `Allocator` implements `GlobalAlloc` and `fibmalloc-abi` exports the 13 C symbols as a
+`cdylib`/`staticlib`. Both are verified by execution (installed-for-real, `LD_PRELOAD` interposition). "Drop-in
+surface exists" is not "a product ships it": the open decisions in the parent workspace's `API-SPEC-sam.md` §3.2
+are about which contract to adopt, and nothing in either repo installs the facade yet.
 
 ## The dependency contract
 
@@ -44,15 +46,15 @@ An arena hands its memory back when it goes out of scope: `Arena` implements `Dr
 `Arena::teardown` (windows, dedicated ranges, spare, standby, and idle descriptors). Explicit
 `a.teardown()` is available too, and a later scope-exit drop on the same arena is inert.
 
-## What you cannot use yet
+## What works now, and where each surface stops short
 
 | Want | Status |
 |---|---|
-| `malloc`/`free` replacement for a C program | not built; needs the C ABI decision (parent `API-SPEC-sam.md` D1) |
-| `#[global_allocator]` for a Rust program | not built; same decision family, plus the threading contract |
-| `calloc` / `aligned_alloc` / `realloc` as free functions | not built; the guarantees they need are met at `Arena` level today |
-| returning an arena's memory to the OS | works at `Arena` level (`Arena::teardown`, and `Drop` on scope exit); not reachable as a free function or `GlobalAlloc` method yet |
-| multithreaded arenas | the type is `!Send + !Sync` structurally, which is protection by absence, not a design |
+| `malloc`/`free` replacement for a C program | works as an artifact: `fibmalloc-abi` builds a `cdylib`/`staticlib` exporting the 13 libc names, and `LD_PRELOAD` interposition is verified by test (`tests/abi_interpose_sam.rs`). Not wired into any shipped product, and the parent spec's D1 scope decision is still open. |
+| `#[global_allocator]` for a Rust program | works: `Allocator` implements `GlobalAlloc` (`alloc`, `dealloc`, `realloc`, `alloc_zeroed`) and an installed-for-real test proves the process routes through it. The threading contract is a single process-wide arena behind a lock, not per-thread arenas. |
+| `calloc` / `aligned_alloc` / `realloc` as free functions | all 13 are exported: `malloc`, `calloc`, `realloc`, `free`, `cfree`, the alignment five (`aligned_alloc`, `memalign`, `valloc`, `pvalloc`, `posix_memalign`), `malloc_usable_size`, `malloc_trim`, `mallopt`. Validation is per-entry, not blanket: the alignment family rejects non-power-of-two alignments (`aligned_alloc` also rejects a size that is not a multiple), `calloc` rejects an overflowing multiply, `posix_memalign` returns `EINVAL` below pointer alignment. Two entries are deliberately *not* full implementations of their C semantics: `malloc_trim` releases spare pages only, and `mallopt` returns 0 for every option because the port has no runtime tunables (the topology is compile-time). The Rust spellings are `Allocator::*` and `Heap::*`. |
+| returning an arena's memory to the OS | works at `Arena` level (`Arena::teardown`, and `impl Drop for Arena` calling it on scope exit; `fibmalloc` re-exports `Arena`, so this is reachable from the facade). A `Heap` hands its memory back the same way, through its `arena: Arena` field - there is no separate `impl Drop for Heap`. As a free function `malloc_trim` releases *spare* pages only (it calls `Allocator::release_spare`) - it is not a teardown, and it cannot unmap the reservation of a live arena. |
+| multithreaded arenas | the type is `!Send + !Sync` structurally, which is protection by absence, not a design; cross-thread *free* still has no advertised entry (dashboard row 10). |
 
 ## Where the examples come from
 

@@ -41,22 +41,45 @@ corpus, so every coordinate below is range-checked by `fib-citation-sam`.
   - *Where it surfaces:* inbox field, 0 call sites
   - *What closes it:* remote driver + concurrency contract
 - **11 - be the process allocator (`GlobalAlloc`)**
-  - *Where it surfaces:* nothing
-  - *What closes it:* product decisions below
+  - *Where it surfaces:* `unsafe impl GlobalAlloc for Allocator` in `fibmalloc/src/lib.rs` (the four methods:
+    `alloc`, `dealloc`, `realloc`, `alloc_zeroed`), with the inherent `Allocator::*` forms below them and an
+    installed-for-real test plus a preload-verified test in `fibmalloc/tests/`. Was "nothing" before `24f562a`.
+  - *What closes it:* a level-0 scenario definition for UC-11 (the spec has no process-allocator slice yet) and a
+    systematic crust sweep across the four methods; `B` is ½ on the measured facade equivalences, not on a sweep
 - **12 - replace `libc` symbols for C programs**
-  - *Where it surfaces:* nothing
-  - *What closes it:* the C ABI decision
+  - *Where it surfaces:* `fibmalloc-abi` as `cdylib` + `staticlib`, 13 `pub unsafe extern "C"` entries, the export
+    manifest cross-checked against the definitions by test, and `LD_PRELOAD` interposition verified in
+    `fibmalloc/tests/abi_interpose_sam.rs`. Was "nothing" before `24f562a`/`57248ca`.
+  - *What closes it:* the same two gaps as row 11 at the C boundary: a level-0 scenario definition and a crust
+    sweep across the remaining entries (four are killed, two are documented equivalences)
 - **13 - batch allocate (`balloc` family)**
   - *Where it surfaces:* `Arena::push` primitive
   - *What closes it:* batch family + profile coverage
 - **14 - hardening (redzones, laundering)**
   - *Where it surfaces:* nothing
   - *What closes it:* descope-or-port decision
+
+**Entry points landed 05:06Z (facade/ABI pass).** The per-row lines above keep their pre-pass wording as history:
+"what closes it: entry point" for rows 1-9 is closed, and it closed *at the crust*, which is why the scores moved
+without any core promise changing. The spellings, measured at HEAD: `Allocator::alloc` / `alloc_in` and the
+`malloc`/`calloc` ABI entries for row 1; `Allocator::dealloc` / `dealloc_in`, `free`/`cfree`, and `Drop` for row
+2; `Allocator::realloc` / `realloc_in`, `Arena::resize` via `Heap::realloc` and the `realloc` ABI for rows 3-4, with
+the in-place arm at `fibmalloc/src/lib.rs:402` and a same-address test on the public entry;
+`alloc_zeroed` (`write_bytes` at `fibmalloc/src/lib.rs:560`, payload-all-zero asserted at `fibmalloc/src/lib.rs:881`)
+plus `calloc` for row 5; `Allocator::alloc` with a layout (alignment is emergent: `grant_bytes` reserves
+`size + TAG_SIZE + align` and `tag` rounds the payload up, so there is no `allocate_aligned` to name) and all
+five C alignment entries for row 6; `Allocator::total_usage` (`fibmalloc/src/lib.rs:646`), `available_buffer` and
+`malloc_usable_size` for row 7; `Heap::boot` for row 8 (`Allocator` deliberately maps nothing until first use, so
+its E is the caller-visible pre-warm, not a hidden warm-up); `Arena::teardown` plus `impl Drop for Arena` for row 9
+(`Heap` holds an `Arena` field so it returns memory by the same route - there is no `impl Drop for Heap`), and
+`malloc_trim` at the C boundary - the last being partial, since it calls `Allocator::release_spare` and cannot
+unmap a live reservation.
+
 | Layer | Progress | Reproduce |
 |---|---|---|
 | Mechanism (internals ported) | **78 %** | `bash rs-fibmalloc/scripts/arena-ledger-sam.sh` -> 58/74 names |
-| Capability (promises half-shipped) | <mark>**33 %**</mark> | mean of the rows above <mark>(exact 33.04)</mark>; re-scored 11:40Z for rows 3-4 after the level-1 matrix and the RESIZE sweep, from 27 %; row 4's B cleared 14:52Z to 75 (mean 29.46 to 30.36); row 3's B cleared 19:24Z to 75 after the exhaustion claim was measured false (mean 30.36 to 31.25); row 1's B cleared 21:02Z to 75 after both halves of its recorded reason were measured false (mean 31.25 to 32.14); <mark>row 2's B cleared 23:33Z to 75 on the FREE sweep + 7 unit tests (no level-1 matrix, like row 4): the sweep claim was true and is closed, the matrix claim was and remains true (mean 32.14 to 33.04)</mark> |
-| Product (a usable allocator) | **0 %** | `grep -rn "no_mangle\|GlobalAlloc" rs-fibmalloc/fibmalloc-core/src/` -> comment only |
+| Capability (promises shipped, scored at the level of the promise) | <mark>**63 %**</mark> | mean of the 14 dashboard rows; history of the stamps, oldest first: 27 % at 05:52, 29 % at 06:01, re-scored 11:40Z for rows 3-4 after the level-1 matrix and the RESIZE sweep; row 4's B cleared 14:52Z to 75 (mean 29.46 to 30.36); row 3's B cleared 19:24Z to 75 after the exhaustion claim was measured false (mean 30.36 to 31.25); row 1's B cleared 21:02Z to 75 after both halves of its recorded reason were measured false (mean 31.25 to 32.14); row 2's B cleared 23:33Z to 75 on the FREE sweep + 7 unit tests (no level-1 matrix, like row 4): the sweep claim was true and is closed, the matrix claim was and remains true (mean 32.14 to 33.04); row 9's B stayed ½ after the teardown sweep (mean 33.04 to 36.8, 515 over 14); <mark>re-scored 05:06Z for the facade/ABI pass: entry point `✗→✓` on rows 1-6, 8, 9 and `½→✓` on row 7, rows 11-12 off 0, breadth `✗→½` on rows 5, 6, 11, 12 (mean 36.8 to 62.5 exact, 35.0 of 56; displayed 63 %)</mark> |
+| Product (a usable allocator) | **50 %** | the surface exists and is verified as an artifact: `grep -rln "no_mangle" rs-fibmalloc/fibmalloc-abi/src/` and `grep -rln "impl GlobalAlloc" rs-fibmalloc/fibmalloc/src/` both hit, proven by execution (installed-for-real, LD_PRELOAD interposition). Held at half because no product consumes it - the intended consumer still ships jemalloc, and `API-SPEC-sam.md` D1-D3 are open owner decisions |
 
 The scenario column is real, not aspirational: `rs-fibmalloc/fibmalloc-core/tests/uc_slice_test.rs` runs 8
 green user-level slices (allocate / grow / shrink / foreign-refusal / zero-null / usage / alignment / churn)

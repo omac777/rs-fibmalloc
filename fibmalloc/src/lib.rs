@@ -934,6 +934,23 @@ mod tests {
     }
 
     #[test]
+    fn realloc_shrinks_within_the_grant_without_moving() {
+        // Row 4's promise is "shrink a block *in place*", so the byte-preservation test above is not enough on
+        // its own: a copy-and-free implementation passes it. This asserts the address, which is what the
+        // in-place arm at `realloc_in` actually promises. The bound is the same one the grow case uses
+        // (`new_size + TAG_SIZE + align <= extent`), and a shrink only ever loosens it, so any smaller request
+        // with unchanged alignment must land on the same pointer.
+        let big = Layout::from_size_align(4096, 8).unwrap();
+        let tiny = Layout::from_size_align(16, 8).unwrap();
+        let p = Allocator::alloc(big);
+        unsafe { fill(p, big.size()) };
+        let q = unsafe { Allocator::realloc(p, big, tiny) };
+        assert_eq!(p, q, "a shrink to the same alignment moved the block");
+        assert!(unsafe { matches(q, tiny.size()) }, "shrink lost the bytes that should survive");
+        unsafe { Allocator::dealloc(q) };
+    }
+
+    #[test]
     fn realloc_to_zero_frees_and_the_result_is_releasable() {
         let old = Layout::from_size_align(64, 8).unwrap();
         let zero = Layout::from_size_align(0, 8).unwrap();

@@ -27,35 +27,47 @@ every number is checkable from its own row rather than from a feeling.
 - **M** mechanism: the internals exist and are correct.
 - **E** entry point: a user can call it as advertised (`fn`, `extern "C"` symbol, `GlobalAlloc` method).
 - **S** scenario: a level-0 end-to-end test proves the promise (`fibmalloc-core/tests/uc_slice_test.rs`).
-- **B** breadth: level-1 case matrix plus level-2 mutation sweep. ✓ cleared, ½ partial, ✗ absent.
+  The dashboard rows are capability promises, not the spec's UC numbers, and the mapping is not 1:1: row 5 is
+  UC-10 (`calloc`), row 6 is UC-07/UC-11, row 7 is UC-06, row 8 is UC-13, row 9 is UC-09, row 10 is UC-12.
+  Rows 11 and 12 (`GlobalAlloc`, C symbols) have **no UC in `API-SPEC-sam.md` at all**, so their S cannot be ✗ by
+  failing a test that was never written: it is ✗ because no scenario exists to satisfy. Facade and ABI tests prove
+  an entry works, which is E; they do not become level-0 scenarios.
+- **B** breadth: level-1 case matrix plus level-2 mutation sweep. ✓ cleared, ½ partial, ✗ absent. Breadth is
+  judged at the level the promise lives: core rows take core's matrices and sweeps, crust rows (11, 12) take the
+  facade/ABI ones. What exists at the crust is measured, not assumed - `docs-sam/fibmalloc-test-harness-sam.md`
+  records four ABI kills (calloc multiply, `posix_memalign` word arm, `alloc_zeroed`→`alloc`, `pvalloc`) and two
+  documented equivalences (`aligned_alloc`/`memalign` power-of-two arm, the `realloc(p, 0)` short-circuit). That
+  is partial coverage of 13 entry points, so ½: no systematic crust sweep exists yet.
 
 | # | Capability | M | E | S | B | % | Surfaces today | What closes it |
 |---|---|---|---|---|---|---|---|---|
-| 1 | allocate `n` usable bytes | ✓ | ✗ | ✓ | ✓ | **75** | `Arena::allocate` | the entry point only |
-| 2 | free it | ✓ | ✗ | ✓ | ✓ | **75** | `Arena::pop`, `Arena::ts_pop` | entry point, `Drop` discipline |
-| 3 | grow a block, keep its bytes | ✓ | ✗ | ✓ | ✓ | **75** | `Arena::resize`, grow arm | the entry point |
-| 4 | shrink a block in place | ✓ | ✗ | ✓ | ✓ | **75** | `Arena::resize`, in-place arm | the entry point |
-| 5 | zeroed allocation (`calloc`) | ½ | ✗ | ✗ | ✗ | **13** | metadata zeroing only | zeroed-grant path, entry point |
-| 6 | aligned allocation (5 C entry points) | ✓ | ✗ | ½ | ✗ | **38** | emergent from class grants | aligned family, release pair |
-| 7 | ask how much the heap holds (`musage`) | ✓ | ½ | ½ | ½ | **63** | `ArenaState` queries | parity, free entry, read proof |
-| 8 | pre-warm a worker before a hot loop | ½ | ✗ | ½ | ✗ | **25** | `Arena::boot` maps the window | byte budget, per-class demand |
-| 9 | hand the memory back (teardown) | ✓ | ✗ | ✓ | ✗ | **50** | `Arena::teardown`, `Drop for Arena` | entry point, then matrix plus sweep |
+| 1 | allocate `n` usable bytes | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::allocate`, `Allocator::alloc`, `malloc`/`calloc` ABI | - |
+| 2 | free it | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::pop`, `Allocator::dealloc`, `free`/`cfree` ABI, `Drop for Arena` | - |
+| 3 | grow a block, keep its bytes | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::resize`, `Allocator::realloc`, `realloc` ABI | - |
+| 4 | shrink a block in place | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::resize` in-place arm, public `realloc_in` (same-address arm), `realloc` ABI | - |
+| 5 | zeroed allocation (`calloc`) | ½ | ✓ | ✗ | ½ | **50** | `alloc_zeroed` (`write_bytes`, payload-all-zero asserted at the entry), `calloc` ABI reject-validates the multiply | zeroed-grant path at core, scenario-level UC, crust matrix across sizes |
+| 6 | aligned allocation (5 C entry points) | ✓ | ✓ | ½ | ½ | **75** | `Allocator::alloc` with a layout (grant arithmetic at `grant_bytes`/`tag`), five ABI entry points with validation | scenario-level UC, crust mutation sweep |
+| 7 | ask how much the heap holds (`musage`) | ✓ | ✓ | ½ | ½ | **75** | `ArenaState` queries, `Allocator::total_usage`/`available_buffer`, `malloc_usable_size` ABI | full `heap_usage` parity, `mallinfo`-form entry, read proof |
+| 8 | pre-warm a worker before a hot loop | ½ | ✓ | ½ | ✗ | **50** | `Arena::boot`, `Heap::boot`; the process `Allocator` deliberately maps nothing until first use | byte budget, per-class demand |
+| 9 | hand the memory back (teardown) | ✓ | ✓ | ✓ | ✗ | **75** | `Arena::teardown` (re-exported through the facade), `impl Drop for Arena`, `Allocator::release_spare`, `malloc_trim` ABI (partial: releases spare, not unmapped) | matrix plus sweep at the entry |
 | 10 | free from another thread | ½ | ✗ | ✗ | ✗ | **13** | inbox field, **0 call sites** | remote driver, concurrency contract |
-| 11 | be the process allocator (`GlobalAlloc`) | ✗ | ✗ | ✗ | ✗ | **0** | nothing | spec decisions D1-D3 |
-| 12 | replace `libc` symbols for C programs | ✗ | ✗ | ✗ | ✗ | **0** | nothing - no ABI surface | the C ABI decision |
+| 11 | be the process allocator (`GlobalAlloc`) | ✓ | ✓ | ✗ | ½ | **63** | `unsafe impl GlobalAlloc for Allocator`, installed-for-real and preload-verified tests | scenario definition, crust sweep across the four methods |
+| 12 | replace `libc` symbols for C programs | ✓ | ✓ | ✗ | ½ | **63** | `fibmalloc-abi` cdylib/staticlib, 13 exported symbols (manifest cross-checked by test), LD_PRELOAD interposition verified | scenario definition, crust sweep across the remaining entries |
 | 13 | batch allocate (`balloc`, `fetch`, `retire`) | ½ | ✗ | ✗ | ✗ | **13** | `Arena::push` is the primitive | batch family, profile coverage |
 | 14 | hardening (redzones, `launder`) | ✗ | ✗ | ✗ | ✗ | **0** | nothing | descope or port (D4) |
 
 | Layer | Progress | How to reproduce |
 |---|---|---|
 | Mechanism (arena internals) | **78 %** | `./scripts/arena-ledger-sam.sh` (58 of 74 `arena.hpp` names) |
-| Capability (what a user can do) | **37 %** | mean of the 14 rows above: 515 over 14 = 36.8, or 36.6 counting a half gate as half (20.5 of 56) |
-| Product (a drop-in allocator) | **0 %** | `grep -rn 'no_mangle\|GlobalAlloc' fibmalloc-core/src/` finds only a comment |
+| Capability (what a user can do) | **63 %** | mean of the 14 rows above: 877 over 14 = 62.6, or 62.5 counting a half gate as half (35.0 of 56) |
+| Product (a drop-in allocator) | **50 %** | the surface exists and is verified as an artifact: `grep -rln 'no_mangle' fibmalloc*/src/` finds `fibmalloc-abi`, `grep -rln 'impl GlobalAlloc' fibmalloc*/src/` finds `fibmalloc`, and both are proven by execution (installed-for-real test, LD_PRELOAD interposition test). What holds it at half: no product consumes it. The repo's own intended consumer still ships jemalloc, and the parent spec's D1-D3 remain open decisions, not owner sign-offs. |
 
-Those three disagree by shape, not by error: the substrate is nearly done, the promises are half-built, and
-nothing is shippable until the entry-point layer exists. The four decisions that gate that layer (C ABI scope,
-per-thread arena resolution, `Send`/`Sync` contract, descoped capabilities) are held by the project owner, not
-by this repo's agents - see `../API-SPEC-sam.md` §3.2.
+Those three disagree by shape, not by error: the substrate is nearly done, the entry-point layer now exists and
+is verified as an artifact, and the gap has moved - from "nothing is shippable until the entry-point layer
+exists" to "the layer exists and nothing consumes it". No product in either repo installs the facade or preloads
+the ABI library, and the four decisions that framed the layer (C ABI scope, per-thread arena resolution,
+`Send`/`Sync` contract, descoped capabilities) are still held by the project owner, not by this repo's agents -
+see `../API-SPEC-sam.md` §3.2.
 
 ## Where each subject lives
 
@@ -113,6 +125,12 @@ fibmalloc-core/            the allocator; no C symbols, no_std for shipped code
   src/arena_test.rs        the arena's unit tests (separate module because of size)
   tests/uc_slice_test.rs   the user-scenario slice, UC-01..UC-09
   tests/{gate,mpsc}_test.rs
+fibmalloc/                 the facade: Allocator (GlobalAlloc), Heap, free functions
+  src/lib.rs               entry points, the header tag, the process arena
+  tests/{global_allocator,trait_coverage,facade_surface,
+         facade_missing_entries,abi_interpose}_sam.rs
+fibmalloc-abi/             the C ABI: 13 exported symbols, cdylib + staticlib
+  src/lib.rs               extern "C" shims over the facade, errno and validation
 scripts/                   run-gates-sam.sh, arena-ledger-sam.sh, locks-sam.sh
 docs-sam/                  the analysis and the focused manuals listed above
 ```
