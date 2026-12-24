@@ -31,25 +31,25 @@ every number is checkable from its own row rather than from a feeling.
 
 | # | Capability | M | E | S | B | % | Surfaces today | What closes it |
 |---|---|---|---|---|---|---|---|---|
-| 1 | allocate `n` usable bytes | ✓ | ✗ | ✓ | ½ | **63** | `Arena::allocate` | the entry point (spec D1, D2) |
-| 2 | free it | ✓ | ✗ | ✓ | ½ | **63** | `Arena::pop`, `Arena::ts_pop` | entry point, `Drop` discipline |
-| 3 | grow a block, keep its bytes | ✓ | ✗ | ½ | ✗ | **38** | `Arena::resize` (committed `4cdd788`); RTM: `uc02` passes `keep=64` on a 64-byte block, so only the degenerate `keep==old` arm is proven | re-acquire ruling, breadth matrix (neighbour isolation first), entry point |
-| 4 | shrink a block in place | ✓ | ✗ | ✓ | ✗ | **50** | `Arena::resize`, in-place arm | breadth matrix, entry point |
-| 5 | zeroed allocation (`calloc`) | ½ | ✗ | ✗ | ✗ | **13** | metadata zeroing only | a zeroed-grant path plus entry point |
-| 6 | aligned allocation (5 C entry points) | ✓ | ✗ | ½ | ✗ | **38** | alignment is emergent from class grants, proven by UC-07 | the aligned family plus its release pair |
-| 7 | ask how much the heap holds (`musage`) | ✓ | ½ | ½ | ½ | **63** | `ArenaState::total_usage`, `size_of_alloc`, `present` | per-class parity, free-function entry, cross-thread read proof |
-| 8 | pre-warm a worker before a hot loop | ½ | ✗ | ½ | ✗ | **25** | `Arena::boot` maps the initial window | byte budget and per-class demand provisioning |
+| 1 | allocate `n` usable bytes | ✓ | ✗ | ✓ | ✓ | **75** | `Arena::allocate` | the entry point only |
+| 2 | free it | ✓ | ✗ | ✓ | ✓ | **75** | `Arena::pop`, `Arena::ts_pop` | entry point, `Drop` discipline |
+| 3 | grow a block, keep its bytes | ✓ | ✗ | ✓ | ✓ | **75** | `Arena::resize`, grow arm | the entry point |
+| 4 | shrink a block in place | ✓ | ✗ | ✓ | ✓ | **75** | `Arena::resize`, in-place arm | the entry point |
+| 5 | zeroed allocation (`calloc`) | ½ | ✗ | ✗ | ✗ | **13** | metadata zeroing only | zeroed-grant path, entry point |
+| 6 | aligned allocation (5 C entry points) | ✓ | ✗ | ½ | ✗ | **38** | emergent from class grants | aligned family, release pair |
+| 7 | ask how much the heap holds (`musage`) | ✓ | ½ | ½ | ½ | **63** | `ArenaState` queries | parity, free entry, read proof |
+| 8 | pre-warm a worker before a hot loop | ½ | ✗ | ½ | ✗ | **25** | `Arena::boot` maps the window | byte budget, per-class demand |
 | 9 | hand the memory back (teardown) | ✗ | ✗ | ✗ | ✗ | **0** | nothing - no `Drop for Arena` | the reclaim and freeze work |
-| 10 | free from another thread | ½ | ✗ | ✗ | ✗ | **13** | inbox field exists, **0 call sites** | the remote driver plus a written concurrency contract |
+| 10 | free from another thread | ½ | ✗ | ✗ | ✗ | **13** | inbox field, **0 call sites** | remote driver, concurrency contract |
 | 11 | be the process allocator (`GlobalAlloc`) | ✗ | ✗ | ✗ | ✗ | **0** | nothing | spec decisions D1-D3 |
-| 12 | replace `libc` symbols for C programs | ✗ | ✗ | ✗ | ✗ | **0** | nothing - 0 `no_mangle`, 0 `extern "C"` | an `fibmalloc-abi` surface (D1) |
-| 13 | batch allocate (`balloc`, `fetch`, `retire`) | ½ | ✗ | ✗ | ✗ | **13** | `Arena::push` is the single-list primitive | the batch family and its profile coverage |
-| 14 | hardening (redzones, `launder`) | ✗ | ✗ | ✗ | ✗ | **0** | nothing | a decision, not work: descope or port (D4) |
+| 12 | replace `libc` symbols for C programs | ✗ | ✗ | ✗ | ✗ | **0** | nothing - no ABI surface | the C ABI decision |
+| 13 | batch allocate (`balloc`, `fetch`, `retire`) | ½ | ✗ | ✗ | ✗ | **13** | `Arena::push` is the primitive | batch family, profile coverage |
+| 14 | hardening (redzones, `launder`) | ✗ | ✗ | ✗ | ✗ | **0** | nothing | descope or port (D4) |
 
 | Layer | Progress | How to reproduce |
 |---|---|---|
 | Mechanism (arena internals) | **78 %** | `./scripts/arena-ledger-sam.sh` (58 of 74 `arena.hpp` names) |
-| Capability (what a user can do) | **27 %** | mean of the 14 rows above, re-scored after the RTM review at 01:34 |
+| Capability (what a user can do) | **33 %** | mean of the 14 rows above: 465 over 14 = 33.2, or 33.04 counting a half gate as half (18.5 of 56) |
 | Product (a drop-in allocator) | **0 %** | `grep -rn 'no_mangle\|GlobalAlloc' fibmalloc-core/src/` finds only a comment |
 
 Those three disagree by shape, not by error: the substrate is nearly done, the promises are half-built, and
@@ -137,46 +137,7 @@ docs-sam/                  the analysis and the focused manuals listed above
 | `riscv-fence-encodings-sam.md` / `riscv-isa-capability-sam.md` | what each Rust ordering emits here, which extensions this board runs |
 | `u10-review-sam.md` / `u10-review-goat-sam.md` | the resize reviews, including the corrected claims |
 | `api-crust-*.md` | the API crystallisation reviews (Rust expert, RTM expert) |
-| `citation-runs-sam.md`, `fibmalloc-{usage,build,test-harness,implementation-status}-sam.md` | the focused manuals this README points at |
-
-## Citations and the register
-
-Upstream traceability is kept *out* of the shipped code. The core, facade, and ABI sources carry **no** citation
-coordinates and no inert citation tokens, so a reader of `arena.rs` sees allocator code and a build of it sees
-nothing about upstream at all. Two places hold the traceability instead:
-
-- `citation-register-sam/register-sam.md`, in the parent workspace, is the register: one entry per citing site, with
-  its key, its source file and line, its target coordinates **one per line**, and the tokens the prose quoted. It is
-  generated between two markers by `fib-register-sam`; edit coordinates, not structure.
-- `fibmalloc-core/src/citation_register_sam.rs` is the macro surface built from that register alone. It is tracked,
-  generated, inert (each entry is a tuple, never a reference the compiler resolves), free of backtick characters, and
-  attached under `cfg(test)` only. A debug or release build of the library therefore carries no citation state.
-
-Inside `docs-sam/` the old inline style is still used, because prose is where a coordinate is read. In source, a bare
-`file.hpp` mention is a ref, not a coordinate, and the register is what binds it to upstream lines.
-
-The register is rebuilt and audited with `fib-register-sam`, from the workspace root:
-
-```sh
-cargo build -p fibmalloc-sam-tools --bins
-./target/debug/fib-register-sam reset --force   # empty the register (drops macros and attach too)
-./target/debug/fib-register-sam migrate         # lift coordinates out of the sources into the register
-./target/debug/fib-register-sam build           # regenerate the macro surface from the register alone
-./target/debug/fib-register-sam attach          # ensure the cfg(test) module line is present
-./target/debug/fib-register-sam check           # audit: fatal coordinate errors, and the soft counts
-```
-
-`check` separates what it proved from what it could not. A coordinate is `verified` only when the target file was
-read and the line falls inside it; `unverified` means the target is absent from the three roots the tool searches
-(library, workspace, and the read-only vendored upstream tree), which is common for kernel-side headers that are not
-vendored; `unresolved` means a bare coordinate with no preceding file to attribute it to, and `anchor_miss` means the
-named file is too short but another file the same entry cites holds the number. Those three are printed as advisories
-so a count cannot drift unnoticed, and never fail the run. What does fail it: an out-of-range coordinate (a file that
-is present but shorter than the line claimed, which is the failure the register exists to prevent), a source left with
-an unmigrated coordinate, a macro surface out of sync with the register or missing its attach line, a backtick or a
-coordinate-shaped string in the generated file, a duplicate key, a missing API file, or a changed line count. Bare
-coordinates are attributed to the nearest preceding file name that can actually hold the number, so a continuation
-after a short header lands on the larger one the prose meant instead of inheriting whichever name was written last.
+| `citation-runs-sam.md`, `fibmalloc-progress-evidence-sam.md`, `fibmalloc-{usage,build,test-harness,implementation-status}-sam.md` | the focused manuals this README points at |
 
 ## License
 

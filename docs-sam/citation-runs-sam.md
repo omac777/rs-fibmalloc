@@ -396,3 +396,31 @@ a root-level config would reformat `fibmalloc-core` as a side effect (see AGENTS
 * **Orphan scan.** `fibmalloc-core/src` holds one more top-level module than it did, because the generated register
   file is tracked and `mod`-declared. The canary count in `runner_gate_sam.rs` went 18 to 19 with the cause named;
   the load-bearing assertion next to it is that nothing is undeclared.
+
+### What `check` fails on, and what it only counts (this section written 00:29Z, 24 Dec)
+
+The README used to carry this list. It is the register's own contract, so it belongs here, and the README now
+says only where the register lives.
+
+`check` is not one test, and reading only `violations=` misses most of it. Fatal: a coordinate whose target file
+is present but **shorter** than the line claimed (the failure the register exists to prevent), a source left
+with an unmigrated coordinate or a backticked citation, a macro surface that disagrees with the register, a
+missing `cfg(test)` attach line, a backtick or a coordinate-shaped string inside the generated file, a duplicate
+key, a missing API file, and a target whose line count changed under a registered entry. Printed as advisories,
+never fatal: `coord_unverified` (target absent from all three roots, which is the normal state for kernel-side
+headers that are not vendored), `coord_unresolved` (a bare coordinate with no preceding file name), and
+`coord_anchor_miss` (the named file is too short, but another file the same entry cites can hold the number).
+`coord_verified` is the complement: the file was read and the line falls inside it.
+
+Advisory is not the same as harmless. `anchor_miss` falling from 388 to 4 and `unverified` rising 88 to 116
+happened together when the tool learned to look at upstream, which shows the buckets trade against each other:
+a soft count going **down** can mean the tool can now see the file, or that a check went blind. Read the pair of
+deltas, not one number, and `violations=0` with a moving soft count is still a pass that deserves a second look.
+
+Bare coordinates are attributed by capacity, not by recency: the tool walks the file names already written in
+the entry, newest mention first, and takes the first whose line count can hold the number. An invisible name
+counts as capable, because an unreadable file cannot be range-checked and refusing to attribute would drop
+coverage. When no cited name can hold the number the most recent name is kept rather than re-pointing the row
+at an unrelated large file, so a wrong attribution stays visible in `anchor_miss` instead of hiding as a
+plausible `verified`. That rule is why 384 rows moved and why `coord_out_of_range` stayed 0 throughout: it
+cannot manufacture an in-range coordinate for a file it has decided to blame.

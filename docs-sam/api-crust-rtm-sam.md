@@ -133,7 +133,9 @@ Every quote is the literal line, with `file:line`.
 
 **Provenance note on `README.md:NNN` (rewritten 07:14 UTC; the 06:11 version of this note was itself the
 error it now documents).** Four READMEs/specs are in play: `../rs-fibmalloc/README.md` (**149** lines, the port's
-own, in the submodule), the workspace README at `../README.md` (**118** lines), the upstream C++ README
+own, in the submodule), the workspace README at `../README.md` (**113** lines, and outside both screen
+corpora - `SCAN_DIRS` and `ROOT_SCAN_FILES` are library-relative, so no coordinate ever resolves into this
+file), the upstream C++ README
 `../fibmalloc-upstream-sam/README.md` (**404** lines), and the spec `../API-SPEC-sam.md`, which is where P1-P9 are
 actually *written*. Getting these to *resolve* took two measurements, and the second contradicts what this note
 used to say.
