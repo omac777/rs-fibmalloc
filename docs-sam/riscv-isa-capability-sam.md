@@ -270,9 +270,8 @@ since it is assembler validation rather than hardware absence you are working ar
 This file's own findings corrected itself three times, and each correction is recorded above rather than
 quietly applied: the `fle.d` operand class, the Zcd mnemonic model, and the counter trap's ambiguity. The
 mechanism that caught them is the same one worth reusing - run the probe, and when a probe *fails*, test
-the probe before believing the finding. `check-bare-citations-sam.sh` was itself fixed for a related
-reason: it resolved `fibmalloc-core/Cargo.toml:27` against the wrong same-named file and reported a true
-citation as a defect.
+the probe before believing the finding. A coordinate that resolves against the wrong same-named file reports
+a true statement as a defect; check which tree you resolved it in.
 
 Cross-reference: `docs-sam/riscv-fence-encodings-sam.md` for the bit-level `FENCE` and `pause` encodings,
 which is where the `fence.tso` value that two earlier documents had wrong is pinned to `llvm-mc` output.

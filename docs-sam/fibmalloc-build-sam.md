@@ -27,7 +27,7 @@ There are **two Cargo workspaces on purpose**, and the directory you run from ch
 
 ```
 rs-fibmalloc-wrkspc/            the PARENT repo
-  fibmalloc-sam-tools/          the gate tools (regex/nom/walkdir live here, never in the allocator)
+  fibmalloc-sam-tools/          the mutation harness (regex/nom live here, never in the allocator)
   rs-fibmalloc/                 the LIBRARY repo (a git submodule)
 ```
 
@@ -43,53 +43,53 @@ members = ["fibmalloc-core", "fibmalloc", "fibmalloc-abi"]
 `fibmalloc-core` is the allocator, `fibmalloc` is the Rust surface (`GlobalAlloc` plus re-exports), and
 `fibmalloc-abi` is the `staticlib`/`cdylib` that defines the C symbols. The core is listed in the parent even
 though it is the root package of its own nested workspace, and that is what makes `-p fibmalloc-core` work from
-either directory; the other two are listed for the same reason, so one command line drives the library tests,
-the allocator surface, and the gates.
+either directory; the other two are listed for the same reason, so one command line drives the library tests
+and the allocator surface.
 
 From `rs-fibmalloc-wrkspc/` you can drive every crate (`-p fibmalloc-core`, `-p fibmalloc`,
-`-p fibmalloc-abi`, `-p fibmalloc-sam-tools`); from `rs-fibmalloc/` you get the library only. Gates must be run
-from the library directory so the runner's `PROJECT_DIR` (`scripts/run-gates-sam.sh:28`) resolves correctly; it
-walks up to find the tools crate, or take `FIB_TOOLS`.
+`-p fibmalloc-abi`, `-p fibmalloc-sam-tools`); from `rs-fibmalloc/` you get the library only.
 
 ## The commands
 
 ```sh
-export CARGO_TARGET_DIR=/mnt/rust-ramdisk/target-fibmalloc-sam   # the runner's own default (tmpfs)
+export CARGO_TARGET_DIR=/mnt/rust-ramdisk/target-fibmalloc-sam   # tmpfs for build output
 cd rs-fibmalloc-wrkspc/rs-fibmalloc
 
-cargo build --release                     # the library
-cargo test -v                             # unit + integration, default profile
-cargo test --offline --release --test uc_slice_test -v   # the vertical-slice scenarios
-cargo clippy --all-targets --release      # lint gate is `-D warnings`
+cargo build                           # the library (dev)
+cargo test -v                         # unit + integration, debug
+cargo test --test uc_slice_test -v    # the vertical-slice scenarios
+cargo clippy --all-targets            # lints, including unsafe_code = warn
 cargo fmt --check
-./scripts/run-gates-sam.sh                # the full pipeline, all profiles
+
+cd ..
+cargo test -p fibmalloc-sam-tools     # mutation harness tests (live sweep: FIBMALLOC_MUTATE_FULL=1)
 ```
 
-Four rules the runners learned the hard way, restated here because builds that ignore them produce false greens:
+This port is built, tested, and measured in debug/dev. Release-mode builds are not part of the verification
+workflow, so no command here pins `--release`.
 
-1. **Never share a `CARGO_TARGET_DIR` between concurrent measurements.** Two workers building in one target dir
-   corrupt each other's timing. Cold or timing-sensitive runs get a throwaway directory (this is what the gate
-   script does for its clippy-cold, doc, linker, and feature stages).
+Four rules that produce false greens when ignored:
+
+1. **Never share a `CARGO_TARGET_DIR` between concurrent measurements.** Two builds in one target dir corrupt
+   each other's timing. Cold or timing-sensitive runs get a throwaway directory.
 2. **Cache placement is not symmetric:** the crates registry cache lives on NVMe (`~/.cargo/registry`, on the
    `/home` filesystem), build output on tmpfs (`/mnt/rust-ramdisk`). Pointing `CARGO_HOME` at tmpfs loses it on reboot.
 3. **`RUSTFLAGS="-C opt-level=1 -Z threads=1"` is mandatory on this board** for unguarded optimising builds;
    never put linker args in `RUSTFLAGS`, because environment `RUSTFLAGS` *replaces* the config `rustflags` key
    and would silently drop the project's linker settings.
 4. **A cached clippy run can report nothing without looking at anything.** Check the summary says units were
-   linted, or force it: `cargo clippy -p fibmalloc-sam-tools --all-targets --release` in a throwaway target dir.
+   linted, or force it with a throwaway target dir.
 
 ## Feature profiles
 
 One feature exists in `fibmalloc-core`: `run-batch` (mirrors upstream `FIBMALLOC_RUN_BATCH`,
 `config_fib.hpp:56-58`). It is a **type** switch, not a code-path switch: off selects the 48-deep LIFO magazine
 (~1,160 bytes), on the single-word batch form (24 bytes). That is why it is a cargo feature rather than a const
-bool, and why the gate builds and tests every non-default profile: a profile can be broken while every
-default-feature stage stays green. Six unit tests are `cfg(not(feature = "run-batch"))` by design (they assert
+bool, and why the non-default profile gets built and tested too: a profile can be broken while every
+default-feature run stays green. Six unit tests are `cfg(not(feature = "run-batch"))` by design (they assert
 the default LIFO); `-- --list` confirms the drop, none added.
 
 ## Provenance anchors
 
-Library HEAD at the time of writing: `52b0518` (the parent gitlink may lag it; `git -C .. submodule status`
-is the check). Upstream reference: `a7d1b67`. Every line-number citation in this tree refers to those
-revisions; `docs-sam/citation-runs-sam.md` records the screens that keep them honest and their measured
-baselines.
+Upstream reference: `a7d1b67` (`../fibmalloc-upstream-sam/`, read-only). Line-number citations in this tree
+refer to that revision.
