@@ -36512,6 +36512,157 @@ macro_rules! cite_arena_fmt_22 {
 
 #[rustfmt::skip]
 #[macro_export]
+macro_rules! cite_arena_push_zeroed_1 {
+    () => {
+        (
+            &[
+                ("tapi.hpp", 231, 236),
+            ],
+            &[
+                "__worker_alloc",
+                "which",
+                "is",
+                "that",
+                "arena",
+                "push",
+                "and",
+                "then",
+                "zeroes",
+                "the",
+                "chunk",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! cite_arena_push_zeroed_2 {
+    () => {
+        (
+            &[
+                ("malloc.hpp", 220, 220),
+            ],
+            &[
+                "length",
+                "rather",
+                "than",
+                "the",
+                "requested",
+                "size",
+                "micron",
+                "bzero",
+                "mem",
+                "ptr",
+                "len",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! cite_arena_push_zeroed_3 {
+    () => {
+        (
+            &[
+                ("arena.hpp", 827, 827),
+            ],
+            &[
+                "falls",
+                "through",
+                "to",
+                "allocate",
+                "which",
+                "answers",
+                "the",
+                "empty",
+                "chunk",
+                "for",
+                "Upstream",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! cite_arena_push_zeroed_4 {
+    () => {
+        (
+            &[
+                ("malloc.hpp", 219, 219),
+                ("malloc.hpp", 210, 211),
+            ],
+            &[
+                "answers",
+                "both",
+                "cases",
+                "with",
+                "null",
+                "pointer",
+                "instead",
+                "and",
+                "the",
+                "caller",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! cite_arena_push_zeroed_5 {
+    () => {
+        (
+            &[
+                ("malloc.hpp", 214, 217),
+            ],
+            &[
+                "before",
+                "it",
+                "zeroes",
+                "the",
+                "all",
+                "ones",
+                "pointer",
+                "is",
+                "what",
+                "failed",
+                "micron",
+                "book",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! cite_arena_push_zeroed_6 {
+    () => {
+        (
+            &[
+                ("arena.hpp", 843, 843),
+                ("harden.hpp", 134, 141),
+            ],
+            &[
+                "Deviation",
+                "that",
+                "hook",
+                "is",
+                "defined",
+                "at",
+                "and",
+                "compiled",
+                "away",
+                "while",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
 macro_rules! cite_arena_fmt_23 {
     () => {
         (
@@ -55884,6 +56035,28 @@ macro_rules! cite_arena_test_pop_parks_a_whole_grant__2 {
                 "not",
                 "parked",
                 "The",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! cite_arena_test_push_zeroed_commits_the_grant_1 {
+    () => {
+        (
+            &[
+                ("malloc.hpp", 220, 220),
+            ],
+            &[
+                "uses",
+                "the",
+                "granted",
+                "length",
+                "not",
+                "the",
+                "caller",
+                "request",
             ],
         )
     };

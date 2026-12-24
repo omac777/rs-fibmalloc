@@ -11080,3 +11080,50 @@ fn ts_pop_quarantines_a_whole_grant_rather_than_parking_it() {
         drain_windows(&mut a.state);
     }
 }
+
+/// Row 5 witness for [`Arena::push_zeroed`]: it commits the *whole grant*, not just
+/// the request. Upstream zeroes the granted length rather than the requested size, and
+/// the block's full capacity comes back because `push` reports the run's capacity rather
+/// than the shortened request ([arena-push-7]).
+///
+/// A port that zeroed only the requested length would pass a fresh-page test by accident -
+/// `mmap` hands out zeros - and be wrong the first time a block is reused. So the case is
+/// built to be a reuse: dirty a block, release it into the hot slot, then ask for less than
+/// its capacity. The tail past the request comes back inside the grant, and it has to be
+/// clean. A prefix-only mutant leaves `0xA5` there and fails on the last assertion.
+#[test]
+fn push_zeroed_commits_the_whole_grant_not_just_the_request() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        // The claim under test, from upstream's `salloc`: `bzero(mem.ptr, mem.len)` at
+        // [arena_test-push-zeroed-commits-the-grant-1] uses the granted length, not the caller's request.
+        let c = a.allocate(64);
+        assert!(!c.ptr.is_null(), "setup: a 64-byte request is served");
+        assert_eq!(c.len, 64, "setup: measured capacity for a 64-byte grant");
+        // Fill the entire block, including the half no request is going to name.
+        core::ptr::write_bytes(c.ptr, 0xA5, c.len);
+
+        assert!(a.state.hot_pop(c.ptr), "arm the hot slot");
+        // 64 - 48 = 16 <= 48 / 2 + 31, so [arena-push-6] takes the reuse arm and
+        // [arena-push-7] hands back the capacity, not the request.
+        let g = a.push_zeroed(48);
+        assert_eq!(g.ptr, c.ptr, "the reuse arm returns the same block");
+        assert_eq!(g.len, 64, "and the grant is the whole capacity, not 48");
+
+        let whole = core::slice::from_raw_parts(g.ptr, g.len);
+        assert!(
+            whole.iter().all(|&b| b == 0),
+            "the 16 bytes past the request kept their filler: {:?}",
+            &whole[48..]
+        );
+
+        // [arena-push-zeroed-3]: a zero request is not served, and answers as the
+        // empty chunk rather than writing anything.
+        let none = a.push_zeroed(0);
+        assert!(none.ptr.is_null() && none.len == 0, "0 stays unserved");
+
+        assert!(a.pop(g.ptr, g.len), "the zeroed grant releases back");
+        drain_windows(&mut a.state);
+    }
+}

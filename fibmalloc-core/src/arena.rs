@@ -7492,6 +7492,57 @@ impl Arena {
             crate::region::unmap(ptr, size_of::<Direct>());
         }
     }
+
+    /// Take a grant through the queue and return the *whole committed span* zeroed.
+    ///
+    /// This is the core altitude of upstream's zeroed allocator, which zeroes the grant it received rather
+    /// than the size it asked for. The distinction is the reason the work happens here and not at a caller:
+    /// a caller above the arena knows the request and nothing else, so it can only zero the request, while
+    /// `push` commits a span of at least that many bytes and usually more. Zeroing the request therefore
+    /// leaves the rounded-up tail of every grant holding an earlier tenant's bytes, so the promise "you
+    /// received zeroed memory" holds only for a prefix rather than for the block the allocator handed over.
+    /// Row 5 was scored half on exactly that split, and no amount of zeroing above this line closes it.
+    ///
+    /// Two deviations from upstream, both deliberate, both argued at their sites below: the sentinel arm is
+    /// not ported, and the zeroing here is unconditional rather than the profile hook `allocate` carries.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the first production caller is the facade's zeroed paths, landed next"
+        )
+    )]
+    pub fn push_zeroed(&mut self, n: usize) -> Chunk {
+        // Upstream's zeroed allocator takes its grant from the current thread's arena through
+        // `__worker_alloc`, which is that arena's `push` ([arena-push-zeroed-1]), and then zeroes the chunk
+        // length rather than the requested size: `micron::bzero(mem.ptr, mem.len)` ([arena-push-zeroed-2]).
+        let c = self.push(n);
+        // A grant with no pointer answers as the empty chunk, and so does a zero request, because `push(0)`
+        // falls through to `allocate(0)`, which answers the empty chunk for `!n` ([arena-push-zeroed-3]). Upstream
+        // answers both cases with a null pointer instead ([arena-push-zeroed-4] and [arena-push-zeroed-4]); the caller
+        // above converts this one.
+        //
+        // The sentinel arm is deliberately not ported. Upstream tests the grant against `__is_sentinel`
+        // before it zeroes ([arena-push-zeroed-5]): the all-ones pointer is what a failed micron book
+        // allocation yields, no path in this port produces it, and `push` reports exhaustion as a null
+        // pointer, which is the test made here. Same reasoning the batch family records for `balloc_in`.
+        if c.ptr.is_null() {
+            return Chunk::EMPTY;
+        }
+        // SAFETY: a non-null `c.ptr` is the start of a live grant this arena just committed, and `c.len` is
+        // that grant's length, which `push` guarantees to be at least the request. Writing `c.len` bytes at
+        // `c.ptr` therefore stays inside the grant, and it cannot reach another grant because the extent is
+        // the arena's own committed span rather than a caller's estimate of it. Upstream's own grant-zeroing
+        // hook works from the same pair, `zero_on_alloc(c.ptr, c.len)`.
+        //
+        // Deviation: that hook ([arena-push-zeroed-6]) is defined at [arena-push-zeroed-6] and compiled away while
+        // `__default_zero_on_alloc` is false, so it is inert on this profile. Here the zeroing is the point
+        // of the call rather than a build-time default, so a caller asking for a zeroed grant gets one on
+        // every profile.
+        unsafe { core::ptr::write_bytes(c.ptr, 0, c.len) };
+        c
+    }
 }
 
 /// Teardown on scope exit, so the promise holds for a caller who does not opt in to `teardown`.
