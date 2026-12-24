@@ -361,14 +361,13 @@ From the owner, enforced per-project and never globally:
 
 ## 11. Open items needing the owner
 
-- **Push target.** `rfgplk/fibmalloc` is the upstream author's repository; auth as `omac777` reports
-  `pull: true`, `push: false`, and `omac777/rs-fibmalloc` does not exist yet. Need either credentials or
-  an org membership for `rfgplk`, or a decision to create `omac777/rs-fibmalloc`. Implementation proceeds
-  locally regardless; nothing is pushed until this is resolved.
-- ~~Whether to report the mitts `digest_path_recursive` cycle upstream.~~ Dormant: the harness now runs plain
-  cargo, so this project no longer depends on the fix. The branch `fix/digest-path-recursive-symlink-cycle`
-  is still validated in `/home/fedora/mitts` (verified: `git branch` lists it, `origin` is `alex09x/mitts`),
-  so an upstream PR remains possible; it is just no longer on this project's critical path.
+- ~~**Push target.** `rfgplk/fibmalloc` is the upstream author's repo, `pull: true`/`push: false` as `omac777`,
+  and `omac777/rs-fibmalloc` does not exist yet, so nothing was pushed until this was resolved.~~ Superseded,
+  measured 24 Dec: this repo's `origin` IS `github.com/omac777/rs-fibmalloc` (fetch+push), it exists, and its
+  `master` matches local; `rfgplk/fibmalloc` is only the upstream source tree (remote of `fibmalloc-upstream-sam`).
+- ~~Whether to report the mitts `digest_path_recursive` cycle upstream.~~ Dormant: the harness runs plain cargo
+  now, so this project no longer depends on the fix, though branch `fix/digest-path-recursive-symlink-cycle`
+  is still validated in `/home/fedora/mitts` (`origin` is `alex09x/mitts`) so an upstream PR remains possible.
 
 ## 12. Phasing
 
