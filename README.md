@@ -39,7 +39,7 @@ every number is checkable from its own row rather than from a feeling.
 | 6 | aligned allocation (5 C entry points) | ✓ | ✗ | ½ | ✗ | **38** | emergent from class grants | aligned family, release pair |
 | 7 | ask how much the heap holds (`musage`) | ✓ | ½ | ½ | ½ | **63** | `ArenaState` queries | parity, free entry, read proof |
 | 8 | pre-warm a worker before a hot loop | ½ | ✗ | ½ | ✗ | **25** | `Arena::boot` maps the window | byte budget, per-class demand |
-| 9 | hand the memory back (teardown) | ✗ | ✗ | ✗ | ✗ | **0** | nothing - no `Drop for Arena` | the reclaim and freeze work |
+| 9 | hand the memory back (teardown) | ✓ | ✗ | ✓ | ✗ | **50** | `Arena::teardown`, `Drop for Arena` | entry point, then matrix plus sweep |
 | 10 | free from another thread | ½ | ✗ | ✗ | ✗ | **13** | inbox field, **0 call sites** | remote driver, concurrency contract |
 | 11 | be the process allocator (`GlobalAlloc`) | ✗ | ✗ | ✗ | ✗ | **0** | nothing | spec decisions D1-D3 |
 | 12 | replace `libc` symbols for C programs | ✗ | ✗ | ✗ | ✗ | **0** | nothing - no ABI surface | the C ABI decision |
@@ -49,7 +49,7 @@ every number is checkable from its own row rather than from a feeling.
 | Layer | Progress | How to reproduce |
 |---|---|---|
 | Mechanism (arena internals) | **78 %** | `./scripts/arena-ledger-sam.sh` (58 of 74 `arena.hpp` names) |
-| Capability (what a user can do) | **33 %** | mean of the 14 rows above: 465 over 14 = 33.2, or 33.04 counting a half gate as half (18.5 of 56) |
+| Capability (what a user can do) | **37 %** | mean of the 14 rows above: 515 over 14 = 36.8, or 36.6 counting a half gate as half (20.5 of 56) |
 | Product (a drop-in allocator) | **0 %** | `grep -rn 'no_mangle\|GlobalAlloc' fibmalloc-core/src/` finds only a comment |
 
 Those three disagree by shape, not by error: the substrate is nearly done, the promises are half-built, and
