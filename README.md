@@ -60,7 +60,7 @@ every number is checkable from its own row rather than from a feeling.
 |---|---|---|
 | Mechanism (arena internals) | **78 %** | `./scripts/arena-ledger-sam.sh` (58 of 74 `arena.hpp` names) |
 | Capability (what a user can do) | **63 %** | mean of the 14 rows above: 877 over 14 = 62.6, or 62.5 counting a half gate as half (35.0 of 56) |
-| Product (a drop-in allocator) | **50 %** | the surface exists and is verified as an artifact: `grep -rln 'no_mangle' fibmalloc*/src/` finds `fibmalloc-abi`, `grep -rln 'impl GlobalAlloc' fibmalloc*/src/` finds `fibmalloc`, and both are proven by execution (installed-for-real test, LD_PRELOAD interposition test). What holds it at half: no product consumes it. The repo's own intended consumer still ships jemalloc, and the parent spec's D1-D3 remain open decisions, not owner sign-offs. |
+| Product (a drop-in allocator) | **50 %** | the surface exists and is verified as an artifact: `grep -rln 'no_mangle' fibmalloc*/src/` finds `fibmalloc-abi`, `grep -rln 'impl GlobalAlloc' fibmalloc*/src/` finds `fibmalloc`, and both are proven by execution (installed-for-real test, LD_PRELOAD interposition test). What holds it at half is consumption, measured: the only dependency edge on these crates in the whole tree is internal (`fibmalloc-abi` -> `fibmalloc`), no binary in either repo links them, and the parent spec's D1-D3 remain open owner decisions rather than sign-offs. |
 
 Those three disagree by shape, not by error: the substrate is nearly done, the entry-point layer now exists and
 is verified as an artifact, and the gap has moved - from "nothing is shippable until the entry-point layer
