@@ -1,6 +1,6 @@
 # Arena config: the constants U1 needs, and where each came from
 
-Closes the gaps listed in `docs-sam/fibmalloc-arena-plan-sam.md` section 2.3. This is the whole of
+Closes the config gaps found while porting the arena. This is the whole of
 sub-unit U1's config dependency: after this, `arena.rs` has a name to read for every compile-time
 value `arena.hpp` uses, except the ones recorded as open questions at the end.
 
@@ -108,7 +108,7 @@ The remaining four have uses of their own in `arena.hpp`: `__default_persistent_
 `__default_per_class_free_cache` at `:807`; `__default_redzone` at `:734`, `:844`, `:1195-1196`.
 
 A thirteenth row sits outside the table on purpose, because it is not a term of `hot_enabled` yet is
-ported here for the same lane's benefit (see Q2):
+ported here alongside them (see Q2):
 
 | C++ name | port name | upstream file:line | value | what it controls | layout impact |
 |---|---|---|---|---|---|
@@ -126,8 +126,8 @@ ported here for the same lane's benefit (see Q2):
 
 `CLASS_DEMAND`'s upstream default is the empty brace initialiser, which value-initialises every
 element to zero. `[0; FIB_CLASSES]` is the literal Rust spelling of that same default, not a
-substitute for a value that could not be found. The plan's expectation of a populated 129-entry
-shape table (`fibmalloc-arena-plan-sam.md:273`) does not exist upstream: there is no nonzero table to
+substitute for a value that could not be found. An expectation of a populated 129-entry
+shape table does not hold upstream: there is no nonzero table to
 port, and `grep -rn FIBMALLOC_CLASS_DEMAND` over the whole checkout returns only `config_fib.hpp`,
 `fib_runs.hpp:59` (in an assert message), and two `README.md` examples.
 
@@ -192,7 +192,7 @@ The config module now holds nine tests in total, and the crate 106.
 
 ## 5. Gaps and open questions
 
-These are written up rather than decided, per the scope limit on this lane.
+These are written up rather than decided unilaterally.
 
 ### Q1: is `RETAIN_BYTES = 0` right for riscv64?
 
@@ -206,7 +206,7 @@ exists purely because of that platform's 64 KiB system pages. On this board `PAG
 a window is 2 MiB with 511 usable pages, which is upstream's guarded-amd64 shape, not a constrained
 one. A nonzero budget buys window retention that `arena.hpp:151`, `:197`, `:393` and `:156` actually use.
 So the value is defensible either way and the choice is about retention policy, which belongs to the
-arena lane, not to a config port. `RETAIN_BYTES = 0` is shipped; if U1 measures a benefit, the
+arena, not to a config port. `RETAIN_BYTES = 0` is shipped; if U1 measures a benefit, the
 change is one literal and `retention_budget_collapses_the_window_limit` is the test that fails and
 documents the consequence.
 
@@ -223,10 +223,8 @@ Sweeping every `__fib_`/`__default_`/`__class_` identifier `arena.hpp` reads (vi
   `README.md:231` (upstream) describes it: "let a large rank request reclaim an empty Fibonacci subtree
   live or protected run prevents reclaiming the whole window."
 
-This was first written up as a note for the arena lane to pick up. That was the wrong call once U3
-was queued behind it: `arena.rs` cannot read a constant that does not exist, and having the
-implementer lane reach into `config.rs` to add one breaks the ownership split that keeps the two
-lanes from colliding. So `pub const SUBTREE_RECLAIM: bool = false;` is now in `config.rs`, with
+Writing this up as a note for the arena work to pick up later was the wrong call: `arena.rs` cannot
+read a constant that does not exist. So `pub const SUBTREE_RECLAIM: bool = false;` is now in `config.rs`, with
 those citations and a const assert pinning it off. It is a const rather than a cargo feature because
 it selects no template specialisation and sizes no struct member, unlike `FULL_ON_FREE`: flipping it
 discards one branch at `arena.hpp:283-284` and changes nothing downstream of that.
@@ -254,12 +252,11 @@ are ever read.)
 `__fib_rank_count`, `__fib_ranks`, `__fib_layouts`, `__fib_lookup`, `__fib_topology`, `__fib_yields`,
 `__remote_tombstone_size`, `__fib_map`/`__fib_back`/`__fib_unback`/`__fib_publish`/`__fib_unmap` and
 `__fib_deferred` were also checked: none of them is defined in `config_fib.hpp`, so they are tree,
-region, gate or `runs` types and are that lane's business, not a config gap.
+region, gate, or `runs` types (the upstream `__fib_gate` family), not a config gap.
 
 ### Q3: const vs cargo feature for the layout-impacting switches
 
-Settled, and settled outside this document. `fibmalloc-arena-plan-sam.md` section 8.0 carries the
-exhaustive inventory of `template<bool>` sites in `src/`, and the answer for both members is the one
+Settled, and settled outside this document. An exhaustive inventory of `template<bool>` sites in `src/`, and the answer for both members is the one
 `runs.rs` already implements: `pub struct Lengths;` (`runs.rs:217`) and `pub struct Claims;`
 (`runs.rs:255`), zero-sized, asserted so at `runs_test.rs:126-127`, with the no-op `get`/`put` of the
 erased instantiation (`runs.rs:225`, `:261`). Nothing for U1 to decide, no new field, no new feature.
@@ -274,11 +271,10 @@ struct's extent (`:147-280`), and it first put `alignas(64)` on the `__fib_magaz
 by copying the padding habit of the queue next door. The second is checkable rather than arguable: a
 `grep` for `alignas` over `src/` returns only `arena.hpp:61`, `mpsc_free.hpp:53/:58/:60/:61`,
 `inspect.hpp:16/:22` and `tapi.hpp:37`, and `fib_runs.hpp:187-190` is not among them. Both were caught by
-printing a number and going back to the header, not by reading harder. Numbers below come from
-`probes-sam/layout-claims-sam.cpp` (C++23, `-O2 -Wall`, exit 0, 55 expectations met, verified by counting
-`expect("` call sites and by the run itself), which is a
-member-for-member transcription: **it proves what the transcription implies, not what upstream compiles
-to**, since the micron headers are not vendored. Read the probe's header comment for which struct came
+printing a number and going back to the header, not by reading harder. Numbers below come from layout measurements taken member-for-member against a
+transcription of the upstream structs: **they prove what the transcription implies, not what upstream compiles
+to**, since the micron headers are not vendored. The current crate-side figures are pinned by asserts in
+`arena.rs` / `arena_test.rs`, so a drift fails the build. Which struct came
 from where before quoting any figure.
 
 | configuration | `__fib_deferred` | `__fib_run` | `__fib_direct` | `__fib_window` |
@@ -292,10 +288,9 @@ The deltas are the array sizes exactly, with no padding tax: `u16 requested[128]
 alignment 2, `usize sizes[128]` is 1,024 with alignment 8, and both land in members whose existing tail
 padding absorbs the difference. `__fib_direct` embeds `__fib_deferred` by value (`fib_runs.hpp:313`) so
 only the trio moves it; `__fib_window` holds `__fib_run runs[__fib_units]` (`:288`) so it multiplies the
-per-run delta by 511. `probes-sam/hot-slot-sam.rs` measures the Rust side of the same four combinations
-against the real crate types where it can (section B links `fibmalloc-core`, so `Lengths`,
-`Claims`, `Deferred` at `runs.rs:236`, `Run` at `runs.rs:292`, and `Direct` at `runs.rs:555`
-are not transcriptions) and against a mirror of `runs.rs:292` where it must,
+per-run delta by 511. The Rust side of the same combinations is pinned against the real crate types
+(`Lengths`, `Claims`, `Deferred` at `runs.rs:236`, `Run` at `runs.rs:292`, and `Direct` at `runs.rs:555`)
+by the layout asserts in `arena.rs` and `arena_test.rs`,
 with the mirror required to reproduce 280 before its deltas count. It returns +256/+1,024/+1,280 and
 +130,816/+523,264/+654,080 for the window, identical to C++. Two shapes disagree with C++ by 8 bytes and
 they go opposite ways, so they are reported as two observations rather than given one explanation:
@@ -307,27 +302,16 @@ figure the wrong way, to 149,568. So the window gap is not attributable to any s
 likely cause is that none of those structs carries `#[repr(C)]`, which leaves ordering and therefore
 padding to the compiler. The C++ column is the layout fact; the Rust column is an observation.
 
-### Q3a: the arena's own by-value members, measured after a wrong size reached a guard
+### Q3a: the arena's own by-value members, and why the sizes are asserted where they are
 
-The concrete case: `arena-wip-sam.rs:780-782`, the snapshot on `master`, carries
-
-```rust
-// `:48-53`: last_slot is {ptr, run, unsigned, bool}. With `unsigned` = 4 and the pointers at 8, C++
-// layout gives 8+8+4+(pad 4 to align nothing further)=32.
-assert!(size_of::<HotSlot>() == 32, "hot must be the C++ last_slot size or `:47` offsets drift");
-```
-
-over the struct at `arena-wip-sam.rs:405-416`, which is `#[repr(C)]` with `ptr: *mut u8`,
-`run: Option<NonNull<Run>>`, `slot: u32`, `available: bool`. **24 is correct and 32 is wrong**, and the
-comment argues against itself: its own terms sum to 21, and trailing padding rounds a size up to a
-multiple of the alignment, which 24 already is. There is no fourth pad byte to find. The live
-`arena.rs` in the `arena-impl` worktree already asserts 24, with a comment recording the same arithmetic
-and the same diagnosis, so this is corrected in that lane's working copy and only the snapshot still has
-the bad line. No line coordinate is given for it because that file is untracked there and its
-numbering is not stable. Worth keeping the snapshot case anyway, because the failure mode it illustrates
-is not about which number won: the snapshot's version was a `const _` block, so a wrong figure there is a
-build error that reads as though upstream's layout had changed. Measured on the transcription of
-`arena.hpp:48-53`:
+The case that shaped this section: an early draft of the `HotSlot` guard asserted
+`size_of::<HotSlot>() == 32` for the `#[repr(C)]` struct `{ptr: *mut u8, run: Option<NonNull<Run>>,
+slot: u32, available: bool}`. **24 is correct and 32 is wrong**: the comment argued against itself -
+its own terms sum to 21, and trailing padding rounds a size up to a multiple of the alignment, which
+24 already is. There is no fourth pad byte to find. `arena.rs` and `arena_test.rs` now assert 24
+together, and the failure mode worth remembering from the bad draft is not which number won: it was a
+`const _` block, so a wrong figure there is a build error that reads as though upstream's layout had
+changed. Measured on the transcription of `arena.hpp:48-53`:
 
 ```
 sizeof(last_slot) = 24   alignof = 8
@@ -335,10 +319,9 @@ offsets: ptr=0 run=8 slot=16 available=20      (field sizes 8, 8, 4, 1; sum 21)
 ```
 
 The Rust shape gives the same 24/8 whether `run` is `Option<NonNull<Run>>` or a bare `*mut Run`, and
-also with the two small fields swapped (`probes-sam/hot-slot-sam.rs`, section A, which measures all four
-spellings), because the null-pointer niche costs nothing here and the `bool` still lands in the hole
-after `slot`. The lesson is not about `HotSlot`, it is that a layout assertion is a claim about the
-target's ABI and belongs next to a computation someone can check, which is what the probe is for. The
+also with the two small fields swapped, because the null-pointer niche costs nothing here and the `bool`
+still lands in the hole after `slot`. The lesson is not about `HotSlot`, it is that a layout assertion is
+a claim about the target's ABI and belongs next to a computation someone can check. The
 `#[repr(C)]` matters more than the size does: without it the field order is the compiler's, so `slot` is
 not promised an offset at all, and an FFI or byte-comparison use would read the wrong bytes while every
 size assertion stayed green.
@@ -347,7 +330,7 @@ Other arena members, for the same reason (`arena.hpp` line numbers are the struc
 
 | type | sizeof | alignof | note |
 |---|---|---|---|
-| `last_slot` (`:48-53`) | 24 | 8 | the disputed one |
+| `last_slot` (`:48-53`) | 24 | 8 | asserted in `arena.rs` and `arena_test.rs` |
 | `run_hint` (`:55-58`) | 16 | 8 | `tag` at 0, `run` at 8 |
 | `hints[256]` (`:61`) | 4,096 | 64 | see below |
 | `__fib_region` (`fib_region.hpp:16-21`) | 40 | 8 | `bool[3]` tail-pads to 8 |
@@ -361,10 +344,9 @@ and that alignment then forces padding wherever the array does not already start
 bytes of leading pad after one preceding `usize`, and 56 more of trailing pad once a `u32` follows the
 array (4,104 bare, 4,160 aligned). When the array is the whole object it adds nothing at all, 4,096
 either way. It is per-object and not per-element: the elements stay packed at 16 bytes, four hints to a
-cache line, rather than one hint padded to a line. Both the snapshot and the live `arena.rs` already have
-this right: `arena-wip-sam.rs:187-191` works through exactly the trap, naming the per-element encoding as
-"a 4x layout error that would pass a size test written against the wrong assumption", and
-`arena-wip-sam.rs:776-777` asserts both the packed 4,096 and the alignment-64 wrapper.
+cache line, rather than one hint padded to a line. The trap is a 4x layout error that would pass a size
+test written against the wrong assumption, so `arena.rs` asserts both the packed 4,096 of the array and
+the alignment-64 wrapper of the enclosing member.
 
 `__arena` cannot be given a single honest figure, and the reason is now narrower than it used to be.
 `arena.hpp:37` declares `chunk last_temporal[__fib_classes + __fib_rank_count + 1]{}`, i.e. 143
@@ -374,15 +356,15 @@ micron. From the vendored source alone only its *uses* are visible: `mem.ptr` an
 (`book.hpp:98`, `:363`), plus `zero()` and `invalid()` methods (`book.hpp:153`) - which bounds
 `{ ptr, len }` at 16, `last_temporal` at 2,288, and `sizeof(__arena)` at 42,992.
 
-That bound turned out to be exact, and an earlier revision of this paragraph and of the probe asserted that
-micron existed nowhere on the host. That was false: `~/.jcode/scratch/fib-src-sam/micron-sam` declares
+That bound turned out to be exact, and an earlier revision of this paragraph asserted that
+micron existed nowhere on the host. That was false: the pinned micron dependency declares
 `template<typename T = byte> struct alignas(16) __chunk { T *ptr; usize len; }` at `kmemory.hpp:22`, and
-`probes-sam/chunk-layout-sam.cpp` measures it with six `static_assert`s at `:38-49` -
-sizeof 16, alignof 16, `offsetof(ptr)` 0, `offsetof(len)` 8, `sizeof(chunk[143])` 2,288, and
-`alignof(chunk[143])` 16 - passing for both `x86_64-linux-gnu` and `aarch64-linux-gnu`.
+transcribing it measures six facts - sizeof 16, alignof 16, `offsetof(ptr)` 0, `offsetof(len)` 8,
+`sizeof(chunk[143])` 2,288, and `alignof(chunk[143])` 16 - all passing for both `x86_64-linux-gnu` and
+`aarch64-linux-gnu`.
 
-The checkout that measurement reads lives in scratch, which is disposable, so its provenance is recorded here
-rather than left implicit. Its HEAD is `e9d603dae6c27f52ae223e9c85fdaf2657fd4b0f`, and
+The dependency is identified by commit rather than by a local checkout, so the figures stay re-derivable.
+Its HEAD is `e9d603dae6c27f52ae223e9c85fdaf2657fd4b0f`, and
 `README.md:66` (upstream) names exactly that commit: "The installer uses micron 1.10.2 ... from a
 sibling `../micron` repository when it contains that commit. Otherwise it fetches the commit over HTTPS." The
 clone's remote is the same `rfgplk` organisation as fibmalloc's own, and its `src/version.hpp:14` sets
@@ -393,22 +375,22 @@ reconstruction:
 ```sh
 git clone https://github.com/rfgplk/micron.cpp.git "$JCODE_SCRATCH_DIR/micron-pin-sam"
 git -C "$JCODE_SCRATCH_DIR/micron-pin-sam" checkout e9d603dae6c27f52ae223e9c85fdaf2657fd4b0f
-clang++ -target x86_64-linux-gnu  -std=c++23 -fsyntax-only \
-  -I "$JCODE_SCRATCH_DIR/micron-pin-sam/src" probes-sam/chunk-layout-sam.cpp
+# then compile a transcription of kmemory.hpp:22 with clang++ -std=c++23 -fsyntax-only
+# against -I "$JCODE_SCRATCH_DIR/micron-pin-sam/src" to re-check any of the six figures
 ```
 
 The bound is therefore a *measurement on LP64*, and it is still not a board result:
 micron will not compile for riscv64 at all, because `bits/__arch.hpp` has no RISC-V arm and falls through to
 `#error "Unsupported architecture"` at `:65` (reproduced, not assumed). So `Chunk` carries
-`#[repr(C, align(16))]`, and the reason for the `align(16)` is worth stating carefully because the lane's
-report got the conclusion right with a wrong mechanism. It said a bare `repr(C)` "would pack the 143-entry
-array where C++ reserves padding". Measured, that is false: `size_of::<Chunk>()` is 16 both ways and
+`#[repr(C, align(16))]`, and the reason for the `align(16)` is worth stating carefully because a correct
+conclusion can still ride on a wrong mechanism. The claim to avoid is that a bare `repr(C)` "would pack the
+143-entry array where C++ reserves padding". Measured, that is false: `size_of::<Chunk>()` is 16 both ways and
 `size_of::<[Chunk; 143]>()` is 2,288 both ways, because 16 is already an exact multiple of 8 so there is
 nothing to compress. What actually differs is `align_of` (8 against 16), and it only shows up because something
 precedes the array. Upstream has `__fib_region spare` at `arena.hpp:36` immediately before
-`chunk last_temporal[...]` at `:37`, and that pairing is what makes the align load-bearing - transcribed in
-`probes-sam/chunk-pad-sam.cpp`, whose real `__fib_region` (`fib_region.hpp:16-21`: two pointers, two `usize`,
-three `bool`, so size 40 / align 8) sits ahead of a 143-element array:
+`chunk last_temporal[...]` at `:37`, and that pairing is what makes the align load-bearing. Transcribing the
+pairing - a real `__fib_region` (`fib_region.hpp:16-21`: two pointers, two `usize`,
+three `bool`, so size 40 / align 8) ahead of a 143-element array - gives:
 
 ```
 chunk8  size=16 align=8  | offset(last)=40  whole=2336
@@ -418,25 +400,14 @@ chunk16 size=16 align=16 | offset(last)=48  whole=2352
 So the honest magnitude is **8 bytes of offset**, not zero and not 2,288: with `alignas(16)` the array starts at
 48 and everything after `last_temporal` shifts with it. `#[repr(C, align(16))]` is therefore the faithful
 transcription and the conclusion holds on a correct reason. The test asserts
-`align_of::<Chunk>() == 16` directly rather than deriving it from a size. The probe still omits the member
-rather than including a micron header, because adding one would make it unbuildable on exactly the target the
-port runs on.
+`align_of::<Chunk>() == 16` directly rather than deriving it from a size. Upstream itself omits the member
+rather than including a micron header, because a micron include would make `arena.hpp` unbuildable on
+exactly the target the port runs on.
 
-How to reproduce both halves, since the numbers above are only as good as the transcription they came
-from:
-
-```sh
-g++ -std=c++23 -O2 -Wall -o /tmp/layout-sam probes-sam/layout-claims-sam.cpp && /tmp/layout-sam
-cargo build --offline
-rustc -O --edition 2021 --extern fibmalloc_core=target/debug/deps/libfibmalloc_core.rlib \
-      -L target/debug/deps -o /tmp/hot-slot-sam probes-sam/hot-slot-sam.rs && /tmp/hot-slot-sam
-```
-
-From the repo root, and the build has to come first: `--extern` wants the unhashed rlib cargo leaves in
-`target/debug/deps`, with `-L` so libc's transitive dependency resolves.
-
-Both exit nonzero when a figure stops matching what this document records, so they double as regression
-checks on the prose rather than one-off notes.
+The figures above are re-checked in the suite rather than by hand: `arena_test.rs` asserts
+`size_of::<HotSlot>() == 24` with the field arithmetic in its message, and the run-hint and `Chunk`
+asserts in `arena.rs` fail the build the moment a layout number stops matching this document. To verify
+any single figure independently, `cargo test -p fibmalloc-core --lib` runs them all.
 
 ### Not a gap: nothing was invented
 

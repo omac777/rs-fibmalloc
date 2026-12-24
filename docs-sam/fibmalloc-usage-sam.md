@@ -80,8 +80,9 @@ two. Consequences that shape the whole port:
 ## Unsafe
 
 `fibmalloc-core` ships `#![cfg_attr(not(test), no_std)]` - an allocator cannot depend on an allocator.
-`unsafe_code` is `warn` at the crate root and the gate runs clippy with `-D warnings`, so a new `unsafe`
-anywhere turns into a build failure. Phases 1 and 2 contain no `unsafe` at all: `config.rs`, `topology.rs`,
+`unsafe_code` is `warn` at the crate root (`fibmalloc-core/src/lib.rs`), so a new `unsafe` shows up as a
+clippy warning; pass `-D warnings` to make it a build failure instead. Phases 1 and 2 contain no `unsafe` at
+all: `config.rs`, `topology.rs`,
 `tree.rs`, and `sync.rs` each compile to zero `unsafe fn` and zero `unsafe` blocks, and that is enforced by
 the per-module allow list below rather than by the crate as a whole.
 
@@ -117,6 +118,6 @@ keyword. U9 added three more (`arena.rs:6119`, `:6127`, `:6174`), all with a `SA
 count to 151 and the documented count to 109 without adding to the 42 undocumented set. Whether to hold `arena.rs`
 to the standard the other five files meet is an open question, not a claim this page should have been making.
 
-`Owner<'g>` borrows the gate, so `&mut self` for owner-gated methods keeps interior mutability at zero and
+`Owner<'g>` borrows the upstream `__fib_gate`, so `&mut self` for owner-exclusive methods keeps interior mutability at zero and
 forces foreign access through explicit raw-pointer discipline. That is upstream's semantics: the borrower
 uses `Exclusive`, not `Owner`.

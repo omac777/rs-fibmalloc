@@ -125,7 +125,7 @@ fn profile_dir() -> Option<PathBuf> {
 /// revision searched `debug` before `release` and ran the fallback build without `--release`, so a
 /// `cargo test --release` run passed against a debug cdylib while reporting green, which is the same
 /// class of false evidence as the weak-symbol binding below - the assertion runs, but on a build the
-/// gate did not ask for.
+/// test did not ask for.
 fn own_profile() -> &'static str {
     if cfg!(debug_assertions) { "debug" } else { "release" }
 }
@@ -136,7 +136,7 @@ fn own_profile() -> &'static str {
 /// build-dir layout, at `target/debug/build/<pkg>/<hash>/out/test-<hash>`. Walking ancestors to the first
 /// directory named `debug` or `release` finds the profile dir from either shape, and that is where cargo writes
 /// the cdylib belonging to the same build as this test. `CARGO_TARGET_DIR` and the repository's own `target`
-/// follow, because a gate that builds into a ramdisk dir and a lane that builds in-tree are different trees.
+/// follow, because a `CARGO_TARGET_DIR` build and an in-tree build are different trees.
 /// Only the directory for this binary's own profile is offered, so a build left over from the other profile
 /// cannot be chosen silently.
 fn searched_dirs() -> Vec<PathBuf> {

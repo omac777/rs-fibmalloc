@@ -3,18 +3,16 @@
 Board: Milk-V Titan, UltraRISC UR-DP1000, 4x CP100 (RVA22-profile rv64gc cores), Fedora RISC-V,
 kernel `7.3.9-300.0.riscv64.omni.fc45.riscv64`.
 
-Everything below was established by running the instruction on this board, not by reading a spec, a
+Everything below was established by executing the instruction on this board, not by reading a spec, a
 `/proc/cpuinfo` line, or a toolchain's extension table. Where those three disagree, they disagree in
-**both** directions, which is the reason this file exists. Reproduce it with:
+**both** directions, which is the reason this file exists.
 
-```sh
-cd probes-sam/riscv-isa-sam && ./sweep-sam.sh          # ~9 s, 68 probes, one process each
-```
-
-The harness is `probes-sam/riscv-isa-sam/sweep-sam.sh` (`:1`-`:18` states the verdict taxonomy), its
-trap-classifying runner is `probes-sam/riscv-isa-sam/runner-sam.c` (`:44`-`:47`), and the probe list is
-`probes-sam/riscv-isa-sam/candidates.txt`. A run's raw assembler stderr goes to `sweep-log-sam.txt` and
-is not committed, because it is a build product of a machine-specific sweep.
+The measurements came from a per-probe sweep (68 one-instruction probes, each in its own process so a trap
+is attributed to exactly one mnemonic), classified against the verdict taxonomy below: executed cleanly,
+trapped as an illegal instruction, trapped as a misaligned address, trapped as a load/store fault, or
+refused at assembly time. The sweep harness itself is not committed - re-derive a figure by assembling and
+running the single instruction against the taxonomy if a number is questioned, and record the outcome in
+this file's table rather than in a side artifact.
 
 ## The three questions, which are not one question
 

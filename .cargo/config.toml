@@ -14,7 +14,7 @@ CLANGCXX = "clang++"
 # whole RVA22 feature list. Measured with `cargo build -p fibmalloc-abi -vv` on this tree: with
 # `RUSTFLAGS="-C instrument-coverage"` the log carried 6 copies of `instrument-coverage` and zero of `fuse-ld=wild`
 # and zero of `target-feature=+zba`, where the same build with no override carried 12 of each. A coverage report
-# built that way describes a generic-ISA binary linked by a different linker than every gate tests, which is worse
+# built that way describes a generic-ISA binary linked by a different linker than the tests run against, which is worse
 # than no report because it looks like data. Cargo has no way to attach `rustflags` to a single profile, so the
 # flag applies to both; instrumentation is orthogonal to optimisation and the profiles keep their own settings
 # untouched (dev: `opt-level=0`, `debug-assertions=on`; release: `opt-level=3`, `debug-assertions=off`, plus
@@ -42,7 +42,7 @@ LLVM_PROFILE_FILE = { value = "fcov-sam/fibmalloc-sam-%p-%m.profraw", relative =
 # and was a different incantation per runner (a coverage wrapper could take `--test-threads=1` only after
 # `--`, and a bare pre-`--` form fails outright). Setting it here makes the convention hold for whichever runner
 # is used, since cargo puts it in the environment of the test process it launches - measured, with a probe `[env]`
-# entry read back from inside a test. It is not `force`d for the same reason as above: a lane debugging a
+# entry read back from inside a test. It is not `force`d for the same reason as above: debugging a
 # throughput problem, or running the suite by hand outside cargo, can still raise it.
 RUST_TEST_THREADS = "1"
 

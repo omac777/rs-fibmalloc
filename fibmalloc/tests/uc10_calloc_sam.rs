@@ -5,8 +5,8 @@
 //! contract: one test, the promise in a reviewer's words, small on purpose.
 //!
 //! Scenario source: `tests/abi/standalone.c`, which calls `calloc(32, 1)` and reads
-//! `p[31] == 0`. Requirement rows: API-C02 (the zeroed entry point), and the row 5
-//! promise in `API-REQUIREMENTS-sam.md` that a zeroed allocation really arrives zero.
+//! `p[31] == 0`. Requirement rows: API-C02 (the zeroed entry point), and the UC-05
+//! promise that a zeroed allocation really arrives zero.
 //!
 //! # Substitution, and why this file is not in `fibmalloc-core`
 //!

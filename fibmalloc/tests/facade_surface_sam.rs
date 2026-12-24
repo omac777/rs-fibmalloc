@@ -77,7 +77,7 @@ fn is_ours_refuses_wild_pointers_without_reading_them() {
 
     let mut stack_slot = 0u8;
     let stack = &raw mut stack_slot as *const u8;
-    // `usize::MAX - 7` is a multiple of 8, so it clears the alignment gate and must be refused by the directory.
+    // `usize::MAX - 7` is a multiple of 8, so it passes the alignment check and must be refused by the directory.
     let aligned_high = (usize::MAX - 7) as *const u8;
     let unaligned_high = (usize::MAX - 6) as *const u8;
 

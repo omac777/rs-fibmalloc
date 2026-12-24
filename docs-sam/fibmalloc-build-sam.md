@@ -5,17 +5,24 @@ points here so its front page can stay about capability; nothing here is optiona
 
 ## Requirements, and why each is pinned
 
-Deliberate constraints, enforced by the gate runner rather than by convention:
+Deliberate constraints, enforced by `.cargo/config.toml` rather than by convention:
 
 * **Native riscv64** only: `riscv64gc-unknown-linux-gnu`, latest nightly. Measured toolchain: rustc nightly
   1.102.0 (fb83c26bd, 2026-12-12); `edition = "2024"`, `rust-version = 1.102`. That pin was 1.95 until the
   current nightly landed; raising it means `cargo +stable` (1.100.1) can no longer build this workspace.
-* **No GCC anywhere.** `clang` (22.1.8) is the compiler and linker driver. The gate script fails if a
-  `cc`/`gcc`/`g++` driver reaches `rustc`.
+* **No GCC anywhere.** `clang` (22.1.8) is the compiler and linker driver. A build fails loudly if a
+  `cc`/`gcc`/`g++` driver reaches `rustc` (the `force = true` entries make the override unwinnable by stray shell state).
 * **`wild`** (0.11.0) is the linker backend, selected through clang's `-fuse-ld=wild`.
-* Toolchain choices live in the project-local `.cargo/config.toml`, never in global config. That file is
-  **copied into the submodule** rather than shared, because a build driven from the workspace root would not
-  otherwise see it.
+* Toolchain choices live in the project-local `.cargo/config.toml`, never in global config. The file exists
+  **twice**, in the workspace and in the submodule, because the submodule is a standalone repo that has to
+  build when checked out on its own with no parent directory above it. A build from the workspace root already
+  gets the board flags from the workspace copy, since cargo discovers configs by walking ancestors.
+* Because that walk reaches both files from inside `rs-fibmalloc/`, cargo **merges** the two `rustflags`
+  arrays rather than picking one, so each flag reaches `rustc` twice. Measured on `-p fibmalloc-abi`: 3
+  occurrences of each board flag from the workspace root (one per crate) and 6 from inside the submodule.
+  The repetition is harmless - these flags are idempotent, and a direct `rustc` invocation with every flag
+  doubled compiles with exit 0 and no diagnostic. The two arrays must still stay identical (see the NOTE in
+  both files) so neither tree can be the one that silently loses a feature.
 * Upstream C++ is pinned to `a7d1b67` at `../../fibmalloc-upstream-sam`, and that tree is a read-only
   *specification*: micron, its dependency, has no riscv64 branch, so upstream cannot compile on this board
   (reproduced 2026-12-15 with clang `-fsyntax-only`: 20 errors from `micron/bits/__arch.hpp`). Verification

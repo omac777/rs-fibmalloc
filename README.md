@@ -61,7 +61,8 @@ cd rs-fibmalloc
 cargo build                      # dev; wild + RVA22 + instrument-coverage come from .cargo/config.toml
 cargo test                       # debug suite; RUST_TEST_THREADS=1 comes from [env]
 cargo test --test uc_slice_test  # the user-scenario slices
-cargo clippy --all-targets       # unsafe_code is warn at the crate root
+cargo clippy --all-targets       # dev; unsafe_code is warn at the crate root
+cargo clippy --all-targets -- -D warnings   # same, as a hard failure
 ```
 
 From the workspace parent, `cargo test -p fibmalloc-sam-tools` runs the mutation harness tests (a live sweep
@@ -74,7 +75,7 @@ for the toolchain pins and the two-workspace rule.
 permitted only through module-level `#![allow(unsafe_code, reason = ...)]`: phases 1-2 (`config`, `topology`,
 `tree`, `sync`) compile to zero `unsafe`, and the rest is bounded by module - `region.rs` 3 fns / 12 blocks
 (syscalls), `va.rs` 2 / 9, `runs.rs` 0 / 3, `gate.rs` 0 / 2 (`membarrier`), `mpsc.rs` 6 / 11, `arena.rs` 10 / 151
-(`NonNull` list surgery). `Owner<'g>` borrows the gate, so owner-gated methods take `&mut self`, keeping interior
+(`NonNull` list surgery). `Owner<'g>` borrows the upstream `__fib_gate` primitive, so owner-exclusive methods take `&mut self`, keeping interior
 mutability at zero and forcing foreign access through explicit raw-pointer discipline - upstream's semantics,
 where the borrower gets `Exclusive`, not `Owner`.
 
@@ -108,7 +109,7 @@ docs-sam/                  the four manuals below
 | [`docs-sam/fibmalloc-build-sam.md`](docs-sam/fibmalloc-build-sam.md) | toolchain, workspaces, flags, features |
 | [`docs-sam/fibmalloc-arena-config-sam.md`](docs-sam/fibmalloc-arena-config-sam.md) | arena decomposition, the riscv64 profile |
 | [`docs-sam/riscv-isa-capability-sam.md`](docs-sam/riscv-isa-capability-sam.md) | which extensions this board runs, what each Rust ordering emits |
-| [`../API-SPEC-sam.md`](../API-SPEC-sam.md), [`../API-REQUIREMENTS-sam.md`](../API-REQUIREMENTS-sam.md) | the API promises and requirement inventory |
+| [`../API-SPEC-sam.md`](../API-SPEC-sam.md) | the API promises, and what the tests actually pin |
 
 ## License
 

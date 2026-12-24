@@ -15,10 +15,10 @@ authors.workspace = true
 libc = { version = "0.2", default-features = false }
 
 [dev-dependencies]
-# Empty by design, and that emptiness is the point. `regex` and `nom` used to be listed here because the gating
-# tools lived in `src/tools/` and were compiled into the test targets of this crate, which put a regex engine in
-# the dependency graph of an allocator. Those tools are gone (owner ruling, 24 Dec 2026); the mutation harness
-# lives in the sibling crate `fibmalloc-sam-tools`. The library's own tests need nothing beyond `libc`.
+# Empty by design, and that emptiness is the point. `regex` and `nom` used to be listed here because the
+# repository-walking tools lived in `src/tools/` and were compiled into the test targets of this crate, which
+# put a regex engine in the dependency graph of an allocator. That tooling lives in the sibling crate
+# `fibmalloc-sam-tools`; the library's own tests need nothing beyond `libc`.
 
 [features]
 # `FIBMALLOC_RUN_BATCH` (`config_fib.hpp:56-58`), which upstream resolves at preprocessing time and then uses
@@ -31,8 +31,7 @@ run-batch = []
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fibmalloc_inspect)'] }
 
-# No binaries declared here. The repository-walking gate tools (`fib-citation-sam` and its engines) were
-# removed on 24 Dec 2026; the mutation harness in the sibling crate `fibmalloc-sam-tools` is the only tooling,
-# and it lives outside this crate on purpose - a tool that walks the repository needs `walkdir`, `regex`, and
-# `nom`, and none of those belong in the dependency surface of a `no_std` allocator. This crate is the library
-# and nothing else: one `libc` dependency, no binaries.
+# No binaries declared here. The mutation harness lives in the sibling crate `fibmalloc-sam-tools`, outside
+# this crate on purpose - a repository-walking tool needs `regex` and `nom`, and none of those belong in the
+# dependency surface of a `no_std` allocator. This crate is the library and nothing else: one `libc`
+# dependency, no binaries.
