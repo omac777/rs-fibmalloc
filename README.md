@@ -45,7 +45,7 @@ Each row is one thing a user wants from an allocator, scored on four equally wei
 | 2 | free it | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::pop`, `Allocator::dealloc`, `free`/`cfree` ABI, `Drop for Arena` | - |
 | 3 | grow a block, keep its bytes | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::resize`, `Allocator::realloc`, `realloc` ABI | - |
 | 4 | shrink a block in place | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::resize` in-place arm, public `realloc_in` (same-address arm), `realloc` ABI | - |
-| 5 | zeroed allocation (`calloc`) | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::push_zeroed` core grant, `alloc_zeroed_in` route, `alloc_zeroed`/`Heap::alloc_zeroed`, `calloc` ABI; UC-10 scenario at core and crust, 6-case crust matrix, 7-case core matrix, 6 runtime sweeps plus a miri round | asm tier for the zeroing path; a second miri invocation flag if the round should read the release profile too |
+| 5 | zeroed allocation (`calloc`) | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::push_zeroed` core grant, `alloc_zeroed_in` route, `alloc_zeroed`/`Heap::alloc_zeroed`, `calloc` ABI | - |
 | 6 | aligned allocation (5 C entry points) | ✓ | ✓ | ½ | ½ | **75** | `Allocator::alloc` with a layout (grant arithmetic at `grant_bytes`/`tag`), five ABI entry points with validation | scenario-level UC, crust mutation sweep |
 | 7 | ask how much the heap holds (`musage`) | ✓ | ✓ | ½ | ½ | **75** | `ArenaState` queries, `Allocator::total_usage`/`available_buffer`, `malloc_usable_size` ABI | full `heap_usage` parity, `mallinfo`-form entry, read proof |
 | 8 | pre-warm a worker before a hot loop | ½ | ✓ | ½ | ✗ | **50** | `Arena::boot`, `Heap::boot`; the process `Allocator` deliberately maps nothing until first use | byte budget, per-class demand |
