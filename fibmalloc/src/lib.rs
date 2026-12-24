@@ -192,7 +192,7 @@ fn tag_word(p: *const u8) -> *mut u8 {
 /// The grant start and extent of the live block `p` points into, or `None` for anything else.
 ///
 /// This is the one place the two halves of the test are combined: [`tag_word`] decides whether the header can
-/// be read, and `size_of_alloc` decides whether what it names is a block of *this* arena. A header that is
+/// be read, and [`size_of_alloc`] decides whether what it names is a block of *this* arena. A header that is
 /// stale, zeroed, or somebody else's payload answers `None` here rather than naming a foreign grant, and no
 /// path through it dereferences an address the arena has not vouched for.
 fn grant_extent(state: &ArenaState, p: *const u8) -> Option<(*mut u8, usize)> {
@@ -861,6 +861,23 @@ pub fn balloc_in(arena: &mut Arena, size: usize) -> Chunk {
         return Chunk::EMPTY;
     }
     c
+}
+
+/// Take a batch grant from an arena: the facade counterpart of upstream `fetch`.
+///
+/// Upstream `fetch(usize)` is a one-line forward to `balloc` ([facade-lib-fetch-in-1]) and it carries no
+/// behaviour of its own, so neither does this. It is kept as a separate name because that is what
+/// the API surface asks for, and because the two read differently at a call site: `balloc` is the
+/// allocation, `fetch` is the same allocation when the caller only ever intends to fill the span it
+/// hands back.
+///
+/// The upstream family also has a template form, `fetch<T>()`, which sizes the grant from the type and
+/// raises an out-of-memory condition rather than returning empty ([facade-lib-fetch-in-2]). There is no
+/// Rust analogue to port: `Chunk` is a byte span, so the caller states the size, and a generic entry
+/// point would need a trivial-layout bound that buys nothing over `core::mem::size_of`.
+#[must_use]
+pub fn fetch_in(arena: &mut Arena, size: usize) -> Chunk {
+    balloc_in(arena, size)
 }
 
 #[cfg(test)]

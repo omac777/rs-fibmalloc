@@ -67441,6 +67441,75 @@ macro_rules! cite_facade_lib_balloc_in_3 {
 
 #[rustfmt::skip]
 #[macro_export]
+macro_rules! cite_facade_lib_fetch_in_1 {
+    () => {
+        (
+            &[
+                ("malloc.hpp", 155, 159),
+            ],
+            &[
+                "fetch",
+                "taking",
+                "a",
+                "size",
+                "is",
+                "a",
+                "one",
+                "line",
+                "forward",
+                "returning",
+                "balloc",
+                "of",
+                "the",
+                "same",
+                "size",
+                "and",
+                "adds",
+                "no",
+                "behaviour",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! cite_facade_lib_fetch_in_2 {
+    () => {
+        (
+            &[
+                ("malloc.hpp", 161, 172),
+                ("malloc.hpp", 166, 170),
+            ],
+            &[
+                "the",
+                "template",
+                "fetch",
+                "sizes",
+                "the",
+                "grant",
+                "from",
+                "the",
+                "type",
+                "and",
+                "raises",
+                "a",
+                "memory",
+                "error",
+                "on",
+                "a",
+                "sentinel",
+                "rather",
+                "than",
+                "returning",
+                "empty",
+            ],
+        )
+    };
+}
+
+#[rustfmt::skip]
+#[macro_export]
 macro_rules! cite_facade_lib_exhaustion_reports_the_l_1 {
     () => {
         (
