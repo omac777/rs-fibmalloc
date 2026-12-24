@@ -455,3 +455,19 @@ coordinates are *never* checked, which is why the workspace README could hold 70
 bad coordinates for as long as it did. A tools-crate comment is the opposite condition: it is in the
 corpus, so it is checked, and a finding there is invisible for the different reason that the kind is
 soft. Both failure modes look like a quiet green board.
+
+## Four docs files are load-bearing anchors for the register itself
+
+`coord_out_of_range` is hard (`fib-register-sam.rs` treats a non-empty list as a failure), and 48 register rows
+name a line in `docs-sam` rather than in code: 32 in `fibmalloc-arena-lane-sam.md`, 7 in
+`fibmalloc-buddy-tree-and-runs-sam.md`, 6 in `fibmalloc-micron-dependency-sam.md`, 3 in
+`fibmalloc-arena-plan-sam.md`. The register therefore anchors on prose line numbers, so shortening one of those
+four files is a register-editing operation, not a docs cleanup: deleting lines can drive a real row past the end
+of its target and `check` fails hard. Measured headroom on 24 Dec 2026, largest referenced line against file
+length: 304, 1279, 219, and 136 lines.
+
+Appending is always safe, which is why every section added to those files goes at the end. Two other numbers are
+worth knowing before a reformat: `citation-runs-sam.md` and `api-crust-rtm-sam.md` hold **zero** register rows, so
+they carry no hard line-number dependency, and the register's 3378 coordinates resolve across 15 `source` files
+only - no docs file is ever a register `source`, so prose is screened by `fib-citation-sam` and never migrated
+into `[key]` tokens.
