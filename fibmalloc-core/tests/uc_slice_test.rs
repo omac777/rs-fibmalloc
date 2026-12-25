@@ -34,7 +34,8 @@
 //! from both sides: the arena's own ledger reaching zero, and a fresh arena re-acquiring the same address.
 
 use fibmalloc_core::arena::Arena;
-use fibmalloc_core::config::FIB_UNIT;
+use fibmalloc_core::config::{FIB_UNIT, FIB_UNITS};
+use fibmalloc_core::va;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// One per process, held for the body of every test here. See the module note.
@@ -329,18 +330,22 @@ fn uc08_churn_alloc_and_free_without_aliasing() {
 /// UC-09 - *the whole heap can be handed back.*
 ///
 /// Scenario source: `tests/fib/teardown.cpp` (destroy an arena after use), `tests/leak.cpp`, and the C++
-/// destructor `~__arena()` which opens with `__remote_drain()` (`arena.hpp:866`).
-/// Requirement rows: API-C07 (memory returned to the OS is provably unused). API-C08 (cross-thread free)
-/// stays out of reach: U12's remote drain is not ported, which is why `teardown` asserts `pending == 0`.
+/// destructor `~__arena()` which opens with `__remote_drain()` (`arena.hpp:866`). Requirement rows: API-C07
+/// (memory returned to the OS is provably unused). API-C08 (cross-thread free) stays out of reach: U12's remote
+/// drain is not ported, which is why `teardown` asserts `pending == 0`.
 ///
-/// Two halves, because the promise has two parts. The first calls `Arena::teardown` and reads the ledger
-/// back: zero mapped bytes and every list empty is the only way to see a destructor's work from inside the
-/// process, which is why the body is a method and not just a `Drop` impl. The second lets an arena leave
-/// scope with no explicit call and shows a fresh arena re-acquires the same address, which is the proof
-/// that `Drop` runs on its own. `needs_drop` is asserted first so that removing the impl again fails by
-/// name instead of as a confusing address mismatch, replacing the deleted absence-sentinel with its dual.
-/// The repeated `teardown()` call is not redundancy: an explicit call followed by scope exit happens in
-/// real use, so the second pass must be a no-op rather than a double unmap of one range.
+/// Three halves, each deterministic and every-test-serialised (see `serialise`):
+///
+/// 1. The ledger. `teardown` on an arena that holds windows, a dedicated range, and a parked spare drives
+///    `total_usage` to zero and empties every list. A parked spare is required here: the earlier version
+///    asserted `spare.base.is_null()` on an arena that never parked one, so removing `release_spare` from
+///    `teardown` still passed - a false green this rewrite closes.
+/// 2. The address. A released reservation-backed region returns to `va`'s LIFO stack, so the next
+///    `va::carve(FIB_UNIT)` yields the freed spare base exactly. This sees the `region::unback` that clearing
+///    the field does not: a body that nulled `spare` without unbacking passes half 1 and fails here.
+/// 3. The destructor. Same address test after a scope-exit drop with no explicit call, which is the promise
+///    `Drop` exists for. The prior version used "a fresh arena re-acquires the same address", measured flaky
+///    (a fresh arena does not necessarily re-grant a released VA); the LIFO carve is the reliable form.
 #[test]
 fn uc09_arena_teardown_returns_its_memory() {
     let _s = serialise();
@@ -350,7 +355,32 @@ fn uc09_arena_teardown_returns_its_memory() {
     let c = a.allocate(FIB_UNIT);
     assert!(!c.ptr.is_null(), "UC-09: and a grant taken from it");
     assert!(a.state.total_usage() > 0, "UC-09: a booted arena reports committed bytes");
+
+    // Park a spare so the `release_spare` leg of teardown is actually exercised. `region::back`'s whole-window
+    // shape is what `discard_window(recycle = true)` reaches only when `trim` is set, and `trim` is set by the
+    // unit layer, so this seam is driven by hand exactly as the matrix cell does (measured: a bare
+    // `prepare_window` leaves `trim` false and parks nothing).
+    // SAFETY: `a` is booted; the window is this arena's own head, live, owner thread.
+    let spare_base = unsafe {
+        assert!(a.state.prepare_window(FIB_UNITS, 12u8), "UC-09: the spare leg needs a window");
+        let mut head = a.state.windows.expect("UC-09: prepare_window linked the window");
+        let w = head.as_mut();
+        assert_eq!(w.region.bytes, FIB_UNITS * FIB_UNIT, "UC-09: the discarded window must be a full spare shape");
+        let base = w.region.base;
+        w.trim = true;
+        a.state.discard_window(w, true);
+        assert_eq!(
+            a.state.spare.base,
+            base,
+            "UC-09: recycle = true must hand the window's region to the spare"
+        );
+        assert!(!a.state.spare.base.is_null(), "UC-09: the spare is parked before teardown");
+        base
+    };
+
     a.teardown();
+
+    // Half 1: the ledger.
     assert_eq!(a.state.total_usage(), 0, "UC-09: every mapped byte is handed back");
     assert!(a.state.windows.is_none(), "UC-09: no window survives teardown");
     assert!(a.state.large.is_none(), "UC-09: no dedicated range survives");
@@ -360,15 +390,37 @@ fn uc09_arena_teardown_returns_its_memory() {
     assert!(a.state.spare.base.is_null(), "UC-09: the spare is released, not retained");
     a.teardown();
     assert_eq!(a.state.total_usage(), 0, "UC-09: a second pass must not double-free");
-    // The `Drop` half: no explicit call, and a later arena must land on the same address.
-    let freed = {
+
+    // Half 2: the released spare address is the top of the va stack (the unback ran, not just the field clear).
+    assert!(
+        va::carve(FIB_UNIT) == spare_base,
+        "UC-09: teardown did not return the parked spare's address {spare_base:p} to the va stack (a body that \
+         cleared `spare` without region::unback passes the ledger half and fails here)"
+    );
+
+    // Half 3: the destructor does the same with no explicit call. The prior form (a fresh arena re-acquires the
+    // same allocation address) was measured flaky, so the handback is witnessed through the LIFO stack instead.
+    let dropped_spare = {
         let mut b = Arena::new();
         assert!(b.boot(), "UC-09: the dropped arena needs a footprint");
-        b.allocate(FIB_UNIT).ptr
+        // SAFETY: b's own just-published head window, live, owner thread.
+        let base = unsafe {
+            assert!(b.state.prepare_window(FIB_UNITS, 12u8), "UC-09: the drop leg needs a window");
+            let mut head = b.state.windows.expect("UC-09: linked");
+            let w = head.as_mut();
+            let base = w.region.base;
+            w.trim = true;
+            b.state.discard_window(w, true);
+            base
+        };
+        drop(b); // runs teardown -> release_spare -> drop_spare -> unback, with no explicit call
+        base
     };
-    let mut d = Arena::new();
-    assert!(d.boot(), "UC-09: a fresh arena still boots after the handback");
-    assert_eq!(d.allocate(FIB_UNIT).ptr, freed, "UC-09: Drop released the range, so it is reused");
+    assert!(
+        va::carve(FIB_UNIT) == dropped_spare,
+        "UC-09: dropping an arena with a parked spare did not return its address {dropped_spare:p}: the \
+         destructor's release path did not run"
+    );
 }
 
 /// UC-10 - *a zeroed grant arrives cleared across the extent the arena committed.*
