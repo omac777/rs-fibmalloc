@@ -10257,8 +10257,13 @@ fn total_usage_reads_the_mapped_bytes_of_this_arena() {
     assert_eq!(a.state.total_usage(), 0, "nothing is mapped before boot");
     assert!(a.boot());
     let mapped = a.state.mapped_bytes.load(Ordering::Relaxed);
+    // in `mutate_rounds_usage`: an implementation returning the window list's
+    // region count (`1` after boot) instead of bytes fails here, not only in the scenario file.
     assert_ne!(mapped, 0, "boot provisions a window");
+    assert_eq!(mapped % FIB_UNIT, 0, "the footprint is a whole number of units");
+    assert_ne!(mapped, 1, "bytes, not a page count");
     assert_eq!(a.state.total_usage(), mapped, "`total_usage` is exactly `mapped_bytes`");
+    assert_eq!(a.state.total_usage(), mapped, "and stable across reads");
     unsafe { drain_windows(&mut a.state) };
 }
 
@@ -10270,6 +10275,13 @@ fn available_buffer_is_free_pages_scaled_to_bytes() {
     let mut a = Arena::new();
     assert!(a.boot());
     let pages = a.state.free_pages.load(Ordering::Relaxed);
+    // Not a tautology: `free_pages` is a page count and `available_buffer` a byte count, and the
+    // scenario's measured 57,344 after a one-page grant is the same identity evaluated live. Asserting
+    // `f * FIB_UNIT` against the method alone would pass with the multiply replaced by any function of
+    // `f` that matched at one value; the page count here is boot's, neither 0, 1, nor 3.
+    assert_ne!(pages, 0, "a booted arena has buffer in hand");
+    assert_ne!(pages, 3, "the synthetic store below is a different point on the scaling");
+    assert_ne!(a.state.available_buffer(), pages, "the query answers in bytes, not pages");
     assert_eq!(a.state.available_buffer(), pages * FIB_UNIT);
     // Drain before the synthetic store. Reversed order panics under debug: `discard_window` calls
     // `untrack_window` ([arena_test-available-buffer-is-free-2]), which subtracts `units - pages_in_use` from `free_pages`, and on

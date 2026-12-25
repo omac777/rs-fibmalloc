@@ -1107,6 +1107,14 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     // never signal) and `mallopt` rejects every option with 0, because the port has no runtime tunables. glibc
     // returns 1 for an option it knows, so this is also a load-order check rather than only a contract check.
     assert_eq!(malloc_trim(0), 1, "malloc_trim did not report the documented convention");
+    // Row 7: the C contract for the introspection entry at null. glibc answers 0 for `malloc_usable_size(NULL)`
+    // and the port's own Rust entry promises the same, but the facade unit's null cell reaches the Rust function,
+    // not the exported symbol, so without this line the shim's null guard has no oracle through the ABI.
+    assert_eq!(
+        unsafe { malloc_usable_size(core::ptr::null_mut()) },
+        0,
+        "malloc_usable_size at null answers 0"
+    );
     assert_eq!(mallopt(1, 1), 0, "mallopt accepted an option; the port has no runtime tunables");
     assert_eq!(
         mallopt(4, 8192),

@@ -1409,3 +1409,96 @@ mod tests {
         }
     }
 }
+
+/// Row 7: the introspection answers are the payload, not the grant, and the difference is measured.
+///
+/// A 100-byte request with a 16-byte alignment takes an extent the facade chose, not 100 bytes, and the
+/// payload starts above the grant start by the header plus whatever the alignment shifted. So the usable
+/// size sits strictly between the request and the extent, and `usable < extent` alone cannot tell
+/// "extent less the offset" from "extent less anything else". The exact equality against the two numbers
+/// the port can see is what pins the subtraction, and it is the assertion that fails if the facade ever
+/// answers with the whole grant.
+#[test]
+fn heap_introspection_reports_the_payload_not_the_grant() {
+    let mut heap = Heap::new();
+    assert!(heap.boot(), "boot failed");
+    let layout = Layout::from_size_align(100, 16).unwrap();
+    let p = heap.alloc(layout).expect("the arena refused a 100 byte request");
+    let base = pointer_to_grant(p.as_ptr());
+    assert!(!base.is_null(), "a live block must name its grant start");
+    // The extent is the raw capacity the arena committed, read at the grant start. `Heap::size_of_alloc`
+    // takes a *usable* pointer and walks back through the tag word, so the boundary itself has to be asked
+    // of the core query, which is what the facade calls for the start it decoded.
+    let extent = heap.arena.state.size_of_alloc(base.cast_const());
+    assert_ne!(extent, 0, "the grant start must be recognised");
+    let offset = (p.as_ptr() as usize) - (base as usize);
+    assert!(offset >= TAG_SIZE, "the payload sits above the header");
+    assert_eq!(
+        heap.usable_size(p.as_ptr()),
+        extent - offset,
+        "usable bytes are the grant less the offset to the payload"
+    );
+    assert!(
+        heap.usable_size(p.as_ptr()) < extent,
+        "the report must be the payload, not the whole extent"
+    );
+    assert!(
+        heap.usable_size(p.as_ptr()) >= layout.size(),
+        "the payload must cover what was asked for"
+    );
+    assert!(heap.owns(p.as_ptr()));
+    unsafe { heap.dealloc(p) };
+    assert_eq!(heap.usable_size(p.as_ptr()), 0, "a freed block has no usable size");
+    assert!(!heap.owns(p.as_ptr()), "a freed block is not owned");
+}
+
+/// Row 7: the two numbers a block's size query can answer are different numbers, and the facade reports
+/// the smaller one.
+///
+/// The payload witness above pins the arithmetic (`extent - offset`) for one block. This one pins the
+/// *relation* for a grant where the two cannot coincide: a 32-byte request on a 32-byte alignment takes a
+/// 96-byte grant and starts 32 bytes into it, so the answers are 64 and 96, and no rounding of one into the
+/// other produces the other. An accessor that answers the raw capacity - which is what the sibling method on the
+/// same type does - fails the inequality; one that answers the request fails the exact value.
+#[test]
+fn payload_and_extent_are_different_numbers() {
+    let mut heap = Heap::new();
+    assert!(heap.boot(), "boot failed");
+    let layout = Layout::from_size_align(32, 32).unwrap();
+    let p = heap.alloc(layout).expect("the arena refused a 32 byte request");
+    let payload = heap.usable_size(p.as_ptr());
+    let extent = heap.size_of_alloc(p.as_ptr());
+    // Measured on this profile: the 32/32 request takes a 96 byte grant (`32 + TAG_SIZE + 32` rounded up to the
+    // bin grid) and the payload sits 32 bytes above the start, so the payload is 64.
+    assert_eq!(extent, 96, "the grant carries the header and the alignment slack");
+    assert_eq!(payload, extent - 32, "the payload is the grant less the offset");
+    assert_ne!(payload, extent, "the two size queries must not collapse to one answer");
+    unsafe { heap.dealloc(p) };
+    assert_eq!(
+        (heap.usable_size(p.as_ptr()), heap.size_of_alloc(p.as_ptr())),
+        (0, 0),
+        "both read as gone after the free"
+    );
+}
+
+/// Row 7: the queries are reads. A class slot that the report *consumed* would answer correctly once and
+/// zero thereafter, which no single-value assertion can see, so the same question is asked twice here and
+/// the whole snapshot is taken twice more after that.
+#[test]
+fn usage_queries_do_not_consume_the_ledger() {
+    let mut heap = Heap::new();
+    assert!(heap.boot(), "boot failed");
+    let layout = Layout::from_size_align(1024, 8).unwrap();
+    let p = heap.alloc(layout).expect("the arena refused a 1 KiB request");
+    let snap = |h: &Heap| {
+        (h.total_usage(), h.available_buffer(), h.usable_size(p.as_ptr()), unsafe {
+            h.arena.state.total_usage_of_class(4096)
+        })
+    };
+    let first = snap(&heap);
+    assert_ne!(first.2, 0, "setup: the block is live");
+    for _ in 0..4 {
+        assert_eq!(snap(&heap), first, "a repeated query changed the answer");
+    }
+    unsafe { heap.dealloc(p) };
+}

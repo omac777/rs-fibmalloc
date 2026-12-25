@@ -43,7 +43,7 @@ Release-mode performance and release-mode profiling are out of scope for this po
 | 4 | shrink a block in place | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::resize` in-place arm, public `realloc_in`, `realloc` ABI | - |
 | 5 | zeroed allocation (`calloc`) | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::push_zeroed` core grant, `alloc_zeroed_in` route, `alloc_zeroed`/`Heap::alloc_zeroed`, `calloc` ABI | - |
 | 6 | aligned allocation (5 C entry points) | ✓ | ✓ | ✓ | ✓ | **100** | `alloc_in` route, `Allocator::alloc`/`Heap::alloc` with a layout, `aligned_alloc`/`memalign`/`valloc`/`pvalloc`/`posix_memalign` ABI | - |
-| 7 | ask how much the heap holds (`musage`) | ✓ | ✓ | ½ | ½ | **75** | `ArenaState` queries, `Allocator::total_usage`/`available_buffer`, `malloc_usable_size` ABI | full `heap_usage` parity, `mallinfo`-form entry |
+| 7 | ask how much the heap holds (`musage`) | ✓ | ✓ | ✓ | ✓ | **100** | `ArenaState` queries, `Allocator::total_usage`/`available_buffer`, `malloc_usable_size` ABI | - |
 | 8 | pre-warm a worker before a hot loop | ½ | ✓ | ½ | ✗ | **50** | `Arena::boot`, `Heap::boot`; the process `Allocator` maps nothing until first use | byte budget, per-class demand |
 | 9 | hand the memory back (teardown) | ✓ | ✓ | ✓ | ✗ | **75** | `Arena::teardown`, `impl Drop for Arena`, `Allocator::release_spare`, `malloc_trim` ABI | matrix plus sweep at the entry |
 | 10 | free from another thread | ½ | ✗ | ✗ | ✗ | **13** | inbox field, **0 call sites** | remote driver, concurrency contract |
@@ -52,12 +52,18 @@ Release-mode performance and release-mode profiling are out of scope for this po
 | 13 | batch allocate (`balloc`, `fetch`, `retire`) | ½ | ✓ | ✗ | ✗ | **38** | `Arena::push` is the primitive; `balloc_in`/`fetch_in`/`retire_in` with a ten-test witness | M at core, breadth at the entry |
 | 14 | hardening (redzones, `launder`) | ✗ | ✗ | ✗ | ✗ | **0** | nothing | descope or port (D4) |
 
-Rows 1-6 are closed. The work now is rows 7-14: filling the missing S and B columns with tests. Row 6's
+Rows 1-7 are closed. The work now is rows 8-14: filling the missing S and B columns with tests. Row 6's
 breadth is five `align-*` rounds in `fibmalloc-sam-tools` (`mutate_rounds_align.rs`): the ten facade shift edits
 swept against the facade unit tests, the level-0 scenario, the level-1 matrix, and the preloaded C child, plus
 the eleven ABI entry-point edits swept through the child. Union of the four batteries kills 10 of 10; the crust
 round kills 10 and asserts its one measured equivalence. Every round reports `bad=0`, `skipped=0`,
-`restored=yes`.
+`restored=yes`. Row 7's breadth is six `usage-*` rounds (`mutate_rounds_usage.rs`) over 38 distinct
+heap-introspection edits: the arena unit battery, the UC-06 level-0 scenario, the UC-06 level-1 matrix, the
+same-process facade and route batteries, and the preloaded ABI child. Union kills 36; the other two edits are
+measured equivalences, with their source premises re-read by `usage_equiv_premises_stay_true_sam`. Every report
+says `bad=0`, `skipped=0`, `masked=0`, `restored=yes`, and
+`usage_union_closes_the_row_sam` fails if any recorded report under `fibmalloc-sam-tools/evidence-sam/` is
+missing, short, or contradicts the tables it names.
 
 ## Quick start
 
