@@ -177,7 +177,49 @@ fn mtime(p: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(p).ok().and_then(|m| m.modified().ok())
 }
 
-/// Whether `so` can stand as evidence about the current ABI source. With no comparable source timestamp a
+/// Every workspace source that links into the artifact, newest file per crate.
+///
+/// The artifact is not only `fibmalloc-abi`'s code: it statically contains the facade and the core, and an
+/// artifact built from older copies of those measures nothing about the sources on disk. This was measured as a
+/// false green rather than reasoned about: with the gate comparing only the ABI source, a mutation of the facade
+/// left a previously built `.so` looking current, the child ran the *unmutated* allocator, and every facade
+/// mutant in the round reported SURVIVED while a hand-run of the very same mutant killed the child. The fix
+/// cannot be "let cargo decide" - the nested build below is asked for only once something is judged stale, so a
+/// gate that sees too little decides whether the battery runs at all. The walk covers whole `src` trees rather
+/// than named files, so a new module cannot escape it.
+fn newest_link_source_time() -> Option<std::time::SystemTime> {
+    let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().map(PathBuf::from)?;
+    /// Newest `.rs` mtime under `dir`, visited depth first without an external walker.
+    fn newest(dir: &Path) -> Option<std::time::SystemTime> {
+        let entries = std::fs::read_dir(dir).ok()?;
+        let mut best: Option<std::time::SystemTime> = None;
+        let mut newer = |t: std::time::SystemTime| {
+            if best.is_none_or(|b| t > b) {
+                best = Some(t);
+            }
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(t) = newest(&path) {
+                    newer(t);
+                }
+            } else if path.extension().is_some_and(|x| x == "rs")
+                && let Some(t) = mtime(&path)
+            {
+                newer(t);
+            }
+        }
+        best
+    }
+    ["fibmalloc-abi", "fibmalloc", "fibmalloc-core"]
+        .iter()
+        .map(|krate| parent.join(krate).join("src"))
+        .filter_map(|dir| newest(&dir))
+        .max()
+}
+
+/// Whether `so` can stand as evidence about the sources that build it. With no comparable source timestamp a
 /// candidate is judged on existence alone, since there is nothing to be stale against.
 fn current(so: &Path, src_time: Option<std::time::SystemTime>) -> bool {
     match src_time {
@@ -202,7 +244,7 @@ fn artifact(name: &str) -> Result<PathBuf, String> {
     {
         return Ok(PathBuf::from(explicit));
     }
-    let src_time = abi_source().ok().and_then(|p| mtime(&p));
+    let src_time = newest_link_source_time();
     // The cdylib has to be instrumented, because a run against a silent artifact measures nothing and still
     // reports five green tests. The archive is exempt: it is read for symbol definitions, never executed.
     let usable = |p: &Path| name != SO_NAME || instrumented(p);
@@ -1102,10 +1144,7 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
         rc, 12,
         "posix_memalign reported {rc} for a request past the arena ceiling, expected ENOMEM (12)"
     );
-    assert!(
-        oom_out.is_null(),
-        "posix_memalign reported ENOMEM but left the out-parameter set"
-    );
+    assert!(oom_out.is_null(), "posix_memalign reported ENOMEM but left the out-parameter set");
 
     println!(
         "child saw: refusal of a foreign address, a live 4096 byte block, and the full entry-point set"

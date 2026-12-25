@@ -78,10 +78,7 @@ fn uc11_every_cell_of_the_grid_is_aligned_holds_its_payload_and_decodes() {
                 // allowed to map. Refusal is a documented answer, not a failure, but it
                 // has to be the *only* tolerated one, so a null never hides a bad pointer.
                 Err(_) => {
-                    assert!(
-                        align > PAGE * 16,
-                        "a {size}-byte {align}-aligned request was refused"
-                    );
+                    assert!(align > PAGE * 16, "a {size}-byte {align}-aligned request was refused");
                     continue;
                 }
             };
@@ -114,10 +111,7 @@ fn uc11_every_cell_of_the_grid_is_aligned_holds_its_payload_and_decodes() {
             );
 
             let u = heap.usable_size(p.as_ptr());
-            assert!(
-                u >= size,
-                "cell size={size} align={align}: usable {u} short of the request"
-            );
+            assert!(u >= size, "cell size={size} align={align}: usable {u} short of the request");
             // Write the whole committed extent, not just the request. Under-provisioning
             // by the `+ align` term shows up here as a neighbour losing its payload,
             // which is checked by the next cell's write or by `uc11_shift_respects_...`.
@@ -218,20 +212,10 @@ fn uc11_zeroed_aligned_grants_are_both_and_not_one() {
     let again = heap.alloc_zeroed(big).expect("recycled");
     let u = heap.usable_size(again.as_ptr());
     let dirty = unsafe {
-        core::slice::from_raw_parts(again.as_ptr(), u)
-            .iter()
-            .filter(|&&b| b != 0)
-            .count()
+        core::slice::from_raw_parts(again.as_ptr(), u).iter().filter(|&&b| b != 0).count()
     };
-    assert_eq!(
-        again.as_ptr() as usize % PAGE,
-        0,
-        "the recycled block is off the page grid"
-    );
-    assert_eq!(
-        dirty, 0,
-        "{dirty} of {u} bytes came back dirty from a recycled aligned grant"
-    );
+    assert_eq!(again.as_ptr() as usize % PAGE, 0, "the recycled block is off the page grid");
+    assert_eq!(dirty, 0, "{dirty} of {u} bytes came back dirty from a recycled aligned grant");
     unsafe { heap.dealloc(again) };
 }
 
@@ -296,11 +280,9 @@ fn uc11_impossible_requests_refuse_rather_than_shrink() {
     // Deliberately *not* asserted here: 4 GiB alignment, which this board actually
     // serves by mapping 4 GiB (measured), so a refusal assertion at that alignment
     // would be a test of available RAM rather than of the port.
-    for &(size, align) in &[
-        (64usize, 1usize << 40),
-        (PAGE, 1usize << 40),
-        (isize::MAX as usize - 16, 8),
-    ] {
+    for &(size, align) in
+        &[(64usize, 1usize << 40), (PAGE, 1usize << 40), (isize::MAX as usize - 16, 8)]
+    {
         let l = Layout::from_size_align(size, align).unwrap();
         assert!(
             heap.alloc(l).is_err(),
@@ -369,8 +351,5 @@ fn uc11_aligned_churn_recycles_without_growing_the_footprint() {
     }
     // All sixteen came from the same grid slots, which is what keeps a
     // allocate-per-transaction caller's footprint flat.
-    assert!(
-        seen.iter().all(|&a| a % PAGE == 0),
-        "a churned aligned grant is off grid: {seen:#x?}"
-    );
+    assert!(seen.iter().all(|&a| a % PAGE == 0), "a churned aligned grant is off grid: {seen:#x?}");
 }

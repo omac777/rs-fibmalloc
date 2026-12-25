@@ -168,13 +168,7 @@ fn uc11_page_floor_grants_keep_the_start_on_the_grid_and_the_payload_on_request(
     // (size, align) shapes a caller actually asks for: a page, a page at a
     // 64-byte SIMD grid, four pages at a page grid, and one page-sized request
     // that needs a shift larger than the grant itself.
-    let shapes = [
-        (page, page),
-        (page, 64),
-        (page * 4, page),
-        (page, page * 16),
-        (64, page),
-    ];
+    let shapes = [(page, page), (page, 64), (page * 4, page), (page, page * 16), (64, page)];
     for (sz, al) in shapes {
         let l = Layout::from_size_align(sz, al).unwrap();
         let p = heap.alloc(l).expect("an aligned request within reach");
