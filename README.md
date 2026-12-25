@@ -66,8 +66,9 @@ premises re-read by `prewarm_equiv_premises_stay_true_sam`: the owner gate (no i
 it, as `Arena` is not `Send`), two edits inside the demand loop (which never runs on the all-zero
 `CLASS_DEMAND` the shipped profile const-asserts), and a value-equal zero-budget guard (`bytes != 0` against
 `bytes > 0`, both on an unsigned `bytes`). Lifting the byte budget out of the folded constant into
-`initial_windows(bytes)` is what makes the provisioning curve attackable at all: at the shipped
-`BYTES_PER_WORKER = 0` every point on it collapses to one window, so a wrong curve could not be killed without it.
+`initial_windows(bytes)` is what makes the provisioning curve attackable at all: the shipped `BYTES_PER_WORKER = 0`
+folds `INITIAL_WINDOWS` to `1`, so a test that only reads the arena's window count observes a single point on the
+curve and every wrong divisor, missing bias, or dropped base that still yields `1` at zero would pass it.
 Row 9's breadth is four `teardown-*` rounds (`mutate_rounds_teardown.rs`) over 20 distinct hand-back edits: the same
 eighteen `Arena::teardown`/`release_spare`/`drop_spare`/`Drop` edits swept through the arena unit battery, the
 UC-09 level-0 scenario, and the UC-09 level-1 matrix, plus two `Heap::release_spare` route edits swept through the
