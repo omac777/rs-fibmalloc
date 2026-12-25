@@ -503,3 +503,78 @@ fn uc10_zeroed_grant_is_cleared_across_its_committed_extent() {
     assert!(z.ptr.is_null() && z.len == 0, "UC-10: `push_zeroed(0)` is the empty chunk");
     assert!(!a.gate.is_active(), "UC-10: no path here leaks the owner scope");
 }
+
+/// UC-13 - *pre-warm a worker's arena before the latency-critical loop.*
+///
+/// Scenario source: README `:214` (`__boot_abcmalloc()` pre-maps a worker's first window so the hot loop does
+/// not pay for it), requirement P8. The C++ reaches this through a thread-local boot hook (`__current_arena`)
+/// that is not ported; the honest substitution is the `Arena::boot` / `Heap::boot` entry that *is* ported, which
+/// is where `__boot_abcmalloc` bottoms out anyway (see the module note).
+///
+/// The promise is about *when* the mapping happens, not whether an allocation succeeds, so the witness is the
+/// backing byte count around the loop rather than the returned pointers:
+///   * Control: an unbooted arena maps nothing (`window_count == 0`, `mapped_bytes == 0`); its first `allocate`
+///     pays for provisioning, so `mapped_bytes` jumps from 0 to one window.
+///   * Pre-warm: `boot()` moves that jump before the loop. After boot, `window_count == 1` and `mapped_bytes`
+///     is already one window; a run of grants that fit the warmed window leaves `mapped_bytes` flat, so the hot
+///     loop does no mapping. `INITIAL_WINDOWS` is 1 on this profile (`[c298]`, `BYTES_PER_WORKER` 0), which is
+///     why boot provisions exactly one window here; the byte-budget curve behind that count is `initial_windows`
+///     in `config.rs`, tested at level 0 against non-shipped budgets.
+///   * Memo: `boot()` is idempotent, so calling it again is not a second provision.
+#[test]
+fn uc13_boot_prewarms_the_first_window_so_the_hot_loop_maps_nothing() {
+    let _s = serialise();
+    let map = |a: &Arena| a.state.mapped_bytes.load(std::sync::atomic::Ordering::Relaxed);
+    // One maximal window's backing, measured at `boot_provisions_one_window_and_leaves_the_demand_loop_at_the_end`:
+    // a layout-0 window from `prepare_window(FIB_UNITS, 0)` maps 61_440 bytes.
+    const ONE_WINDOW: usize = 61_440;
+
+    // --- Control: without boot the arena is unbacked and the *first allocation* pays for provisioning.
+    {
+        let mut a = Arena::new();
+        assert_eq!(a.state.window_count, 0, "UC-13 control: fresh arena has no window");
+        assert_eq!(map(&a), 0, "UC-13 control: and maps nothing until first use (`[c298]`)");
+        let c = a.allocate(FIB_UNIT);
+        assert!(!c.ptr.is_null(), "UC-13 control: allocate still succeeds (lazy boot)");
+        assert!(a.state.provisioned, "UC-13 control: allocate booted the arena itself");
+        assert_eq!(
+            map(&a),
+            ONE_WINDOW,
+            "UC-13 control: the mapping cost landed inside the first allocate"
+        );
+        a.teardown();
+    }
+
+    // --- Pre-warm: boot pays for the window up front, then the loop is served from it with no new mapping.
+    let mut a = Arena::new();
+    assert_eq!(map(&a), 0, "UC-13: pre-warm starts unbacked");
+    assert!(a.boot(), "UC-13: boot must succeed on an idle arena");
+    assert!(a.state.provisioned, "UC-13: boot sets the memo flag (`[arena-boot-10]`)");
+    assert_eq!(
+        a.state.window_count, 1,
+        "UC-13: one window provisioned (`INITIAL_WINDOWS` = 1 here)"
+    );
+    assert_eq!(map(&a), ONE_WINDOW, "UC-13: the window is backed *before* the loop");
+
+    // The hot loop: page-sized whole grants, which fit the warmed window. A rank-0/1 grant runs through
+    // `reserve_run`, whose provisioning arm is gated on `provisioned` - the very flag boot just set - so these
+    // allocations also exercise the downstream effect of the pre-warm, not merely the mapped bytes.
+    let mut kept = Vec::new();
+    for _ in 0..6 {
+        let c = a.allocate(FIB_UNIT);
+        assert!(!c.ptr.is_null(), "UC-13: a warmed grant must be served, not refused");
+        assert_eq!(map(&a), ONE_WINDOW, "UC-13: no new mapping while the warmed window has room");
+        kept.push(c);
+    }
+
+    // Idempotence: a second boot is the memo returning true, not another provision.
+    let before = (a.state.window_count, map(&a));
+    assert!(a.boot(), "UC-13: second boot is true, not a failure");
+    assert_eq!((a.state.window_count, map(&a)), before, "UC-13: and it provisions nothing further");
+
+    for c in kept {
+        assert!(a.pop(c.ptr, 0), "UC-13: the warmed grants are freeable");
+    }
+    a.teardown();
+    assert_eq!(map(&a), 0, "UC-13: teardown hands the pre-warmed window back");
+}
