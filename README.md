@@ -30,7 +30,9 @@ the row's score (✓ = 1, ½ = 0.5, over four, as a percentage), so every number
   row 5 is UC-10, row 6 is UC-07/UC-11, row 7 is UC-06, row 8 is UC-13, row 9 is UC-09, row 10 is UC-12. Rows
   11-13 have no UC in `../API-SPEC-sam.md`, so their S is ✗ because no scenario exists to satisfy.
 - **B** breadth: a level-1 case matrix plus a level-2 mutation sweep, judged at the level the promise lives
-  (core rows take core's, crust rows 11-12 take the facade/ABI ones).
+  (core rows take core's, crust rows 11-12 take the facade/ABI ones). A matrix of deterministic state cells can
+  stand in for the level-2 sweep only where the sweep measures nothing further: here the breadth of every closed
+  row is a live mutation sweep over a hand-authored round table, with the matrix as one of its batteries.
 
 Evidence is behavioral: the instrumented debug build, Miri, and mutation batteries in `fibmalloc-sam-tools`.
 Release-mode performance and release-mode profiling are out of scope for this port, so no row claims them.
@@ -44,7 +46,7 @@ Release-mode performance and release-mode profiling are out of scope for this po
 | 5 | zeroed allocation (`calloc`) | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::push_zeroed` core grant, `alloc_zeroed_in` route, `alloc_zeroed`/`Heap::alloc_zeroed`, `calloc` ABI | - |
 | 6 | aligned allocation (5 C entry points) | ✓ | ✓ | ✓ | ✓ | **100** | `alloc_in` route, `Allocator::alloc`/`Heap::alloc` with a layout, `aligned_alloc`/`memalign`/`valloc`/`pvalloc`/`posix_memalign` ABI | - |
 | 7 | ask how much the heap holds (`musage`) | ✓ | ✓ | ✓ | ✓ | **100** | `ArenaState` queries, `Allocator::total_usage`/`available_buffer`, `malloc_usable_size` ABI | - |
-| 8 | pre-warm a worker before a hot loop | ½ | ✓ | ½ | ✗ | **50** | `Arena::boot`, `Heap::boot`; the process `Allocator` maps nothing until first use | byte budget, per-class demand |
+| 8 | pre-warm a worker before a hot loop | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::boot`, `Heap::boot`, the byte budget `initial_windows`, `Arena::allocate` auto-boot, `reserve_run`'s provisioned-gated `advance_window`; the process `Allocator` maps nothing until first use | - |
 | 9 | hand the memory back (teardown) | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::teardown`, `impl Drop for Arena`, `Allocator::release_spare`, `malloc_trim` ABI | - |
 | 10 | free from another thread | ½ | ✗ | ✗ | ✗ | **13** | inbox field, **0 call sites** | remote driver, concurrency contract |
 | 11 | be the process allocator (`GlobalAlloc`) | ✓ | ✓ | ✗ | ½ | **63** | `unsafe impl GlobalAlloc for Allocator`, installed-for-real and preload-verified tests | scenario definition, crust sweep |
@@ -52,7 +54,20 @@ Release-mode performance and release-mode profiling are out of scope for this po
 | 13 | batch allocate (`balloc`, `fetch`, `retire`) | ½ | ✓ | ✗ | ✗ | **38** | `Arena::push` is the primitive; `balloc_in`/`fetch_in`/`retire_in` with a ten-test witness | M at core, breadth at the entry |
 | 14 | hardening (redzones, `launder`) | ✗ | ✗ | ✗ | ✗ | **0** | nothing | descope or port (D4) |
 
-Rows 1-7 and row 9 are closed. The work now is rows 8, 10-14: filling the missing S and B columns with tests.
+Rows 1-9 are closed. The work now is rows 10-14: filling the missing S and B columns with tests.
+Row 8's breadth is five `prewarm-*` rounds (`mutate_rounds_prewarm.rs`) over 20 distinct edits: the same twelve
+`Arena::boot`/`reserve_run`/`allocate` edits swept through the arena unit battery, the UC-13 level-0 scenario, and
+the UC-13 level-1 pre-warm matrix, plus six byte-budget edits inside the `initial_windows(bytes)` curve against
+the config module and two `Heap::boot` route edits against the facade. Union kills 16 of 20; the matrix round
+alone kills 9, and `boot ignores the memo flag` is killed **only** by matrix cell `c03` - after a first successful
+boot both loops are at their bounds, so a unit or scenario test cannot see them re-entered, which is the point of
+running three batteries over one table. The other four edits are measured equivalences, with their source
+premises re-read by `prewarm_equiv_premises_stay_true_sam`: the owner gate (no in-process witness can compete for
+it, as `Arena` is not `Send`), two edits inside the demand loop (which never runs on the all-zero
+`CLASS_DEMAND` the shipped profile const-asserts), and a value-equal zero-budget guard (`bytes != 0` against
+`bytes > 0`, both on an unsigned `bytes`). Lifting the byte budget out of the folded constant into
+`initial_windows(bytes)` is what makes the provisioning curve attackable at all: at the shipped
+`BYTES_PER_WORKER = 0` every point on it collapses to one window, so a wrong curve could not be killed without it.
 Row 9's breadth is four `teardown-*` rounds (`mutate_rounds_teardown.rs`) over 20 distinct hand-back edits: the same
 eighteen `Arena::teardown`/`release_spare`/`drop_spare`/`Drop` edits swept through the arena unit battery, the
 UC-09 level-0 scenario, and the UC-09 level-1 matrix, plus two `Heap::release_spare` route edits swept through the
