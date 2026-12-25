@@ -361,15 +361,31 @@ pub const HOT_ENABLED: bool = !DOCTOR
     && !SANITIZE
     && !OOM_ENABLE;
 
+/// The window count for a byte budget, [config-const-any-nonzero-47] as a function of its argument.
+///
+/// Upstream's `initial_windows` is `__fib_bytes_per_worker ? 1 + (__fib_bytes_per_worker - 1) / (__fib_units *
+/// __fib_unit) : 1`. Extracting the arithmetic from the shipped const is the row 8 seam: in the riscv64 profile
+/// `BYTES_PER_WORKER` is 0 (const-asserted at [c298]), so `INITIAL_WINDOWS` below folds to the literal 1 and the
+/// byte-budget leg of `boot` ([arena-boot-3]) has no observable range - a mutant in the formula cannot be seen by
+/// any test that only ever passes the shipped 0. As a named function the whole curve is reachable: `initial_windows`
+/// domain-tests sweep 0, exact multiples, and the off-by-page boundaries at `FIB_UNITS * FIB_UNIT`, and the mutation
+/// round edits it against those tests rather than against a folded constant. The divisor is `FIB_UNITS * FIB_UNIT`
+/// (= `SHEET_ALIGN - FIB_GUARD` = 2_093_056), *not* `SHEET_ALIGN` (2_097_152): see [`INITIAL_WINDOWS`] for why the
+/// two agree at every budget this profile actually ships and the difference still matters.
+#[must_use]
+pub const fn initial_windows(bytes: usize) -> usize {
+    if bytes != 0 { 1 + (bytes - 1) / (FIB_UNITS * FIB_UNIT) } else { 1 }
+}
+
 /// `initial_windows` ([config-const-any-nonzero-47]): the window count an arena starts with. Upstream writes
 /// `__fib_bytes_per_worker ? 1 + (__fib_bytes_per_worker - 1) / (__fib_units * __fib_unit) : 1`. The divisor is
 /// `__fib_units * __fib_unit`, which is *not* `__sheet_align`: [config-const-any-nonzero-48] defines
 /// `__fib_units = (__fib_window_bytes - __fib_guard) / __fib_unit`, so the product is the window less its guard,
 /// `SHEET_ALIGN - FIB_GUARD` = 511 * 4096 = 2093056, one guard page short of `SHEET_ALIGN` = 2097152. Written as
 /// `FIB_UNITS * FIB_UNIT` here so the transcription is term for term against the C++ rather than an approximation
-/// that happens to agree at the shipped zero budget. With no byte budget this is 1.
-pub const INITIAL_WINDOWS: usize =
-    if BYTES_PER_WORKER != 0 { 1 + (BYTES_PER_WORKER - 1) / (FIB_UNITS * FIB_UNIT) } else { 1 };
+/// that happens to agree at the shipped zero budget. With no byte budget this is 1. It is the shipped point of
+/// [`initial_windows`], evaluated at `BYTES_PER_WORKER`, so the const and the tested curve cannot drift apart.
+pub const INITIAL_WINDOWS: usize = initial_windows(BYTES_PER_WORKER);
 
 /// `retain_budget` ([config-const-any-nonzero-49]): the name the arena uses for [`RETAIN_BYTES`] inside itself.
 pub const RETAIN_BUDGET: usize = RETAIN_BYTES;
@@ -666,5 +682,74 @@ mod tests {
         // And the shipped budget is in the region where they agree, which is the reason this is a transcription
         // fix and not a behaviour change: WINDOW_LIMIT is unchanged by it.
         assert_eq!(RETAIN_BUDGET / SHEET_ALIGN, RETAIN_BUDGET / (FIB_UNITS * FIB_UNIT));
+    }
+
+    #[test]
+    fn initial_windows_is_the_byte_budget_curve() {
+        // [config-const-any-nonzero-47] as a *function*, not only at the shipped point. The shipped
+        // `INITIAL_WINDOWS` = initial_windows(0) folds to the `else` arm, so the value-level config tests
+        // (provisioning_is_off_in_the_default_profile) never enter the division. These are the rows the
+        // byte-budget leg of `boot` would need if a profile shipped a nonzero budget, and they are what
+        // make `initial_windows` a mutation-attackable function rather than a folded literal. Every entry is
+        // checked against an independently computed window count (`bytes == 0 ? 1 : ceil(bytes / span)`), so
+        // the test asserts the *rule* and not the const.
+        let span = FIB_UNITS * FIB_UNIT;
+        let cases: &[(usize, usize)] = &[
+            (0, 1),
+            (1, 1),
+            (span - 1, 1),
+            (span, 1),
+            (span + 1, 2),
+            (2 * span, 2),
+            (2 * span + 1, 3),
+        ];
+        for &(bytes, want) in cases {
+            // ceil(bytes/span) with the upstream -1 bias, recomputed here rather than calling the const fn.
+            let independent = if bytes == 0 { 1 } else { (bytes + span - 1) / span };
+            assert_eq!(independent, want, "hand-computed window count for bytes={bytes}");
+            assert_eq!(initial_windows(bytes), want, "[c47] curve at bytes={bytes}");
+        }
+    }
+
+    #[test]
+    fn initial_windows_divisor_is_the_usable_span_not_sheet_align() {
+        // The curve divides by `FIB_UNITS * FIB_UNIT` (the usable span, 2_093_056), not by the look-alike
+        // `SHEET_ALIGN` (2_097_152). Unlike `WINDOW_LIMIT`, whose wrong denominator is invisible because the
+        // retain budget is 0, here the choice is observable: for any budget in `(span, SHEET_ALIGN]` the
+        // usable-span divisor yields two windows while a sheet-align divisor still yields one. `span + 1` is
+        // the first such budget, so a transcription of
+        // [c47] onto the wrong page count cannot pass this, and it is the reason `initial_windows` exists as
+        // a function rather than the folded shipped 1.
+        let span = FIB_UNITS * FIB_UNIT;
+        assert_eq!(span, 2_093_056);
+        assert_eq!(SHEET_ALIGN, 2_097_152);
+        assert_ne!(
+            span, SHEET_ALIGN,
+            "guard pages on: the usable span is one page short of the alignment"
+        );
+        let bytes = span + 1;
+        assert_eq!(initial_windows(bytes), 2, "usable-span divisor: two windows");
+        let wrong = 1 + (bytes - 1) / SHEET_ALIGN;
+        assert_eq!(wrong, 1, "a SHEET_ALIGN divisor would claim one");
+        assert_ne!(
+            initial_windows(bytes),
+            wrong,
+            "the two denominators are not interchangeable here"
+        );
+    }
+
+    #[test]
+    fn initial_windows_shipped_point_matches_the_folded_const() {
+        // The seam is only sound if the shipped `INITIAL_WINDOWS` really is `initial_windows(BYTES_PER_WORKER)`.
+        // This ties the const back to the function so a refactor that changes one and not the other fails here,
+        // and restates the profile fact (budget 0 -> one window) that the const block [c300] pins at compile time.
+        assert_eq!(BYTES_PER_WORKER, 0, "[c298] the shipped profile maps nothing until first use");
+        assert_eq!(initial_windows(BYTES_PER_WORKER), 1, "the curve at the shipped point");
+        assert_eq!(
+            INITIAL_WINDOWS,
+            initial_windows(BYTES_PER_WORKER),
+            "the const *is* the curve at the budget"
+        );
+        assert_eq!(INITIAL_WINDOWS, 1, "and that value is one ([c300])");
     }
 }

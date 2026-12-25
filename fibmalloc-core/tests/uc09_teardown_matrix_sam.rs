@@ -79,20 +79,20 @@ fn resident_kb() -> usize {
 /// Is `p` inside any mapping still live in this process?
 fn mapped(p: *const u8) -> bool {
     let want = p as usize;
-    std::fs::read_to_string("/proc/self/maps")
-        .expect("maps readable")
-        .lines()
-        .any(|l| {
-            let Some(r) = l.split_whitespace().next() else { return false };
-            let mut it = r.split('-');
-            let lo = it.next().and_then(|s| usize::from_str_radix(s, 16).ok());
-            let hi = it.next().and_then(|s| usize::from_str_radix(s, 16).ok());
-            matches!((lo, hi), (Some(lo), Some(hi)) if want >= lo && want < hi)
-        })
+    std::fs::read_to_string("/proc/self/maps").expect("maps readable").lines().any(|l| {
+        let Some(r) = l.split_whitespace().next() else { return false };
+        let mut it = r.split('-');
+        let lo = it.next().and_then(|s| usize::from_str_radix(s, 16).ok());
+        let hi = it.next().and_then(|s| usize::from_str_radix(s, 16).ok());
+        matches!((lo, hi), (Some(lo), Some(hi)) if want >= lo && want < hi)
+    })
 }
 
 /// Walk a `NonNull` list of descriptors and count it, read-only.
-fn list_len<T>(head: Option<std::ptr::NonNull<T>>, next: fn(*const T) -> Option<std::ptr::NonNull<T>>) -> usize {
+fn list_len<T>(
+    head: Option<std::ptr::NonNull<T>>,
+    next: fn(*const T) -> Option<std::ptr::NonNull<T>>,
+) -> usize {
     let mut n = 0;
     let mut cur = head;
     while let Some(p) = cur {
@@ -163,7 +163,11 @@ fn uc09_walk_drains_every_window_not_just_the_head() {
     a.teardown();
 
     assert!(a.state.windows.is_none(), "no window survives the walk");
-    assert_eq!(list_len(a.state.windows, window_next), 0, "and the list is empty, not just unheaded");
+    assert_eq!(
+        list_len(a.state.windows, window_next),
+        0,
+        "and the list is empty, not just unheaded"
+    );
     assert_eq!(a.state.total_usage(), 0, "none keeps its accounting");
     assert_eq!(a.state.window_count, 0, "the count is released with the list");
     assert!(a.state.spare.base.is_null(), "a dropped arena retains no backing");
@@ -278,7 +282,11 @@ fn uc09_teardown_drains_the_dedicated_list() {
 
     assert!(a.state.large.is_none(), "no dedicated range survives");
     assert_eq!(list_len(a.state.large, direct_next), 0, "the list is empty, not just unheaded");
-    assert_eq!(a.state.total_usage(), 0, "and every range's credit was released, not just unlinked");
+    assert_eq!(
+        a.state.total_usage(),
+        0,
+        "and every range's credit was released, not just unlinked"
+    );
     assert!(a.state.spare.base.is_null(), "teardown holds no spare");
     // The mid-test `drop_direct` fired (the later grants reuse its descriptor, so it is not on the idle list at
     // teardown; the release-side proof here is that the ledger still reads zero after a partial release plus a
@@ -305,7 +313,10 @@ fn uc09_teardown_releases_a_half_prepared_standby() {
     a.teardown();
 
     assert!(a.state.standby.is_none(), "no standby survives the arm");
-    assert!(!mapped(ptr), "the standby descriptor at {ptr:p} is still mapped: the standby unmap did not run");
+    assert!(
+        !mapped(ptr),
+        "the standby descriptor at {ptr:p} is still mapped: the standby unmap did not run"
+    );
 }
 
 /// The standby's *backing* is released, not just unlinked: the region it held is inside the reservation, so
@@ -353,7 +364,11 @@ fn uc09_teardown_unmaps_the_idle_window_descriptor() {
         a.state.discard_window(head.as_mut(), false);
         ptr
     };
-    assert_eq!(list_len(a.state.idle_window, window_next), 1, "one descriptor parked on idle_window");
+    assert_eq!(
+        list_len(a.state.idle_window, window_next),
+        1,
+        "one descriptor parked on idle_window"
+    );
     assert!(mapped(p), "idle descriptor {p:p} is mapped before teardown");
 
     a.teardown();
@@ -491,7 +506,10 @@ fn uc09_a_drop_does_not_reach_a_live_arena() {
 
     // SAFETY: the grant is still the keeper's; the keeper is alive.
     assert_eq!(unsafe { *p.ptr }, 0x4D, "a dropped arena corrupted a live one's payload");
-    assert!(keeper.state.total_usage() >= before, "the live arena's footprint shrank across an unrelated drop");
+    assert!(
+        keeper.state.total_usage() >= before,
+        "the live arena's footprint shrank across an unrelated drop"
+    );
     assert!(keeper.state.present(p.ptr), "and the grant is still reported live");
     keeper.teardown();
 }
@@ -591,7 +609,12 @@ fn uc09_idle_window_descriptor_tail_is_unmapped() {
         a.state.discard_window(head.as_mut(), false);
         (b, t)
     };
-    assert!(mapped(base as *const u8) && mapped(tail as *const u8), "both pages of the window descriptor mapped before teardown: base={} tail={}", base, tail);
+    assert!(
+        mapped(base as *const u8) && mapped(tail as *const u8),
+        "both pages of the window descriptor mapped before teardown: base={} tail={}",
+        base,
+        tail
+    );
     a.teardown();
     assert!(!mapped(base as *const u8), "idle window descriptor base still mapped after teardown");
     assert!(

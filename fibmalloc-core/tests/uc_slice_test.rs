@@ -365,13 +365,16 @@ fn uc09_arena_teardown_returns_its_memory() {
         assert!(a.state.prepare_window(FIB_UNITS, 12u8), "UC-09: the spare leg needs a window");
         let mut head = a.state.windows.expect("UC-09: prepare_window linked the window");
         let w = head.as_mut();
-        assert_eq!(w.region.bytes, FIB_UNITS * FIB_UNIT, "UC-09: the discarded window must be a full spare shape");
+        assert_eq!(
+            w.region.bytes,
+            FIB_UNITS * FIB_UNIT,
+            "UC-09: the discarded window must be a full spare shape"
+        );
         let base = w.region.base;
         w.trim = true;
         a.state.discard_window(w, true);
         assert_eq!(
-            a.state.spare.base,
-            base,
+            a.state.spare.base, base,
             "UC-09: recycle = true must hand the window's region to the spare"
         );
         assert!(!a.state.spare.base.is_null(), "UC-09: the spare is parked before teardown");
