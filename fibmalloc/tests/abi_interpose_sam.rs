@@ -708,6 +708,12 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
             handle: *mut core::ffi::c_void,
             symbol: *const core::ffi::c_char,
         ) -> *mut core::ffi::c_void;
+        // `__errno_location` is the glibc accessor for the calling thread's `errno`. The ABI crate's
+        // `set_errno` writes through this exact symbol, so reading it back is the only way a child
+        // assertion can see a refused grant at all - the entry points return null on failure, and null
+        // alone cannot tell an honest `ENOMEM` from a stale value left by a libc call before it. A
+        // `set_errno` arm removed from the artifact is otherwise invisible to a pointer-only witness.
+        fn __errno_location() -> *mut core::ffi::c_int;
     }
     assert!(
         Path::new(&so).exists(),
@@ -837,6 +843,20 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     unsafe { free(a) };
     unsafe { free(m) };
 
+    // 7c. A zero-size *conforming* request must become a real block, not a dangling address. `aligned_alloc(64,
+    // 0)` passes the C11 size rule (0 is a multiple of 64), so it reaches `allocate_aligned`, which raises the
+    // size to 1 with `size.max(1)` before building the layout. Without that raise the facade's `alloc_in` sees
+    // size 0 and returns the empty-layout answer: a small non-null pointer that our `malloc_usable_size` reports
+    // as 0. So `usable >= 1` is the only assertion that separates "a block was granted" from "an address was
+    // invented", and it is what a removed clamp breaks (the pointer stays non-null on every pointer-only check).
+    let z = unsafe { aligned_alloc(64, 0) };
+    assert!(!z.is_null(), "aligned_alloc(64, 0) refused where non-null was promised");
+    assert!(
+        unsafe { malloc_usable_size(z) } >= 1,
+        "aligned_alloc(64, 0) gave a pointer with 0 usable bytes, so it is a dangling address rather than a block"
+    );
+    unsafe { free(z) };
+
     // 8. A non-power-of-two alignment is refused by both spellings, and 0 is refused rather than taken as
     // "no constraint". Note for anyone who mutates these arms and sees the test survive: they are redundant by
     // construction, not untested. `allocate_aligned` builds a `Layout`, and `Layout::from_size_align` rejects
@@ -859,6 +879,16 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     assert!(
         sub as usize % 4 == 0,
         "memalign(4, 64) returned a pointer that is not even 4-byte aligned"
+    );
+    // The floor is the whole point of this case and the assertion above cannot see it: `memalign(4, 64)` with
+    // the `align.max(C_ALIGN)` clamp removed keeps a 4-byte layout, the facade honours the request exactly, and
+    // the payload lands eight bytes above a 32-byte-aligned grant start - 8-aligned, satisfying `% 4 == 0`, but
+    // not the documented 16. No facade test reports the loss either, because 4 is the alignment the facade was
+    // asked for; only this C-floor comparison, on the entry point that is supposed to raise it, separates the
+    // clamp being present from it being gone.
+    assert!(
+        sub as usize % 16 == 0,
+        "memalign(4, 64) was not raised to the C alignment floor of 16, so `align.max(C_ALIGN)` is not happening"
     );
     assert!(
         unsafe { malloc_usable_size(sub) } >= 64,
@@ -1040,6 +1070,41 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
         mallopt(4, 8192),
         0,
         "mallopt accepted M_MMAP_THRESHOLD, which the arena cannot honour"
+    );
+
+    // 16. A grant the arena cannot satisfy is reported as `errno == ENOMEM`, not merely a null pointer. The
+    // input is machine-independent. With the C-floor clamp forcing align 16, the facade asks the arena for
+    // `size + TAG_SIZE + align = size + 24` bytes, and `Arena::allocate` refuses any `n > usize::MAX >> 1` at
+    // its ceiling *before* it touches the address space, so this does not depend on installed RAM or VA (the
+    // same reasoning as the facade's exhaustion test). `size = isize::MAX - 19` is the middle of the window
+    // where the layout is still legal - its 16-rounded size `isize::MAX - 15` fits under `isize::MAX`, so
+    // `Layout::from_size_align` accepts it and the refusal is not `EINVAL` - while the grant `isize::MAX + 5`
+    // is over the arena ceiling, so the null comes from `ENOMEM` and not from a bad-layout rejection.
+    //
+    // `errno` is poisoned to 0 first: the unmutated code overwrites it with 12, while a `set_errno(ENOMEM)` arm
+    // removed from the artifact leaves the 0 and fails the assertion. Without the poison a stale 12 from some
+    // earlier libc call could make the mutant look killed when nothing was written.
+    unsafe { *__errno_location() = 0 };
+    let oom = memalign(16, isize::MAX as usize - 19);
+    assert!(oom.is_null(), "memalign served a request past the arena ceiling");
+    assert_eq!(
+        unsafe { *__errno_location() },
+        12,
+        "a refused grant returned null but did not set errno to ENOMEM (12)"
+    );
+
+    // 16b. `posix_memalign` carries the same refusal as a *return code*, and the code must distinguish
+    // exhaustion from a bad argument. Same ceiling input; the rc is `ENOMEM` (12), not `EINVAL` (22) and not
+    // success (0), and the out-parameter is still nulled.
+    let mut oom_out: *mut core::ffi::c_void = 0x1234 as *mut core::ffi::c_void;
+    let rc = unsafe { posix_memalign(&mut oom_out, 16, isize::MAX as usize - 19) };
+    assert_eq!(
+        rc, 12,
+        "posix_memalign reported {rc} for a request past the arena ceiling, expected ENOMEM (12)"
+    );
+    assert!(
+        oom_out.is_null(),
+        "posix_memalign reported ENOMEM but left the out-parameter set"
     );
 
     println!(
