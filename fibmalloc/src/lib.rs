@@ -1373,6 +1373,64 @@ mod tests {
         unsafe { heap.dealloc(keep) };
     }
 
+    /// Row 9: the facade `Heap::release_spare` is the route to `Arena::release_spare`, and the witness that makes
+    /// the route non-inert. The block-liveness cell above trims a heap whose spare is empty (a `Heap::new` with a
+    /// 64-byte grant never parks one), so a mutant that replaces the forward with nothing still passes it: the
+    /// field was already null. This cell parks a real spare at facade altitude (through `heap.arena.state`, the
+    /// same seam the rest of the module reaches), then asserts (a) `spare.base` is null after the call, which is
+    /// what a skipped forward leaves non-null, and (b) `window_count` is still 1 after a boot + park + release, which
+    /// is what distinguishes the correct release from the wrong-target mutant (`self.arena.teardown();` drains every
+    /// window and would take `window_count` to zero). Deliberately *not* asserting the released address through
+    /// `va::carve`: the facade module runs multi-threaded and `va` is a process-global LIFO, so a concurrent heap's
+    /// release could reorder the top of that stack; the field and the count are per-arena and race-free.
+    #[test]
+    fn heap_release_spare_routes_to_the_arena_release() {
+        let mut heap = Heap::new();
+        // Boot provisions one window so `window_count` is a witness of the *drain*: a `teardown()` mutant empties
+        // `windows` and takes the count to 0, while the correct `release_spare` only clears `spare` and leaves the
+        // boot window live. Without boot, the single prepared window is the one parked (its discard decrements the
+        // count to zero in the correct run as well) and the count cannot separate the two mutants.
+        assert!(heap.boot(), "one live window so the count is a witness");
+        // Park a spare the way the core does: a full trimmed window discarded with recycle: true. FIB_UNITS * the
+        // unit size is the window the `spare` arm accepts (`bytes == FIB_UNITS * FIB_UNIT` is one of its
+        // preconditions), and MAX_RANK avoids the trim rule recomputing the flag off.
+        let spare_base = unsafe {
+            assert!(
+                heap.arena
+                    .state
+                    .prepare_window(config::FIB_UNITS, topology::MAX_RANK),
+                "a full window to park",
+            );
+            let mut head = heap.arena.state.windows.expect("prepare_window links what it published");
+            let w = head.as_mut();
+            assert_eq!(
+                w.region.bytes,
+                config::FIB_UNITS * config::FIB_UNIT,
+                "the shape the spare arm needs"
+            );
+            let base = w.region.base;
+            w.trim = true;
+            // SAFETY: the just-published head window of this heap, live, owner thread; recycle: true routes the
+            // backing to `spare`.
+            heap.arena.state.discard_window(w, true);
+            base
+        };
+        assert!(
+            !heap.arena.state.spare.base.is_null() && heap.arena.state.spare.base == spare_base,
+            "the park must succeed for the route to have anything to release",
+        );
+        assert_eq!(heap.arena.state.window_count, 1, "boot's window survives the park");
+        heap.release_spare();
+        assert!(
+            heap.arena.state.spare.base.is_null(),
+            "the facade route did not reach Arena::release_spare: the spare is still parked",
+        );
+        assert_eq!(
+            heap.arena.state.window_count, 1,
+            "the facade route tore the arena down rather than releasing the spare: the boot window is gone",
+        );
+    }
+
     #[test]
     fn many_blocks_survive_a_churn_cycle() {
         // Fifo reuse: allocate a batch, free every other one, then reallocate. Nothing handed out in the second

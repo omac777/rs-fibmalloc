@@ -43,11 +43,13 @@
 //! Measured, not derived: `FIB_UNIT` 4096, boot footprint 61,440 with `window_count` 1 already provisioned, a
 //! window's `bytes` = `FIB_UNITS * FIB_UNIT` = 2,093,056, `size_of::<Window>()` 149,552, `size_of::<Direct>()` 136,
 //! a dedicated grant needs a request above `FIB_DIRECT_LIMIT` (262,144) to land on `large`, and a `recycle =
-//! false` discard parks the descriptor on `idle_window` which a later `prepare_window` reuses (so the idle list
-//! holds one, not many, under churn). A different number below means a profile moved, which is what should fail.
+//! false` discard parks the descriptor on `idle_window` - but only while the list is empty, so back-to-back
+//! discards with no intervening `prepare_window` stack it to depth 2 (measured on this build). A prepare reuses
+//! the head, so the depth is transient and a test must park both descriptors before tearing down. A different
+//! number below means a profile moved, which is what should fail.
 
 use fibmalloc_core::arena::Arena;
-use fibmalloc_core::config::{FIB_UNIT, FIB_UNITS, SHEET_ALIGN};
+use fibmalloc_core::config::{FIB_UNIT, FIB_UNITS};
 use fibmalloc_core::runs::{Direct, Window};
 use fibmalloc_core::va;
 use std::sync::atomic::Ordering;
@@ -597,6 +599,43 @@ fn uc09_idle_window_descriptor_tail_is_unmapped() {
         "idle window descriptor tail (base + size_of::<Window>() - 1) still mapped after teardown: the unmap used \
          a length shorter than the descriptor (an over/under-map mutant the head-only check cannot see)"
     );
+}
+
+/// A `while` -> `if` in the idle_window arm drains one descriptor and leaves the rest mapped. `idle_window` stacks
+/// to depth 2, measured here by the `depth >= 2` precondition: two `recycle = false` discards back-to-back after
+/// two `prepare_window` calls park both descriptors before any third prepare can reuse the head. A
+/// single-descriptor cell cannot see a partial drain, so this is the cell that makes the walk observable.
+#[test]
+fn uc09_teardown_drains_a_multi_node_idle_window_list() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    assert!(a.boot());
+    // Two grants so two windows exist, then two rec=false discards back-to-back so both descriptors land on the
+    // idle list. `boot` provisions one window, `prepare_window` adds the second.
+    assert!(a.state.prepare_window(FIB_UNITS, 12u8));
+    assert!(a.state.prepare_window(FIB_UNITS, 12u8));
+    assert_eq!(list_len(a.state.windows, window_next), 3, "boot + two prepares = three windows");
+    let mut parked = Vec::new();
+    for _ in 0..2 {
+        let mut h = a.state.windows.expect("a window to discard");
+        // SAFETY: this arena's own head window, live, owner thread; recycle false parks the descriptor.
+        let p = unsafe {
+            let ptr = h.as_ptr() as *const u8;
+            a.state.discard_window(h.as_mut(), false);
+            ptr
+        };
+        parked.push(p);
+    }
+    let depth = list_len(a.state.idle_window, window_next);
+    assert!(
+        depth >= 2,
+        "idle_window must stack past one for this cell to test the walk, measured {depth}",
+    );
+    a.teardown();
+    assert!(a.state.idle_window.is_none(), "the whole idle_window list drained, not just the head");
+    for p in &parked {
+        assert!(!mapped(*p), "idle_window descriptor {p:p} survived a partial drain");
+    }
 }
 
 /// `idle_direct` can hold more than one descriptor (measured: three `drop_direct` calls with no intervening grant
