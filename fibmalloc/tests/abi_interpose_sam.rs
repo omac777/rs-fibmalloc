@@ -1361,8 +1361,10 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     // the clamp: a growth past it forces a fresh grant, so any residue past the requested alignment is luck.
     //
     // So: grow a widely aligned block past the ceiling and report the answer. This asserts nothing about the
-    // residue on purpose. What it earns is the distribution, printed to the child's stdout and preserved in the
-    // sweep evidence, which is the measurement a future claim about this arm has to be checked against.
+    // residue on purpose. What it earns is the distribution. It does not reach a log by itself: the parent pipes
+    // the child's stdout into a string it only asserts over, and the sweep keeps output only from runs that fail.
+    // So the parent forwards this line (see the loop above) and the row-12 evidence writer records it under
+    // `measure`, which is the measurement a future claim about this arm has to be checked against.
     let mut tall: *mut core::ffi::c_void = core::ptr::null_mut();
     assert_eq!(
         unsafe { posix_memalign(&mut tall, 4096, 64) },
