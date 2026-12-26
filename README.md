@@ -36,7 +36,14 @@ the row's score (✓ = 1, ½ = 0.5, over four, as a percentage), so every number
   preloaded on the built cdylib and walks 16 sections of behaviour through the real symbols. Note that
   `fibmalloc/tests/libc_surface_sam.rs` is a premise battery, not the ABI oracle: `fibmalloc` does not depend on
   `fibmalloc-abi`, so that binary links no shim code and no edit to the ABI file can move one of its cells. Row
-  11's S is left as ✗ here and is stale in the same way, to be flipped by whoever owns that row.
+  11's S is flipped here to ✓ on the strength of `UC-15` and
+  `fibmalloc/tests/global_allocator_sam.rs`, which installs `Allocator` as the test binary's own
+  `#[global_allocator]` and proves the substitution took. Two things that cell must not be read as claiming, both
+  of them refusals written into `UC-15` itself: it does not ratify **D1** (option (b) is built, and this is evidence
+  about the built thing, not a ruling), and it is not the `extern "C"` drop-in, which is row 12. That is also why
+  the row's surface cell no longer says "preload-verified tests": measured with `grep -c LD_PRELOAD`, that file
+  has none, and the tree's only preload tests (`abi_interpose_sam.rs`, `libc_surface_sam.rs`) have zero
+  `GlobalAlloc` mentions between them, so no preload evidence has ever belonged to this row.
 - **B** breadth: a level-1 case matrix plus a level-2 mutation sweep, judged at the level the promise lives
   (core rows take core's, crust rows 11-12 take the facade/ABI ones). A matrix of deterministic state cells can
   stand in for the level-2 sweep only where the sweep measures nothing further: here the breadth of every closed
@@ -57,7 +64,7 @@ Release-mode performance and release-mode profiling are out of scope for this po
 | 8 | pre-warm a worker before a hot loop | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::boot`, `Heap::boot`, the byte budget `initial_windows`, `Arena::allocate` auto-boot, `reserve_run`'s provisioned-gated `advance_window`; the process `Allocator` maps nothing until first use | - |
 | 9 | hand the memory back (teardown) | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::teardown`, `impl Drop for Arena`, `Allocator::release_spare`, `malloc_trim` ABI | - |
 | 10 | free from another thread | ½ | ✗ | ✗ | ✗ | **13** | inbox field, **0 call sites** | remote driver, concurrency contract |
-| 11 | be the process allocator (`GlobalAlloc`) | ✓ | ✓ | ✗ | ½ | **63** | `unsafe impl GlobalAlloc for Allocator`, installed-for-real and preload-verified tests | scenario definition, crust sweep |
+| 11 | be the process allocator (`GlobalAlloc`) | ✓ | ✓ | ✓ | ½ | **88** | `unsafe impl GlobalAlloc for Allocator`; UC-15 scenario `fibmalloc/tests/global_allocator_sam.rs` (9 cells, `3335484`), whose `the_global_allocator_is_actually_ours` proves the install took (its own `#[global_allocator]`, `:14`), two cells prove libtest's own traffic is served, and one puts two threads on the single process arena lock; not a preload path (that is row 12) | the `galloc-crust` sweep over `with_arena` and the four trait methods, plus a witness for the trait free path |
 | 12 | replace `libc` symbols for C programs | ✓ | ✓ | ✓ | ½ | **88** | `fibmalloc-abi` cdylib/staticlib, 13 strong exported symbols; UC-16 scenario `fibmalloc/tests/abi_interpose_sam.rs` (self-exec child under `LD_PRELOAD`, 16 sections) judged alone by the `libc-abi` round: 8 killed, 1 equivalence, 10 gaps at `../fibmalloc-sam-tools/evidence-sam/libc-abi-20261226-024806.txt` | `errno` witnesses on the 6 silent arms, probes for the 4 uncalled paths, then re-sweep |
 | 13 | batch allocate (`balloc`, `fetch`, `retire`) | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::push` is the primitive; `balloc_in`/`fetch_in`/`retire_in` with a ten-test facade battery; level-0 `uc14_batch_scenario_sam.rs`, level-1 `uc14_batch_matrix_sam.rs` | - |
 | 14 | hardening (redzones, `launder`) | ✗ | ✗ | ✗ | ✗ | **0** | nothing | descope or port (D4) |
