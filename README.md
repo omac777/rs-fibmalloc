@@ -71,6 +71,29 @@ Release-mode performance and release-mode profiling are out of scope for this po
 
 Rows 1-9 and row 13 are closed. The work now is rows 10-12 and 14: filling the missing S and B columns
 with tests.
+Rows 1-6 carry committed breadth evidence in `fibmalloc-sam-tools/evidence-sam/`: 137 sweeps over 94 distinct
+edits, written by five tiers (`mutate_alloc_sam`, `mutate_free_sam`, `mutate_resize_sam`, `mutate_zeroed_sam`,
+`mutate_align_sam`) and read back by `alloc_evidence_closes_row_1_sam`, `free_evidence_closes_row_2_sam`,
+`resize_evidence_closes_rows_3_and_4_sam`, `zeroed_evidence_closes_row_5_sam` and
+`align_evidence_closes_row_6_sam`. Per row: rows 1-4 are 61 sweeps over 61 edits (alloc 14, free 35, resize 12),
+row 5 is 25 sweeps over 12 edits, row 6 is 51 sweeps over 21 edits. Each report records its round, the exact
+command, the submodule revision and the git blob of every file that took part in the judgment - the mutated file
+**and** the file that defines the tests the round filtered on, derived by `evidence::battery_files` from the
+filters themselves rather than listed per tier, so a report stops verifying the moment the assertion that justified
+it is edited or deleted. Per round, killed/survived: alloc 13/1, free 31/4, resize 9/3, zeroed 5/0,
+zeroed-core-matrix 5/0, zeroed-edge 2/0, zeroed-width-core 2/0, zeroed-facade 5/0, zeroed-scenario 5/0,
+zeroed-miri 1/0, align-facade 8/2, align-scenario 6/4, align-matrix 9/1, align-route 8/2, align-abi 10/1, each
+`bad=0`, `skipped=0`, `masked=0`, `restored=yes`. The 18 survivor instances cover 13 edits and every one is
+accounted for by the tables: nine are labelled equivalences (one alloc `zero arm extent`, four free, three resize,
+and align-abi's `power-of-two rule dropped`), and the remaining nine are the four align shift edits that survive a
+tier where a sibling battery kills them - `grant does not reserve a tag` (survives facade, scenario, matrix; killed
+by route), `null grant answered as a block` (survives facade, scenario; killed by matrix and route), `zero-size
+grant asks the arena` and `dangling answer not the alignment` (both survive scenario and route; both are killed by
+facade and matrix). Row 6 resolves those by union of the committed reports, not by a hand-written exemption list,
+so the excuse disappears with the evidence that justified it. Row 5's 12 distinct edits come out of the round
+tables rather than a remembered total: the five core edits are judged by `zeroed`, `zeroed-core-matrix` and
+`zeroed-scenario`, the two width edits by `zeroed-edge` and `zeroed-width-core`, the five facade-route edits once,
+and `null guard dropped` again under Miri.
 Row 8's breadth is five `prewarm-*` rounds (`mutate_rounds_prewarm.rs`) over 20 distinct edits: the same twelve
 `Arena::boot`/`reserve_run`/`allocate` edits swept through the arena unit battery, the UC-13 level-0 scenario, and
 the UC-13 level-1 pre-warm matrix, plus six byte-budget edits inside the `initial_windows(bytes)` curve against
