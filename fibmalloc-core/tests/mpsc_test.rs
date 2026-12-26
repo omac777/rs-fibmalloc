@@ -323,6 +323,142 @@ fn smallest_legal_ring_is_two() {
     }
 }
 
+// The witnesses below exist for the mutation round in the tools crate
+// (`fibmalloc-sam-tools/src/mutate_rounds_mpsc.rs`). The queue has no caller in the library yet, so a
+// runtime kill is the only evidence a battery can give for this code, and each edit named there needs one
+// deterministic witness here. Positive behaviour was already covered above; these pin the properties a
+// one-line edit can break while every earlier assertion still holds.
+
+/// Push a block from a second thread and report the answer `push` gave, or `None` if it never returned.
+///
+/// `push` does not wait for room: it either wins its reservation or returns `false` immediately, so a foreign
+/// push is an ordinary call whose only interesting failure is not answering at all. That is what `None` means
+/// here, and it is a mutant outcome (a reservation CAS that cannot advance its value spins forever), not a
+/// scheduling delay, which is why the wait is bounded and every caller asserts on the result rather than
+/// sleeping on it.
+///
+/// The address is built inside the thread, not passed in: `*mut u8` is not `Send`, which is the same fact that
+/// keeps the queue's payload type from being one, and `block` only indexes a `static`.
+fn push_from_other_thread<const N: usize>(q: &MpscFreeQueue<N>, idx: usize) -> Option<bool> {
+    let (tx, rx) = std::sync::mpsc::channel::<bool>();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            let _ = tx.send(q.push(block(idx), idx * 10));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10)).ok()
+    })
+}
+
+#[test]
+fn a_foreign_push_claims_the_slot_a_full_lap_wraps_to() {
+    // `push` decides a slot is free by comparing its tag against the *absolute* `tail`, and after a lap the
+    // reclaimed tag is `old_head + N` while `tail` has grown by exactly `N`, so the two agree only if the
+    // re-tag and the probe use the same offset. Off by one anywhere in that pair and a foreign push into a
+    // slot the owner has already reclaimed either refuses (losing the block) or writes over a live payload.
+    // The cross-thread call is what makes the refusal the interesting outcome rather than a local quirk.
+    let q = MpscFreeQueue::<4>::new();
+    for i in 0..4 {
+        assert!(q.push(block(i), i * 10 + 1), "push {i}");
+    }
+    // A full lap: every slot is handed back with its next-round tag, `head` and `tail` both sit at 4, and the
+    // ring reads as full again because position 8 is what slot 0's tag will match.
+    // SAFETY: single-threaded consumer.
+    assert_eq!(unsafe { q.drain(|_p, _s| ()) }, 4);
+    assert_eq!(q.reserved(), 4);
+    // Refilling to within one slot of full, so the foreign push lands on a slot index that wrapped past the
+    // end of the array (positions 6 and 7 use slots 2 and 3 after two pops moved `head` to 4).
+    assert!(q.push(block(4), 40));
+    assert!(q.push(block(5), 50));
+    // SAFETY: single-threaded consumer.
+    assert_eq!(unsafe { q.drain(|_p, _s| ()) }, 2, "made room for two");
+    assert_eq!(q.reserved(), 6, "head 4, tail 6: two free slots");
+    // Positions 6 and 7 claim slots 2 and 3, i.e. the wrap, and both come from the other thread.
+    assert_eq!(
+        push_from_other_thread(&q, 6),
+        Some(true),
+        "a wrapped foreign claim must be accepted"
+    );
+    assert_eq!(
+        push_from_other_thread(&q, 7),
+        Some(true),
+        "the second wrapped claim must be accepted too"
+    );
+    assert_eq!(q.reserved(), 8);
+    // SAFETY: single-threaded consumer; both producers have finished.
+    let sizes = unsafe {
+        let mut v = vec![];
+        q.drain(|_p, s| v.push(s));
+        v
+    };
+    assert_eq!(
+        sizes,
+        vec![60, 70],
+        "the wrapped slots must deliver their own payloads in reservation order"
+    );
+    // SAFETY: single-threaded consumer.
+    assert_eq!(unsafe { q.consumed() }, 8, "every reservation was handed out");
+}
+
+#[test]
+fn a_push_onto_a_full_ring_refuses_without_reserving_and_the_owner_can_drain() {
+    // The other half of the full test: a refusal must not consume a reservation, and must not move any tag,
+    // or the ring stalls for the owner afterwards. Reaching it from a second thread also proves `push` is
+    // callable from anywhere while `drain` is not.
+    let q = MpscFreeQueue::<2>::new();
+    assert!(q.push(block(0), 1));
+    let accepted = push_from_other_thread(&q, 1);
+    assert_eq!(accepted, Some(true), "one slot was free");
+    assert_eq!(q.reserved(), 2);
+    let refused = push_from_other_thread(&q, 2);
+    assert_eq!(refused, Some(false), "a full ring must refuse");
+    assert_eq!(q.reserved(), 2, "a refused push must not take a reservation");
+    // The refusal must have left the tags alone: two pops and nothing more.
+    // SAFETY: single-threaded consumer; the producers have finished.
+    let sizes = unsafe {
+        let mut v = vec![];
+        q.drain(|_p, s| v.push(s));
+        v
+    };
+    assert_eq!(sizes, vec![1, 10], "the accepted foreign block must be the second one out");
+    // SAFETY: single-threaded consumer.
+    assert_eq!(unsafe { q.consumed() }, 2);
+    assert!(q.push(block(3), 4), "space must be usable after the drain");
+}
+
+#[test]
+fn drain_and_probe_agree_exactly_at_the_published_tail() {
+    // The reclaim guard in `pop` compares the slot's own tag against `head + 1`. Compare it against anything
+    // else, or drop it, and a drain hands back a payload nobody wrote, which is what the owner would then
+    // double-free. This pins the agreement between the three consumer reads of the cursor: a drain, a probe,
+    // and a snapshot must all stop at the same place and count the same thing.
+    //
+    // A genuinely *reserved but unpublished* slot is not reachable from one thread - `push` either publishes
+    // or returns, so a gap only exists while another producer is mid-call. The witnesses that need that state
+    // are the contended ones below and in `many_producers_one_consumer_no_loss_no_duplicates`; the gap case
+    // `drain_snapshot` was written for is registered as a coverage limit in the mutation round, not claimed here.
+    let q = MpscFreeQueue::<8>::new();
+    for i in 0..3 {
+        assert!(q.push(block(i), i * 10));
+    }
+    // SAFETY: single-threaded consumer; nothing else touches `head`.
+    unsafe {
+        assert_eq!(q.pop().unwrap().size, 0);
+        assert_eq!(q.pop().unwrap().size, 10);
+        // One published item is left and three reservations have been taken, so a drain must deliver exactly
+        // the one and stop, not walk past the published prefix into the ring's empty slots.
+        assert_eq!(q.drain(|_p, _s| ()), 1, "the published tail must be delivered");
+        assert_eq!(q.consumed(), 3, "the cursor moved once per delivered block only");
+        // And the probe must agree with the drain, or an owner polling before a reclaim mis-budgets.
+        assert!(!q.maybe_nonempty(), "nothing published at the cursor");
+        assert!(!q.ready_at(0));
+        assert!(
+            q.drain_snapshot(|_p, _s| ()),
+            "a snapshot over an empty published tail must report complete, not give up"
+        );
+        assert_eq!(q.consumed(), 3, "the snapshot must not take anything it did not publish");
+    }
+}
+
 #[test]
 fn capacity_larger_than_the_inbox_instance_works() {
     // The inbox upstream instantiates is `__mpsc_free_queue<64>` (`arena.hpp:84`); check a bigger one too so
