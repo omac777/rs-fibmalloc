@@ -7399,9 +7399,10 @@ mod arena_test;
 /// Two differences from upstream, both deliberate, both checked rather than assumed:
 ///
 /// - **No remote drain.** The first statement of `~__arena()` is `while ( __remote_drain() ) {}`, which
-///   belongs to U12 and is not ported - `inbox` has no call sites outside construction, so nothing can have
-///   pushed a foreign block. Upstream's `__remote_drain` reads `pending`, so that is one of the two guards
-///   here; the other is the inbox's own `reserved`/`consumed` pair, and it is the load-bearing one. `push`
+///   belongs to U12 and is not ported: `inbox` has no producer in this port - nothing outside its own tests
+///   and construction calls `push`, so nothing can have queued a foreign block. Upstream's `__remote_drain`
+///   reads `pending`, so that is one of the two guards here; the other is the inbox's own `reserved`/`consumed`
+///   pair, and it is the load-bearing one. `push`
 ///   does not bump `pending` in this port (only the unported `__remote_push` would), so an assert on
 ///   `pending` alone stays green while a block sits queued - which is a silent hole wearing a loud guard's
 ///   clothes. With both, an arena dropped holding a foreign block panics instead of quietly leaking that
