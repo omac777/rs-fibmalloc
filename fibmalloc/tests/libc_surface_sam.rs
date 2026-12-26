@@ -24,23 +24,31 @@
 //!
 //! # Cells, and what each one is for
 //!
-//! Four cells are the level-1 breadth matrix (`c01`..`c04`) and three are *premise* cells for the `[equiv]`
-//! labels in the row's round table (`p01`..`p03`). A premise cell asserts a fact about the crust the shim leans
-//! on, so that if the fact ever stops holding the label becomes a visible red test rather than a silent gap.
+//! Six cells are the level-1 breadth matrix (`c01a`, `c01b`, `c02`, `c03`, `c04`, `c04a`) and three are *premise*
+//! cells (`p01`..`p03`). A premise cell asserts a fact about the crust or the layout constructor that a verdict in
+//! some round table leans on, so that if the fact ever stops holding, the label becomes a visible red test rather
+//! than a silent gap. Only `p01` is a premise for an equivalence in *this* row; the other two are cross-row facts,
+//! spelled out per cell below.
 //!
-//! * `c01` - **property**: the C request floor produces a writable, releasable block at every size the C entry
-//!   points document, and the usable answer covers the request.
+//! * `c01a` - **property**: one walk through the shapes the shim builds (request, usable answer, an in-place grow
+//!   that keeps its bytes, an aligned request, a release), on the harness allocator rather than the symbols.
+//! * `c01b` - **property**: the C request floor produces a writable, releasable block of at least one byte at every
+//!   size the C entry points document, which is why `malloc(0)` is not Rust's dangling address.
 //! * `c02` - **differential**: `calloc`'s arithmetic versus `checked_mul` over the four overflowing pairs, on the
 //!   input whose wrap folds to zero.
 //! * `c03` - **metamorphic**: a sub-floor alignment raised to the C floor survives a `realloc` that infers its
 //!   alignment from the pointer's low bits, and keeps its bytes.
 //! * `c04` - **assertion** on pinned values: the exhaustion convention (null above the arena ceiling on both
 //!   routes) and the trim route's refusal to touch a live block.
-//! * `p01` - premise for the two `[equiv]` labels whose reason is that the crust refuses a null pointer anyway.
-//! * `p02` - premise for the label that claims no *legal* C layout can price a grant past the arena ceiling, so
-//!   a shim arm on that path can never be the difference between two answers.
-//! * `p03` - premise for the alignment labels: `Layout::from_size_align` itself rejects 0 and every
-//!   non-power-of-two alignment, which is what makes a shim guard and the layout constructor agree.
+//! * `c04a` - **assertion** on `preserved_align`'s upper clamp, attacked where it is visible: a 16-byte block
+//!   granted at 64 KiB alignment, reallocated through the pointer-inferred route, is priced at the clamp rather
+//!   than at the alignment the address's low bits advertise.
+//! * `p01` - premise for row 12's one `[equiv]` label, `free null guard removed`, whose reason is that the crust
+//!   refuses a null pointer before any entry-point arm is consulted.
+//! * `p02` - not a premise for a `[equiv]` label, and that is the point: it pins the `errno == ENOMEM` arms as
+//!   *reachable* from a legal C layout, so an `ENOMEM` survivor here is a coverage gap, never an equivalence.
+//! * `p03` - premise for a different row: `Layout::from_size_align` itself rejects 0 and every non-power-of-two
+//!   alignment, which is what backs the single alignment `[equiv]` label in row 6 (`mutate_rounds_align.rs`).
 
 use std::alloc::Layout;
 
@@ -249,11 +257,12 @@ fn c03_sub_floor_alignment_is_raised_and_survives_a_realloc() {
     }
 }
 
-/// p03. The premise behind the alignment `[equiv]` labels, stated as a fact about the layout constructor rather
-/// than about this allocator: `Layout::from_size_align` rejects a zero alignment and every non-power-of-two
+/// p03. The premise behind row 6's one alignment `[equiv]` label, stated as a fact about the layout constructor
+/// rather than about this allocator: `Layout::from_size_align` rejects a zero alignment and every non-power-of-two
 /// alignment, so a shim guard that rejects the same inputs and the guard's fall-through produce one answer. Row 6
-/// labels `power-of-two rule dropped` on this fact and `abi_interpose_sam.rs:903-907` records it as measured; this
-/// cell is what fails if the constructor's rule ever moves, which would turn those labels into coverage gaps.
+/// labels `power-of-two rule dropped` on this fact (`mutate_rounds_align.rs`), and the child's section 8 records it
+/// as measured in its own note; this cell is what fails if the constructor's rule ever moves, which would turn that
+/// label into a coverage gap. It is *not* a premise for anything in row 12, whose only equivalence is `p01`'s.
 #[test]
 fn p03_layout_constructor_rejects_what_the_shim_guards_reject() {
     // 0 and every non-power-of-two alignment are errors from the constructor itself.
