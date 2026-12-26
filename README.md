@@ -30,8 +30,13 @@ the row's score (✓ = 1, ½ = 0.5, over four, as a percentage), so every number
   `fibmalloc-core/tests/uc14_batch_scenario_sam.rs`, which is recorded in that row's surface cell rather
   than treated as a different kind of proof). Dashboard rows are capability promises, not the spec's UC
   numbers: row 5 is UC-10, row 6 is UC-07/UC-11, row 7 is UC-06, row 8 is UC-13, row 9 is UC-09, row 10 is
-  UC-12, row 13 is UC-14. Rows 11-12 have no UC in `../API-SPEC-sam.md`, so their S is ✗ because no
-  scenario exists to satisfy.
+  UC-12, row 13 is UC-14. Rows 11-12 had no UC in `../API-SPEC-sam.md`, which is why both S cells read ✗; that is
+  no longer the state. UC-15 (`GlobalAlloc`) and UC-16 (the `libc` drop-in) are both registered there now, so the
+  reason has gone: row 12's S is ✓ on the strength of `fibmalloc/tests/abi_interpose_sam.rs`, whose child is
+  preloaded on the built cdylib and walks 16 sections of behaviour through the real symbols. Note that
+  `fibmalloc/tests/libc_surface_sam.rs` is a premise battery, not the ABI oracle: `fibmalloc` does not depend on
+  `fibmalloc-abi`, so that binary links no shim code and no edit to the ABI file can move one of its cells. Row
+  11's S is left as ✗ here and is stale in the same way, to be flipped by whoever owns that row.
 - **B** breadth: a level-1 case matrix plus a level-2 mutation sweep, judged at the level the promise lives
   (core rows take core's, crust rows 11-12 take the facade/ABI ones). A matrix of deterministic state cells can
   stand in for the level-2 sweep only where the sweep measures nothing further: here the breadth of every closed
@@ -53,7 +58,7 @@ Release-mode performance and release-mode profiling are out of scope for this po
 | 9 | hand the memory back (teardown) | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::teardown`, `impl Drop for Arena`, `Allocator::release_spare`, `malloc_trim` ABI | - |
 | 10 | free from another thread | ½ | ✗ | ✗ | ✗ | **13** | inbox field, **0 call sites** | remote driver, concurrency contract |
 | 11 | be the process allocator (`GlobalAlloc`) | ✓ | ✓ | ✗ | ½ | **63** | `unsafe impl GlobalAlloc for Allocator`, installed-for-real and preload-verified tests | scenario definition, crust sweep |
-| 12 | replace `libc` symbols for C programs | ✓ | ✓ | ✗ | ½ | **63** | `fibmalloc-abi` cdylib/staticlib, 13 exported symbols, LD_PRELOAD interposition verified | scenario definition, crust sweep |
+| 12 | replace `libc` symbols for C programs | ✓ | ✓ | ✓ | ½ | **88** | `fibmalloc-abi` cdylib/staticlib, 13 strong exported symbols; UC-16 scenario `fibmalloc/tests/abi_interpose_sam.rs` (self-exec child under `LD_PRELOAD`, 16 sections) judged alone by the `libc-abi` round: 8 killed, 1 equivalence, 10 gaps at `../fibmalloc-sam-tools/evidence-sam/libc-abi-20261226-024806.txt` | `errno` witnesses on the 6 silent arms, probes for the 4 uncalled paths, then re-sweep |
 | 13 | batch allocate (`balloc`, `fetch`, `retire`) | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::push` is the primitive; `balloc_in`/`fetch_in`/`retire_in` with a ten-test facade battery; level-0 `uc14_batch_scenario_sam.rs`, level-1 `uc14_batch_matrix_sam.rs` | - |
 | 14 | hardening (redzones, `launder`) | ✗ | ✗ | ✗ | ✗ | **0** | nothing | descope or port (D4) |
 
