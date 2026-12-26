@@ -103,11 +103,14 @@ says `bad=0`, `skipped=0`, `masked=0`, `restored=yes` with no `GAP` and no unexp
 the detail because a first pass got both wrong. `class table index granularity halved` is killed at the unit
 battery and the matrix but survives at the scenario, which is the reach asymmetry the three batteries exist
 to measure; the scenario's requests never consult the shifted index. `spill on the too-big request dropped`
-was a genuine blind spot, not an equivalence: deleting push's own `spill_hot()` passed the whole 425-test unit
-battery, because a too-big request that falls through to `allocate` has its hot slot flushed by the redundant
-spill inside `take_slot`/`whole` instead. `push_spills_a_too_big_hot_block_before_serving_a_cached_slot` closes
-it by serving the request from the cached-slot route, the only branch that returns without touching
-`take_slot`. The whole-tier bound is a shipped-profile equivalence rather than a gap: `FIB_DIAGNOSTIC == 0`
+was a genuine blind spot, not an equivalence: deleting push's own `spill_hot()` left the other 425 tests in the
+arena battery passing and failed only the witness added for it, because a too-big request that falls through to
+`allocate` has its hot slot flushed by the redundant spill inside `take_slot`/`whole` instead.
+`push_spills_a_too_big_hot_block_before_serving_a_cached_slot` closes it by serving the request from the
+cached-slot route, the only branch that returns without touching `take_slot`, and that masking is measured rather
+than asserted - `batch_too_big_spill_masking_is_measured_at_full_battery_sam` reads the full-battery report at
+`evidence-sam/batch-core-FULLBATTERY-*.txt`, which no filtered sweep produces. The whole-tier bound is a
+shipped-profile equivalence rather than a gap: `FIB_DIAGNOSTIC == 0`
 makes `allocate`'s direct arm and push's tier arm coincide at `FIB_DIRECT_LIMIT` over the same parked list, so
 the edit changes which function answers, never the answer. Evidence files are timestamped per sweep
 (`evidence-sam/batch-<round>-YYYYMMDD-HHMMSS.txt`) and the pre-correction reports are kept alongside them
