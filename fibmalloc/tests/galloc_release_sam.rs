@@ -676,3 +676,123 @@ fn the_process_arena_keeps_its_counters_across_a_read() {
         unsafe { GlobalAlloc::dealloc(&ALLOC, p, layout(SIZE)) };
     }
 }
+
+/// The inherent fallible zeroing wrapper has to clear what it hands over, not just answer.
+///
+/// `try_alloc_zeroed` forwards to `alloc_zeroed` (`fibmalloc/src/lib.rs:660`-`:662`), so the guarantee it owes is
+/// the one the infallible entry gives. The cell recycles on purpose: a grant taken from fresh pages reads as zero
+/// whatever the wrapper does, because a newly mapped page has nothing in it. Arena memory arrives from anonymous
+/// mappings, which the kernel fills with zero (`fibmalloc-core/src/region.rs:196`), and the zeroing route clears the
+/// whole committed run (`fibmalloc-core/src/arena.rs:7514`), so clearing a request on a fresh page and not clearing
+/// it at all are the same bytes. Only a grant handed back after another owner dirtied it tells those apart, so the
+/// cell dirties a working set, releases it, and asks for the same size again through the fallible wrapper.
+#[test]
+fn the_fallible_zeroing_wrapper_clears_a_recycled_grant() {
+    const N: usize = 64;
+    let dirty: Vec<*mut u8> = (0..N)
+        .map(|_| {
+            // SAFETY: a `{SIZE, 8}` layout is a valid request and the block is owned here.
+            let p = fibmalloc::Allocator::alloc(layout(SIZE));
+            assert!(!p.is_null(), "the arena refused a {SIZE} byte request");
+            p
+        })
+        .collect();
+    for &p in &dirty {
+        // SAFETY: each pointer is live, owned here, and spans at least `SIZE`.
+        unsafe { core::ptr::write_bytes(p, 0xA5, SIZE) };
+    }
+    for &p in &dirty {
+        // SAFETY: each is live, owned here, and freed exactly once.
+        unsafe { fibmalloc::Allocator::dealloc(p) };
+    }
+    let mut reuse: Vec<*mut u8> = Vec::with_capacity(N);
+    for _ in 0..N {
+        let g = fibmalloc::Allocator::try_alloc_zeroed(layout(SIZE))
+            .expect("the arena refused a small zeroed request");
+        reuse.push(g.as_ptr());
+    }
+    let dirtied: Vec<usize> = dirty.iter().map(|&p| p as usize).collect();
+    let mut recycled = 0usize;
+    for (i, &p) in reuse.iter().enumerate() {
+        let room = fibmalloc::Allocator::usable_size(p);
+        assert!(room >= SIZE, "a grant reports {room} usable bytes for a {SIZE} byte request");
+        if dirtied.contains(&(p as usize)) {
+            recycled += 1;
+        }
+        let nonzero = unsafe { core::slice::from_raw_parts(p, room) }.iter().filter(|&&b| b != 0).count();
+        assert_eq!(
+            nonzero, 0,
+            "try_alloc_zeroed returned grant {i} with {nonzero} non-zero bytes in {room} usable, so the fallible \
+             wrapper skipped or shorted the clearing"
+        );
+    }
+    for &p in &reuse {
+        // SAFETY: each came from `try_alloc_zeroed` for `layout(SIZE)` and is live.
+        unsafe { fibmalloc::Allocator::dealloc(p) };
+    }
+    let freed = reuse.iter().filter(|&&p| !live(p)).count();
+    assert_eq!(freed, N, "the fallible zeroing cell leaked part of its own working set");
+    // Recorded, not asserted, for the reason given in `a_recycled_grant_comes_back_cleared_through_the_trait`:
+    // whether these come from the recycled set or from fresh pages is the arena's choice, and it decides whether
+    // this cell proved the clearing or proved nothing.
+    eprintln!("note: {recycled} of {N} fallible zeroed grants were recycled from the dirtied set");
+}
+
+/// The pointer-only grow is the entry point for callers that do not track sizes, and it has to do the work.
+///
+/// `realloc_from_ptr` reads the old extent back from the grant header (`fibmalloc/src/lib.rs:485`-`:510`) and
+/// moves the payload when the grant no longer covers the request or the existing pointer is not aligned for it.
+/// Two failures are possible and they look different: answering with the old pointer leaves a caller holding a
+/// block too small for the size it asked for, and answering null refuses a growth the arena can serve. Both are
+/// checked against the payload, because a grow that returns a different pointer but loses the bytes is worse than
+/// either.
+#[test]
+fn the_pointer_only_grow_moves_a_payload_it_cannot_hold() {
+    // A grow past the grant's extent: the payload cannot stay where it is.
+    let p = trait_alloc(SIZE);
+    fill(p, SIZE);
+    // SAFETY: `p` is live and owned here.
+    let grown = unsafe {
+        fibmalloc::Allocator::realloc_ptr(p, Layout::from_size_align(SIZE * 2, 8).expect("a growth layout"))
+    };
+    assert!(!grown.is_null(), "realloc_ptr refused a growth the arena can serve");
+    assert!(
+        fibmalloc::Allocator::usable_size(grown) >= SIZE * 2,
+        "the grown block reports {} usable bytes for a {} byte request",
+        fibmalloc::Allocator::usable_size(grown),
+        SIZE * 2
+    );
+    assert!(intact(grown, SIZE), "the first {SIZE} bytes did not survive the pointer-only grow");
+    assert_ne!(grown, p, "the grow answered with the old pointer, which cannot hold twice its payload");
+    // SAFETY: `grown` is the live block, and `p` was released or absorbed by the grow.
+    unsafe { fibmalloc::Allocator::dealloc(grown) };
+    assert!(!live(grown), "the grown block is still live after being released");
+
+    // A grow whose alignment the original pointer cannot satisfy: the payload has to move even though there is
+    // room, which is the half of the contract an extent check alone would miss.
+    let q = trait_alloc(SIZE);
+    fill(q, SIZE);
+    // A growth that also raises the alignment: there is room for the payload, so a refusal or a truncated copy
+    // is the only way this can lose bytes. Shrinking the request instead would make the payload check meaningless.
+    // SAFETY: `q` is live and owned here.
+    let aligned = unsafe {
+        fibmalloc::Allocator::realloc_ptr(
+            q,
+            Layout::from_size_align(SIZE * 2, 4096).expect("an aligned growth layout"),
+        )
+    };
+    assert!(!aligned.is_null(), "realloc_ptr refused a growth that also raises the alignment");
+    assert_eq!(aligned as usize % 4096, 0, "a raised alignment was not honoured");
+    assert!(intact(aligned, SIZE), "the payload was lost when the alignment was raised");
+    // SAFETY: `aligned` is the live block.
+    unsafe { fibmalloc::Allocator::dealloc(aligned) };
+
+    // Null is a request to allocate, which is what a C `realloc(NULL, n)` means.
+    // SAFETY: a null pointer is explicitly allowed here.
+    let fresh = unsafe { fibmalloc::Allocator::realloc_ptr(core::ptr::null_mut(), layout(SIZE)) };
+    assert!(!fresh.is_null(), "realloc_ptr answered a null request with null instead of allocating");
+    fill(fresh, SIZE);
+    assert!(intact(fresh, SIZE), "the block granted for a null request does not hold its payload");
+    // SAFETY: `fresh` is live and owned here.
+    unsafe { fibmalloc::Allocator::dealloc(fresh) };
+}
