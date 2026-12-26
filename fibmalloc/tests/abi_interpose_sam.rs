@@ -868,6 +868,24 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     let calloc: extern "C" fn(usize, usize) -> *mut core::ffi::c_void =
         unsafe { core::mem::transmute(addr_calloc) };
 
+    // 6c. `malloc` and `realloc` get the same indirect binding, but for the assertion *direction*, not for
+    // interposition. The note above records that a direct allocator call carries an inferred non-null return in
+    // the release profile, so `assert!(malloc(n).is_null())` folds to `assert!(false)` and becomes an
+    // unconditional release-profile panic, while `assert!(!malloc(n).is_null())` folds to `assert!(true)` and
+    // proves nothing. §1-§16 only ever assert the positive direction on these two entry points, which is why
+    // they stayed direct; §17 and onward assert that a refusal really returns null, so they must not be direct.
+    // Interposition itself is unaffected either way, and §1 still detects a run where the preload did not take.
+    let addr_malloc = resolve(c"malloc".as_ptr());
+    let addr_realloc = resolve(c"realloc".as_ptr());
+    assert!(
+        !addr_malloc.is_null() && !addr_realloc.is_null(),
+        "malloc/realloc were absent from the lookup scope, so the preload is not serving them"
+    );
+    let malloc_i: extern "C" fn(usize) -> *mut core::ffi::c_void =
+        unsafe { core::mem::transmute(addr_malloc) };
+    let realloc_i: extern "C" fn(*mut core::ffi::c_void, usize) -> *mut core::ffi::c_void =
+        unsafe { core::mem::transmute(addr_realloc) };
+
     // 7. The aligned family, and the one rule that separates `aligned_alloc` from `memalign`. `aligned_alloc`
     // requires `size` to be a multiple of `alignment`; `memalign` is the older spelling and does not. The same
     // (64, 196) pair must therefore be refused by the first and served by the second, which is what pins that
@@ -1153,6 +1171,179 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
         "posix_memalign reported {rc} for a request past the arena ceiling, expected ENOMEM (12)"
     );
     assert!(oom_out.is_null(), "posix_memalign reported ENOMEM but left the out-parameter set");
+
+    // 17. `malloc`'s own exhaustion arm. §16 reaches `ENOMEM` through `memalign`, which is a different writer:
+    // `allocate_aligned`, not `malloc`. So the entry point a C program actually calls most can lose its refusal
+    // reporting and the sweep cannot see it, which is what "malloc grant failure leaves errno stale" measured.
+    // Same machine-independent ceiling input as §16, so the null comes from the arena's `n > usize::MAX >> 1`
+    // ceiling and not from a layout rejection.
+    unsafe { *__errno_location() = 0 };
+    let big = malloc_i(isize::MAX as usize - 19);
+    assert!(big.is_null(), "malloc served a request past the arena ceiling");
+    assert_eq!(
+        unsafe { *__errno_location() },
+        12,
+        "malloc returned null for an unsatisfiable grant without reporting ENOMEM (12)"
+    );
+
+    // 18. An illegal layout is refused with a null address, not invented.
+    //
+    // Two things had to be measured before this assertion could be written as a witness for the gap named
+    // "malloc invented an address for an illegal layout", and both change what it is worth.
+    //
+    // First, the input. `usize::MAX` is over `Layout`'s own size limit, and `c_layout` answers with `None`
+    // there. `isize::MAX` is *not* over that limit, so it would exercise the grant-ceiling arm that §17 already
+    // covers instead of this one. `usize::MAX` is the input that separates the two arms.
+    //
+    // The mutant's shape is what makes this assertible at all. `c_layout(1)` is
+    // `Layout::from_size_align(1, C_ALIGN)`, an infallible conversion, so the `unwrap` in the replacement never
+    // panics: the mutant really does return a live 1-byte block where the contract requires a refusal, and a
+    // caller that trusts the null-on-failure convention writes past it. And because the replacement sits in the
+    // `None` arm, a size that reaches it is already illegal and never gets to the arena, so this edit cannot
+    // turn §17's legal-but-impossible request into a success. That is why 17 and 18 are separate assertions.
+    assert!(
+        malloc_i(usize::MAX).is_null(),
+        "malloc handed out an address for a layout no one can own"
+    );
+
+    // 19. `calloc`'s overflow arm is a *distinct* writer from its grant-failure arm below. The product check
+    // returns early, so nothing reaches the arena and nothing else can report for it.
+    unsafe { *__errno_location() = 0 };
+    let ov = calloc(usize::MAX, 2);
+    assert!(ov.is_null(), "calloc returned a block for a product that overflows");
+    assert_eq!(
+        unsafe { *__errno_location() },
+        12,
+        "calloc's overflow arm returned null without reporting ENOMEM (12)"
+    );
+
+    // 20. `calloc`'s grant-failure arm, which §12 reaches only with a product that overflows. `calloc(1, n)`
+    // multiplies exactly, so the product is legal and the null can only come from the ceiling.
+    unsafe { *__errno_location() = 0 };
+    let cg = calloc(1, isize::MAX as usize - 19);
+    assert!(cg.is_null(), "calloc served a request past the arena ceiling");
+    assert_eq!(
+        unsafe { *__errno_location() },
+        12,
+        "calloc returned null for an unsatisfiable grant without reporting ENOMEM (12)"
+    );
+
+    // 21. `realloc(NULL, n)` allocates. §3 only calls `realloc` on a foreign non-null pointer, which is refused,
+    // so the branch is unreachable from it and the whole C idiom could answer null - which every caller reads as
+    // an allocation failure - without anything observing it. The payload is written through the returned address,
+    // so a null or bogus answer faults or mismatches rather than passing quietly.
+    let rn = realloc_i(core::ptr::null_mut(), 64);
+    assert!(!rn.is_null(), "realloc(NULL, 64) refused instead of allocating");
+    assert!(
+        unsafe { malloc_usable_size(rn) } >= 64,
+        "realloc(NULL, 64) gave a block shorter than the request"
+    );
+    unsafe { std::ptr::write_bytes(rn as *mut u8, 0x77, 64) };
+    assert_eq!(unsafe { *(rn as *const u8).add(63) }, 0x77, "realloc(NULL, 64) payload is not writable");
+    unsafe { free(rn) };
+
+    // 22. A successful `realloc(p, 0)` reports nothing. The zero-size branch frees the block and answers null,
+    // and the documentation states errno is *left alone* so a caller that checks errno after a null `realloc`
+    // can still tell this apart from an exhaustion. §13 asserts the null and the released block, both of which
+    // the branch still satisfies when the fall-through rewrites errno, so it reads no errno at all. Poisoning to
+    // 0 makes a written 12 the only way this fails.
+    let small = malloc_i(64);
+    assert!(!small.is_null(), "the arena refused a 64 byte request");
+    unsafe { *__errno_location() = 0 };
+    let freed = realloc_i(small, 0);
+    assert!(freed.is_null(), "realloc(p, 0) returned a block instead of freeing");
+    assert_eq!(
+        unsafe { *__errno_location() },
+        0,
+        "realloc(p, 0) reported a failure for a request it completed, so a caller cannot tell it from an \
+         exhaustion"
+    );
+
+    // 23. `realloc`'s grant-failure arm on a block it really owns, which no section reaches today: §13 only
+    // grows a block to 65536, a request the arena satisfies.
+    let live = malloc_i(64);
+    assert!(!live.is_null(), "the arena refused a 64 byte request");
+    unsafe { *__errno_location() = 0 };
+    let refused = realloc_i(live, isize::MAX as usize - 19);
+    assert!(refused.is_null(), "realloc served a request past the arena ceiling");
+    assert_eq!(
+        unsafe { *__errno_location() },
+        12,
+        "a refused grow returned null without reporting ENOMEM (12)"
+    );
+
+    // 24. `memalign`'s bad-alignment arm reports EINVAL, not just a null.
+    //
+    // The reason this needs an errno read, and not the null check §8 already has, is recorded in §8's own
+    // comment: `Layout::from_size_align` rejects a non-power-of-two and a zero alignment anyway, so the
+    // fall-through refuses with the same null the guard does and no return-value probe can separate the two
+    // arms. If the guard's `set_errno(EINVAL)` is deleted the assertions in §8 still pass, for that reason.
+    // The errno read below is the only thing that can, and the sweep for "memalign bad alignment leaves errno
+    // stale" is what decides whether it does.
+    unsafe { *__errno_location() = 0 };
+    assert!(memalign(24, 48).is_null(), "memalign accepted a non-power-of-two alignment");
+    assert_eq!(
+        unsafe { *__errno_location() },
+        22,
+        "memalign refused a non-power-of-two alignment without reporting EINVAL (22)"
+    );
+
+    // 25. `c_layout`'s `.max(1)` is what makes `malloc(0)` a block rather than the dangling address the Rust
+    // path hands out for a zero-sized layout. Nothing in §1-§24 ever asked `malloc` or `calloc` for zero: §7c's
+    // zero-size case is `aligned_alloc(64, 0)`, which reaches the arena through `allocate_aligned` and so never
+    // touches `c_layout`.
+    //
+    // The size bound is deliberately `>= 1`, not `== 1`. `malloc_usable_size` reports the room left in the
+    // grant, and a 1-byte request is served out of a class, so the answer is a class's worth of slack rather
+    // than 1. Pinning the exact figure would fail the day the class table changes for an unrelated reason, and
+    // the claim this assertion carries is only that the caller receives a block it can actually write one byte
+    // into - which is what a zero-size `malloc` is for in C, and what a zero-sized Rust layout is not.
+    let z0 = malloc_i(0);
+    assert!(!z0.is_null(), "malloc(0) refused instead of delivering a usable block");
+    assert!(
+        unsafe { malloc_usable_size(z0) } >= 1,
+        "malloc(0) delivered a block that cannot hold a byte"
+    );
+    unsafe { std::ptr::write_bytes(z0 as *mut u8, 0x11, 1) };
+    assert_eq!(unsafe { *(z0 as *const u8) }, 0x11, "malloc(0) payload is not writable");
+    unsafe { free(z0) };
+    let z1 = calloc(0, 77);
+    assert!(!z1.is_null(), "calloc(0, 77) refused instead of delivering a usable block");
+    assert!(
+        unsafe { malloc_usable_size(z1) } >= 1,
+        "calloc(0, 77) delivered a block that cannot hold a byte"
+    );
+    unsafe { free(z1) };
+
+    // 26. The alignment-preservation ceiling, measured rather than asserted.
+    //
+    // The gap "preserved_align clamp dropped" has no value oracle, and this section is the measurement that
+    // shows why rather than a probe that quietly fails to be one. `preserved_align` clamps the alignment a
+    // `realloc` will preserve into `[C_ALIGN, ALIGN_PRESERVE_MAX]`. Dropping the upper end changes the layout
+    // passed to the facade, and the facade places the payload at `round_up(grant + TAG_SIZE, align)` with the
+    // grant sized `size + TAG_SIZE + align`, so the payload's low bits depend on where in the arena the grant
+    // landed - which a caller cannot control. §14 asserts `rewiden % 64 == 0` on a 64-byte block, which the
+    // clamp cannot break in either direction, and that is why the gap register calls §14 clamp-invariant. An
+    // assertion keyed to the ceiling itself would be a claim about where the grant happened to land, not about
+    // the clamp: a growth past it forces a fresh grant, so any residue past the requested alignment is luck.
+    //
+    // So: grow a widely aligned block past the ceiling and report the answer. This asserts nothing about the
+    // residue on purpose. What it earns is the distribution, printed to the child's stdout and preserved in the
+    // sweep evidence, which is the measurement a future claim about this arm has to be checked against.
+    let mut tall: *mut core::ffi::c_void = core::ptr::null_mut();
+    assert_eq!(
+        unsafe { posix_memalign(&mut tall, 4096, 64) },
+        0,
+        "posix_memalign(4096, 64) was refused"
+    );
+    let rt = realloc_i(tall, 65536);
+    assert!(!rt.is_null(), "realloc of a page-aligned block was refused");
+    let mask = rt as usize & (rt as usize).wrapping_neg();
+    println!(
+        "measured, not asserted: realloc past ALIGN_PRESERVE_MAX (4096) kept the 4096-byte block's derived \
+         alignment at lowbit {mask}; this is a distribution sample, so it is reported rather than pinned"
+    );
+    unsafe { free(rt) };
 
     println!(
         "child saw: refusal of a foreign address, a live 4096 byte block, and the full entry-point set"
