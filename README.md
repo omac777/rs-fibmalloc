@@ -143,13 +143,22 @@ arena battery passing and failed only the witness added for it, because a too-bi
 `allocate` has its hot slot flushed by the redundant spill inside `take_slot`/`whole` instead.
 `push_spills_a_too_big_hot_block_before_serving_a_cached_slot` closes it by serving the request from the
 cached-slot route, the only branch that returns without touching `take_slot`, and that masking is measured rather
-than asserted - `batch_too_big_spill_masking_is_measured_at_full_battery_sam` reads the full-battery report at
-`evidence-sam/batch-core-FULLBATTERY-*.txt`, which no filtered sweep produces. The whole-tier bound is a
+than asserted - `batch_core_masking_control_sam` sweeps the one edit with no libtest filters and writes the report
+at `evidence-sam/batch-core-FULLBATTERY-*.txt`, which no filtered sweep produces, and
+`batch_too_big_spill_masking_is_measured_at_full_battery_sam` reads back the fields that run recorded: an unfiltered
+`--lib` command, `filters: 0`, `restored=yes`, one verdict row, `KILLED-RUNTIME`, and exactly one failing test named
+as the witness. Measured 2026-12-26 at submodule f4ae99f: 426 arena unit tests pass on the unmutated tree, and under
+the edit exactly one fails, which is the witness. The whole-tier bound is a
 shipped-profile equivalence rather than a gap: `FIB_DIAGNOSTIC == 0`
 makes `allocate`'s direct arm and push's tier arm coincide at `FIB_DIRECT_LIMIT` over the same parked list, so
 the edit changes which function answers, never the answer. Evidence files are timestamped per sweep
-(`evidence-sam/batch-<round>-YYYYMMDD-HHMMSS.txt`) and the pre-correction reports are kept alongside them
-under a `-PRE-` label, so a rerun never destroys the iteration it is checking.
+(`evidence-sam/batch-<round>-YYYYMMDD-HHMMSS.txt`) and superseded records are kept alongside them under an
+upper-case label no gate auto-selects - `-PRE-` for a pre-correction sweep, `-NOIDENTITY-` for a report written
+before rounds recorded a tree and hashed their batteries - so a rerun never destroys the iteration it is checking.
+The full-battery record transcribed by hand on 2026-12-26 is kept the same way as
+`batch-core-HANDWRITTEN-FULLBATTERY-20261226-005743.txt`: its numbers agree with what the control measures (426
+unit tests pass unmutated, one fails under the edit, i.e. 425), but it names no tree and hashes nothing, so it
+certifies nothing and is no longer what the claim rests on.
 
 ## Quick start
 
