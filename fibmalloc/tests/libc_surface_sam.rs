@@ -352,7 +352,7 @@ fn c04a_realloc_of_a_wide_block_prices_the_clamp_not_the_alignment() {
 /// through anything, and without disturbing the live block (`usable(live) >= 64` after both refused releases).
 /// That is why removing the guard is a behaviour-preserving equivalence rather than a coverage gap - and the
 /// row-12 sweep confirms the child cannot tell the two apart (`free null guard removed` SURVIVED, labelled
-/// expected, in `evidence-sam/libc-abi-20261226-024806.txt`). If this ever stops holding, that label is a false
+/// expected, in `evidence-sam/libc-abi-NOIDENTITY-20261226-024806.txt`). If this ever stops holding, that label is a false
 /// green and this cell is what says so. The foreign-pointer half (`usable(foreign) == 0`, the foreign
 /// `dealloc`, the untouched `stack_slot`) is a different claim: it documents why a foreign `free`/`realloc` is
 /// *refused*, which is what lets §3/§5 of the child KILL other edits - it is not the premise for any
