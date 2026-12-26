@@ -10048,7 +10048,10 @@ fn push_spills_a_too_big_hot_block_before_serving_a_cached_slot() {
         // route at [arena-push-11] hands back d *without* calling take_slot, so no other flush runs.
         let back = a.push(dcap);
         assert_eq!(back.ptr, d.ptr, "the cached block is served without run selection");
-        assert!(!a.state.recent[mc].empty(), "push's [arena-push-8] spill parked c in its magazine");
+        assert!(
+            !a.state.recent[mc].empty(),
+            "push's [arena-push-8] spill parked c in its magazine"
+        );
         assert_eq!(a.state.hot.ptr, back.ptr, "the served block became the new hot slot");
         assert!(!a.state.hot.available, "adopted means outstanding, not available");
 
@@ -11182,4 +11185,65 @@ fn push_zeroed_commits_the_whole_grant_not_just_the_request() {
         assert!(a.pop(g.ptr, g.len), "the zeroed grant releases back");
         drain_windows(&mut a.state);
     }
+}
+
+// ------------------------------------------------------------------------------------ U12 guard, row 10
+//
+// `Arena::teardown` refuses to run on an inbox holding a foreign block, because upstream's `~__arena` opens
+// with `while ( __remote_drain() ) {}` and that drain is not ported. Two tests, not one, because the guard
+// was broken in the interesting way for a while: it asserted on `pending`, which `push` never writes, so it
+// was a guard that could not fire. A test that only shows the panic today would not have caught that, and a
+// test that only shows `pending` stays 0 would not show the panic either. Together they pin both halves of
+// the claim: the counter the guard reads moves on a push, and the counter it used to read does not.
+
+#[test]
+fn an_inbox_push_moves_the_queue_counters_but_not_pending() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    // A null grant, because `push` moves addresses and stores a null `ptr` without complaint
+    // ([mpsc-maybe-nonempty-2]) and nothing here dereferences or frees it: no mapping is needed, so the test
+    // exercises the queue counters without touching the allocator's hot paths at all.
+    assert!(a.state.inbox.push(core::ptr::null_mut(), 0), "an empty inbox accepts");
+    assert_eq!(
+        a.state.inbox.reserved(),
+        1,
+        "a push reserves a slot - this is the counter the new guard reads"
+    );
+    assert_eq!(
+        a.state.pending.load(Ordering::Relaxed),
+        0,
+        "`pending` is bumped by `__remote_push`, which is unported; an inbox push leaves it at 0, which is \
+         exactly why a guard on `pending` alone cannot see a queued block"
+    );
+    // SAFETY: single-threaded owner, so this is the one consumer the queue's contract allows.
+    while unsafe { a.state.inbox.pop() }.is_some() {}
+    assert_eq!(
+        // SAFETY: same consumer role as the `pop` loop just above.
+        unsafe { a.state.inbox.consumed() },
+        a.state.inbox.reserved(),
+        "a complete drain leaves the guard's equality holding, so the arena can drop"
+    );
+    a.teardown();
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn teardown_refuses_an_undrained_inbox() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    assert!(a.state.inbox.push(core::ptr::null_mut(), 0), "an empty inbox accepts");
+    // `catch_unwind` rather than `should_panic` on purpose: the panic is raised inside teardown, and a
+    // `should_panic` that lets the value drop afterwards would run `Drop::drop` -> `teardown` again with the
+    // block still queued. A second panic while unwinding from the first is an abort, not a test failure, so
+    // the harness would report a crash instead of the guard working. Draining afterwards makes the drop clean.
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| a.teardown()));
+    let err = caught.expect_err("teardown on a non-empty inbox must not be silent");
+    let msg = err
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| err.downcast_ref::<&str>().map(|s| (*s).to_string()))
+        .unwrap_or_default();
+    assert!(msg.contains("undrained foreign free"), "guard fired with the wrong message: {msg}");
+    // SAFETY: owner thread, sole consumer, as above.
+    while unsafe { a.state.inbox.pop() }.is_some() {}
 }
