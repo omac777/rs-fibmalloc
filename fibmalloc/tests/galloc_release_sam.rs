@@ -603,3 +603,76 @@ fn trait_and_inherent_entry_points_agree_on_layout() {
         "a block released through one entry point still reads as live"
     );
 }
+
+/// Alignment must survive a growth through the trait, not just a first request.
+///
+/// The trait hands `realloc` the old layout and only a new *size*, and the crust rebuilds the layout as
+/// `(new_size, old.align())` (`fibmalloc/src/lib.rs:728`). If that rebuild silently drops to the C minimum the
+/// request is answered for a *different shape* than the caller holds, which is a contract break even when the
+/// payload survives: std will later `dealloc` the result with the caller's original alignment.
+///
+/// The size is deliberately over page granularity. At the file's usual 8-byte alignment the arena's own run
+/// spacing already satisfies any small alignment, so an 8-byte request and a 64-byte request can come back from
+/// the same address and the assertion would pass on a crust that ignored the alignment entirely. Asking for a
+/// page-sized alignment forces the arena to reserve the slack the alignment needs, which is the difference the
+/// edit removes.
+#[test]
+fn growing_through_the_trait_carries_the_alignment_too() {
+    let strict = Layout::from_size_align(1024, 4096).expect("a page-aligned test layout");
+    let p = unsafe { GlobalAlloc::alloc(&ALLOC, strict) };
+    assert!(!p.is_null(), "the trait route refused a 1 KiB / 4096-aligned request");
+    assert_eq!(p.align_offset(4096), 0, "the first grant ignored the requested alignment");
+    fill(p, 1024);
+    // SAFETY: `p` is live for `strict`, and the new size keeps the same alignment, which is all a
+    // `GlobalAlloc::realloc` is permitted to ask for.
+    let q = unsafe { GlobalAlloc::realloc(&ALLOC, p, strict, 2048) };
+    assert!(!q.is_null(), "the trait route refused a growth of a page-aligned block");
+    assert_eq!(
+        q.align_offset(4096),
+        0,
+        "the grown block lost the alignment the caller still holds, so the rebuilt layout did not carry \
+         `old.align()`"
+    );
+    assert!(intact(q, 1024), "the payload did not survive the page-aligned growth");
+    // SAFETY: `q` came from the realloc above and is freed exactly once here.
+    unsafe { GlobalAlloc::dealloc(&ALLOC, q, Layout::from_size_align(2048, 4096).unwrap()) };
+    assert!(!live(q), "the page-aligned block stayed live after its trait free");
+}
+
+/// The process arena's own bookkeeping must survive the call that reads it.
+///
+/// `with_arena` builds the global arena once, guarded by `built` (`fibmalloc/src/lib.rs:577`-`:590`). An edit
+/// that takes the build branch on every call keeps the arena at the *same address*, so it is invisible to every
+/// pointer-identity oracle: the region directory is process-global and keyed on that address, so `owns` and
+/// `usable_size` go on answering for grants made before the rebuild. What a rebuild does lose is the counters
+/// inside the state itself, and `total_usage` is one of them (`arena.state.mapped_bytes`, reset to 0 by
+/// `ArenaState::new`).
+///
+/// This asserts the counter is nonzero while blocks are held, not that it *rose*. The recorded mistake at
+/// `global_allocator_sam.rs:231`-`:236` is that a rise is order-dependent and false in a full binary, because a
+/// grant served from pages already mapped does not move `mapped_bytes`. Nonzeroness has no such dependence: any
+/// process that has been allocated from has mapped something.
+#[test]
+fn the_process_arena_keeps_its_counters_across_a_read() {
+    let held: Vec<*mut u8> = (0..32).map(|_| trait_alloc(SIZE)).collect();
+    let before = fibmalloc::Allocator::total_usage();
+    assert!(
+        before > 0,
+        "the process arena reports 0 bytes committed while {} live blocks are held, so the arena's state was \
+         rebuilt or reset between the grants and this read",
+        held.len()
+    );
+    // A read must not itself disturb the answer: two reads with no allocation between them agree.
+    assert_eq!(
+        fibmalloc::Allocator::total_usage(),
+        before,
+        "two `total_usage` reads with no allocation between them disagree, so the read path is not total"
+    );
+    for &p in &held {
+        assert!(live(p), "a held block stopped being arena memory across a bookkeeping read");
+    }
+    for &p in &held {
+        // SAFETY: each came from `trait_alloc` for `layout(SIZE)` and is freed once here.
+        unsafe { GlobalAlloc::dealloc(&ALLOC, p, layout(SIZE)) };
+    }
+}
