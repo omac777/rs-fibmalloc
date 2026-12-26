@@ -26,9 +26,12 @@ the row's score (✓ = 1, ½ = 0.5, over four, as a percentage), so every number
 - **M** mechanism: the internals exist and are correct (`Arena`/core-level tests, mutation evidence).
 - **E** entry point: a user can call it as advertised (`fn`, `extern "C"` symbol, `GlobalAlloc` method).
 - **S** scenario: a level-0 end-to-end test proves the promise at the altitude the promise lives
-  (`fibmalloc-core/tests/uc_slice_test.rs`). Dashboard rows are capability promises, not the spec's UC numbers:
-  row 5 is UC-10, row 6 is UC-07/UC-11, row 7 is UC-06, row 8 is UC-13, row 9 is UC-09, row 10 is UC-12. Rows
-  11-13 have no UC in `../API-SPEC-sam.md`, so their S is ✗ because no scenario exists to satisfy.
+  (usually `fibmalloc-core/tests/uc_slice_test.rs`; row 13 keeps its level-0 in a dedicated
+  `fibmalloc-core/tests/uc14_batch_scenario_sam.rs`, which is recorded in that row's surface cell rather
+  than treated as a different kind of proof). Dashboard rows are capability promises, not the spec's UC
+  numbers: row 5 is UC-10, row 6 is UC-07/UC-11, row 7 is UC-06, row 8 is UC-13, row 9 is UC-09, row 10 is
+  UC-12, row 13 is UC-14. Rows 11-12 have no UC in `../API-SPEC-sam.md`, so their S is ✗ because no
+  scenario exists to satisfy.
 - **B** breadth: a level-1 case matrix plus a level-2 mutation sweep, judged at the level the promise lives
   (core rows take core's, crust rows 11-12 take the facade/ABI ones). A matrix of deterministic state cells can
   stand in for the level-2 sweep only where the sweep measures nothing further: here the breadth of every closed
@@ -51,10 +54,11 @@ Release-mode performance and release-mode profiling are out of scope for this po
 | 10 | free from another thread | ½ | ✗ | ✗ | ✗ | **13** | inbox field, **0 call sites** | remote driver, concurrency contract |
 | 11 | be the process allocator (`GlobalAlloc`) | ✓ | ✓ | ✗ | ½ | **63** | `unsafe impl GlobalAlloc for Allocator`, installed-for-real and preload-verified tests | scenario definition, crust sweep |
 | 12 | replace `libc` symbols for C programs | ✓ | ✓ | ✗ | ½ | **63** | `fibmalloc-abi` cdylib/staticlib, 13 exported symbols, LD_PRELOAD interposition verified | scenario definition, crust sweep |
-| 13 | batch allocate (`balloc`, `fetch`, `retire`) | ½ | ✓ | ✗ | ✗ | **38** | `Arena::push` is the primitive; `balloc_in`/`fetch_in`/`retire_in` with a ten-test witness | M at core, breadth at the entry |
+| 13 | batch allocate (`balloc`, `fetch`, `retire`) | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::push` is the primitive; `balloc_in`/`fetch_in`/`retire_in` with a ten-test facade battery; level-0 `uc14_batch_scenario_sam.rs`, level-1 `uc14_batch_matrix_sam.rs` | - |
 | 14 | hardening (redzones, `launder`) | ✗ | ✗ | ✗ | ✗ | **0** | nothing | descope or port (D4) |
 
-Rows 1-9 are closed. The work now is rows 10-14: filling the missing S and B columns with tests.
+Rows 1-9 and row 13 are closed. The work now is rows 10-12 and 14: filling the missing S and B columns
+with tests.
 Row 8's breadth is five `prewarm-*` rounds (`mutate_rounds_prewarm.rs`) over 20 distinct edits: the same twelve
 `Arena::boot`/`reserve_run`/`allocate` edits swept through the arena unit battery, the UC-13 level-0 scenario, and
 the UC-13 level-1 pre-warm matrix, plus six byte-budget edits inside the `initial_windows(bytes)` curve against
@@ -89,6 +93,25 @@ measured equivalences, with their source premises re-read by `usage_equiv_premis
 says `bad=0`, `skipped=0`, `masked=0`, `restored=yes`, and
 `usage_union_closes_the_row_sam` fails if any recorded report under `fibmalloc-sam-tools/evidence-sam/` is
 missing, short, or contradicts the tables it names.
+Row 13's breadth is four `batch-*` rounds (`mutate_rounds_batch.rs`) over 24 distinct edits and 52 sweeps: the
+fourteen `Arena::push` mechanism edits judged three times (the arena unit battery, the UC-14 level-0 scenario,
+the UC-14 level-1 matrix) and ten facade entry-point edits judged once against the facade battery. The union
+kills 17 of 24; the other seven are measured equivalences with their premises re-read by
+`batch_equiv_premises_stay_true_sam`. Per battery: core 12, scenario 7, matrix 8, facade 5, and each report
+says `bad=0`, `skipped=0`, `masked=0`, `restored=yes` with no `GAP` and no unexpected kill, while
+`batch_union_closes_the_row_sam` fails if a recorded verdict contradicts a table label. Two edits are worth
+the detail because a first pass got both wrong. `class table index granularity halved` is killed at the unit
+battery and the matrix but survives at the scenario, which is the reach asymmetry the three batteries exist
+to measure; the scenario's requests never consult the shifted index. `spill on the too-big request dropped`
+was a genuine blind spot, not an equivalence: deleting push's own `spill_hot()` passed the whole 425-test unit
+battery, because a too-big request that falls through to `allocate` has its hot slot flushed by the redundant
+spill inside `take_slot`/`whole` instead. `push_spills_a_too_big_hot_block_before_serving_a_cached_slot` closes
+it by serving the request from the cached-slot route, the only branch that returns without touching
+`take_slot`. The whole-tier bound is a shipped-profile equivalence rather than a gap: `FIB_DIAGNOSTIC == 0`
+makes `allocate`'s direct arm and push's tier arm coincide at `FIB_DIRECT_LIMIT` over the same parked list, so
+the edit changes which function answers, never the answer. Evidence files are timestamped per sweep
+(`evidence-sam/batch-<round>-YYYYMMDD-HHMMSS.txt`) and the pre-correction reports are kept alongside them
+under a `-PRE-` label, so a rerun never destroys the iteration it is checking.
 
 ## Quick start
 

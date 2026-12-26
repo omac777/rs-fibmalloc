@@ -9,8 +9,11 @@
 //!
 //! * `c01` is the measured ladder: every request below `FIB_UNIT` answers in the 32-byte class grid
 //!   (1 -> 32, 48 -> 64), the whole tier answers in page multiples (6144 -> 8192, 5000 -> 8192), and the
-//!   direct tier answers `FIB_DIRECT_LIMIT -> 364_544`. It is the cell the `reuse bound off by one` and
-//!   `rank index gains the diagnostic band` edits die in: both change reported lengths at one tier only.
+//!   direct tier answers `FIB_DIRECT_LIMIT -> 364_544`. Six of the row's fourteen edits die here, among them
+//!   `class table index granularity halved` (the shifted /32 grid moves a ladder rung) and
+//!   `small-tier bound widened to every size`. Note the whole-tier bound is *not* one of them: it survives here,
+//!   because with `FIB_DIAGNOSTIC == 0` a declined tier request falls through to `allocate`, whose direct arm
+//!   admits the same limit and drains the same parked list, so `364_544` is still the answer.
 //! * `c02` is the strict-overshoot census: measured 387 of 399 requests in `1..400` answer with a span
 //!   strictly larger than the request (the twelve that do not are the exact class capacities 32, 64, ..
 //!   .., 384). A grant truncated to the request, or a class index shifted by one, changes this count.
