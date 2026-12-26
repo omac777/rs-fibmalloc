@@ -336,10 +336,21 @@ fn c04a_realloc_of_a_wide_block_prices_the_clamp_not_the_alignment() {
     unsafe { Allocator::dealloc(q) };
 }
 
-/// p01. The premise behind the two `[equiv]` labels whose reason is that the crust already refuses what the shim
-/// guards refuse: a null pointer and a foreign one read as "not ours" before any entry-point arm is consulted. If
-/// this ever stops holding, `free null arm removed` and `usable-size null arm removed` become coverage gaps
-/// rather than equivalences, and this cell is what says so.
+/// p01. The premise behind row 12's one `[equiv]` label, `free null guard removed`
+/// (`fibmalloc-sam-tools/src/mutate_rounds_libc.rs`). The shim's `free` guards `if !p.is_null()` before
+/// calling `Allocator::dealloc`, and that guard is redundant only because the crust refuses a null pointer on
+/// its own: the `Allocator::dealloc(std::ptr::null_mut())` call below returns without faulting, without writing
+/// through anything, and without disturbing the live block (`usable(live) >= 64` after both refused releases).
+/// That is why removing the guard is a behaviour-preserving equivalence rather than a coverage gap - and the
+/// row-12 sweep confirms the child cannot tell the two apart (`free null guard removed` SURVIVED, labelled
+/// expected, in `evidence-sam/libc-abi-20261226-024806.txt`). If this ever stops holding, that label is a false
+/// green and this cell is what says so. The foreign-pointer half (`usable(foreign) == 0`, the foreign
+/// `dealloc`, the untouched `stack_slot`) is a different claim: it documents why a foreign `free`/`realloc` is
+/// *refused*, which is what lets §3/§5 of the child KILL other edits - it is not the premise for any
+/// equivalence, because those edits do not survive. (An earlier revision of this comment named `free null arm
+/// removed` and `usable-size null arm removed` as two equivalences p01 backed; neither name exists in any row
+/// table, so that was a false cross-reference. Row 7's `ABI entry null guard answers a page` is a plain, killed
+/// edit, not an equivalence. The only equivalence p01 serves is the one named here.)
 #[test]
 fn p01_the_crust_refuses_null_and_foreign_pointers_itself() {
     let mut stack_slot: u64 = 0;
