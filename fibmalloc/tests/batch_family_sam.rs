@@ -44,6 +44,14 @@ fn balloc_hands_back_the_whole_grant_not_the_request() {
     // asked for, and never less.
     assert!(c.len >= BATCH, "grant of {} is shorter than the {BATCH} asked for", c.len);
     unsafe { fibmalloc::retire_in(&mut arena, c.ptr) };
+    // The BATCH request above is a whole unit, so it is its own grant and cannot see a truncation. An
+    // off-grid request can: 1000 bytes is served by the next capacity up (1024), and the family must
+    // report the grant, never the shorter request. This is the committed witness for the facade round's
+    // `grant truncated to the request` edit (measured: clean 1024, mutant 1000).
+    let off = fibmalloc::balloc_in(&mut arena, 1000);
+    assert!(!off.ptr.is_null(), "the arena refused a 1000-byte batch request");
+    assert_eq!(off.len, 1024, "the grant is rounded up to the capacity, not truncated to the 1000 asked for");
+    unsafe { fibmalloc::retire_in(&mut arena, off.ptr) };
 }
 
 #[test]

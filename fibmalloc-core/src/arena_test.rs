@@ -10014,6 +10014,50 @@ fn containing_block_on_a_direct_region_tracks_live() {
 }
 
 #[test]
+fn push_spills_a_too_big_hot_block_before_serving_a_cached_slot() {
+    // Witness for the batch round's `spill on the too-big request dropped` edit at the *unit* battery.
+    //
+    // The naive fall-through does not prove this line: when a too-big request skips the hot arm it reaches
+    // `allocate`, and `take_slot`/`whole` each carry their own `if hot.available { spill_hot() }` flush, so
+    // deleting push's call is masked by that redundant flush. Measured: the whole 425-test unit battery
+    // passes with the call deleted, which is exactly the blind spot this test closes. The one route that
+    // returns without touching `take_slot` is the cached-slot arm, so the request is served from a
+    // pre-cached block (d) while the available hot slot is a *different* capacity (c). Only push's own
+    // [arena-push-8] call parks c in its magazine on that path; the mutant loses c.
+    let _s = serialise();
+    let mut a = Arena::new();
+    unsafe {
+        // d: a 256-byte block, parked into its own magazine by a DIRECT spill_hot so its capacity's
+        // magazine is non-empty without ever routing a request through push's hot arm.
+        let d = a.allocate(256);
+        let (_, _, drun) = whole_grant(&a.state, &d);
+        let dcap = usize::try_from((*drun).capacity).unwrap_or(0);
+        assert!(a.state.hot_pop(d.ptr), "arm d available");
+        a.state.spill_hot();
+        let md = usize::from(crate::runs::CLASSES_BY_SIZE[(dcap - 1) / 32].magazine);
+        assert!(!a.state.recent[md].empty(), "d is cached in its capacity's magazine");
+
+        // c: a 64-byte block, armed as the outstanding-then-available hot slot the request will displace.
+        let c = a.allocate(64);
+        let (_, _, crun) = whole_grant(&a.state, &c);
+        let ccap = usize::try_from((*crun).capacity).unwrap_or(0);
+        assert!(a.state.hot_pop(c.ptr), "arm c available");
+        let mc = usize::from(crate::runs::CLASSES_BY_SIZE[(ccap - 1) / 32].magazine);
+
+        // push(dcap): c cannot reuse for a dcap request, so [arena-push-8] must spill c; then the cached
+        // route at [arena-push-11] hands back d *without* calling take_slot, so no other flush runs.
+        let back = a.push(dcap);
+        assert_eq!(back.ptr, d.ptr, "the cached block is served without run selection");
+        assert!(!a.state.recent[mc].empty(), "push's [arena-push-8] spill parked c in its magazine");
+        assert_eq!(a.state.hot.ptr, back.ptr, "the served block became the new hot slot");
+        assert!(!a.state.hot.available, "adopted means outstanding, not available");
+
+        assert!(a.pop(back.ptr, back.len), "the served block releases");
+        drain_windows(&mut a.state);
+    }
+}
+
+#[test]
 fn push_reuses_the_hot_slot_then_spills_to_the_magazine() {
     let _s = serialise();
     let mut a = Arena::new();
