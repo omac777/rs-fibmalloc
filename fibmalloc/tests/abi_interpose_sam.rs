@@ -687,8 +687,10 @@ fn interposed_symbols_serve_a_real_process() {
     // console, not in the sweep report (the sweep keeps output only from runs that fail). §26 reports the
     // alignment it actually observed rather than asserting a value no oracle can decide, so that number has to
     // reach the record through here or it is an unmeasured claim wearing the language of a measurement.
-    for line in text.lines().filter(|l| l.starts_with("measured, not asserted:")) {
-        eprintln!("{line}");
+    for line in text.lines() {
+        if let Some(i) = line.find("measured, not asserted:") {
+            eprintln!("{}", &line[i..]);
+        }
     }
     if let Some(dir) = profile_dir() {
         let wrote = std::fs::read_dir(&dir)
