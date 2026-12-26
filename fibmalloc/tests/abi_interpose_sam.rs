@@ -682,6 +682,14 @@ fn interposed_symbols_serve_a_real_process() {
         out.status
     );
     assert!(text.contains("child saw"), "the child never ran its checks:\n{text}");
+    // Forward the child's reported measurements to this test's own output. The child is spawned with piped
+    // stdout and `wait_with_output` swallows it, so a line printed only there exists in no log: not on the
+    // console, not in the sweep report (the sweep keeps output only from runs that fail). §26 reports the
+    // alignment it actually observed rather than asserting a value no oracle can decide, so that number has to
+    // reach the record through here or it is an unmeasured claim wearing the language of a measurement.
+    for line in text.lines().filter(|l| l.starts_with("measured, not asserted:")) {
+        eprintln!("{line}");
+    }
     if let Some(dir) = profile_dir() {
         let wrote = std::fs::read_dir(&dir)
             .map(|entries| {
