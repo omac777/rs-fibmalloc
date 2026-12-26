@@ -69,11 +69,9 @@ Release-mode performance and release-mode profiling are out of scope for this po
 | 13 | batch allocate (`balloc`, `fetch`, `retire`) | ✓ | ✓ | ✓ | ✓ | **100** | `Arena::push` is the primitive; `balloc_in`/`fetch_in`/`retire_in` with a ten-test facade battery; level-0 `uc14_batch_scenario_sam.rs`, level-1 `uc14_batch_matrix_sam.rs` | - |
 
 Rows 1-9, 11, 12 and 13 are closed on committed sweeps. Row 10 is the only open row, and it is open on one
-scope decision (D3 in `../API-SPEC-sam.md`). The former row 14, hardening, is **descoped by owner ruling on
-2026-12-26** (D4): the port neither claims redzones, laundering, `mark_at`/`unmark_at` side metadata, nor
-`freeze_sheet` windows, and the table no longer scores their absence; it is not to be re-added. Also open are
-the half B cells on rows 11 and 12, which are open on registered gaps rather than on missing
-tests. Nothing in this sentence is free to drift: `closed_rows_match_the_table_and_the_evidence_sam`
+scope decision (D3 in `../API-SPEC-sam.md`). Also open are the half B cells on rows 11 and 12, which are open
+on registered gaps rather than on missing tests. Nothing in this sentence is free to drift:
+`closed_rows_match_the_table_and_the_evidence_sam`
 derives the closed set from the marks above and from the reports actually on disk, and fails if the
 named set disagrees.
 Rows 1-6 carry committed breadth evidence in `fibmalloc-sam-tools/evidence-sam/`: 137 sweeps over 94 distinct
