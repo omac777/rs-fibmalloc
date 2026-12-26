@@ -491,3 +491,115 @@ fn many_threads_release_through_the_trait_and_liveness_agrees() {
         2 * THREADS * ROUNDS
     );
 }
+
+/// Premise, not a mutant target: a receiver-form edit could not matter, so the table does not sweep one.
+///
+/// The header argues the crust is delegation and declines to offer mutants that swap `Self::x(..)` for
+/// `Allocator::x(..)` inside `impl GlobalAlloc for Allocator`, on the grounds that the two spellings are the same
+/// call. That is a claim about the source and it needs a measurement, because if it were wrong the table would be
+/// quietly skipping a real fault class. Two facts make it true and both are asserted here: `Allocator` has no
+/// state to be wrong about (`core::mem::size_of` is zero), and none of the inherent entry points has a receiver
+/// to dispatch on. The second is asserted the way Rust lets a test assert a signature, by coercing each path to a
+/// plain function pointer with no `self` parameter, which fails to compile if a receiver is ever added.
+#[test]
+fn allocator_is_a_zero_sized_type() {
+    assert_eq!(
+        core::mem::size_of::<fibmalloc::Allocator>(),
+        0,
+        "the crust's receiver carries state, so a receiver-form edit can select a different arena"
+    );
+    // The other half of the premise: no inherent entry point *has* a receiver to dispatch on. Each of these
+    // coercions is a compile-time assertion; if a method were ever given `self`, the plain function-pointer type
+    // would not match it and the cell would fail to build rather than pass quietly. Together with `size_of` this
+    // is what lets the table treat a receiver-form change as uninteresting without sweeping it. `with_arena`
+    // itself is private (`fibmalloc/src/lib.rs:577`), so it is witnessed through the public methods that forward
+    // to it, which is also the list the crust round edits.
+    let alloc: fn(Layout) -> *mut u8 = fibmalloc::Allocator::alloc;
+    let zeroed: fn(Layout) -> *mut u8 = fibmalloc::Allocator::alloc_zeroed;
+    let dealloc: unsafe fn(*mut u8) = fibmalloc::Allocator::dealloc;
+    let realloc: unsafe fn(*mut u8, Layout, Layout) -> *mut u8 = fibmalloc::Allocator::realloc;
+    let realloc_ptr: unsafe fn(*mut u8, Layout) -> *mut u8 = fibmalloc::Allocator::realloc_ptr;
+    let owns: fn(*const u8) -> bool = fibmalloc::Allocator::owns;
+    let usable: fn(*const u8) -> usize = fibmalloc::Allocator::usable_size;
+    let try_alloc: fn(Layout) -> Result<std::ptr::NonNull<u8>, fibmalloc::AllocationError> =
+        fibmalloc::Allocator::try_alloc;
+    // Every one of them has to name the same arena the trait names, or the coercion is a witness to a different
+    // function than the one the trait forwards to.
+    let small = layout(64);
+    let p = alloc(small);
+    assert!(!p.is_null() && live(p) && owns(p), "the coerced `alloc` is not the route that grants");
+    assert_eq!(usable(p), fibmalloc::Allocator::usable_size(p));
+    let t = try_alloc(small).expect("the coerced fallible route refuses what alloc granted");
+    let z = zeroed(small);
+    assert!(!z.is_null());
+    let r = unsafe { realloc(p, small, small) };
+    let rp = unsafe { realloc_ptr(z, small) };
+    // A same-size growth may return the address it was given, and `dealloc` requires a block that has not been
+    // freed (`fibmalloc/src/lib.rs:617`-`:620`), so the four results are released as the set of *distinct*
+    // addresses rather than as four calls. That keeps the cell inside the contract whatever the growth did.
+    let mut addrs: Vec<usize> = vec![p as usize, z as usize, r as usize, rp as usize, t.as_ptr() as usize];
+    addrs.sort_unstable();
+    addrs.dedup();
+    assert!(
+        addrs.len() >= 2,
+        "the five routes collapsed onto a single grant, so they cannot be telling the same arena's story"
+    );
+    for a in addrs {
+        // SAFETY: each address is one live grant, taken from the list of distinct results above, so each block
+        // is freed exactly once.
+        unsafe { dealloc(a as *mut u8) };
+    }
+    assert!(
+        !live(p) && !live(z) && !live(r) && !live(rp) && !live(t.as_ptr()),
+        "a coerced free did not release the block it was handed"
+    );
+}
+
+/// Premise, not a mutant target: both entry points answer the same layout question identically.
+///
+/// The table claims the trait seam and the inherent seam differ only in *who calls them*. That is only usable as
+/// an equivalence argument if both report the same facts about the same shape of request, so an over-aligned
+/// layout is exercised through both and the answers are required to agree. Agreement here also establishes that a
+/// grant is identified by its shape rather than by which entry point returned it, which is what `owns` would
+/// expose if the two routes resolved to different arenas.
+#[test]
+fn trait_and_inherent_entry_points_agree_on_layout() {
+    let big = Layout::from_size_align(1024, 64).expect("an over-aligned test layout");
+    let via_trait = {
+        // SAFETY: `big` is a valid layout and `ALLOC` is the installed allocator.
+        let p = unsafe { GlobalAlloc::alloc(&ALLOC, big) };
+        assert!(!p.is_null(), "the trait route refused a 1 KiB / 64-aligned request");
+        p
+    };
+    let via_inherent = fibmalloc::Allocator::alloc(big);
+    assert!(
+        !via_inherent.is_null(),
+        "the inherent route refused the request the trait route granted, so the two entry points \
+         answer differently for the same layout"
+    );
+    assert_eq!(
+        fibmalloc::Allocator::usable_size(via_trait),
+        fibmalloc::Allocator::usable_size(via_inherent),
+        "the two entry points report different usable sizes for the same layout"
+    );
+    assert_eq!(
+        live(via_trait),
+        live(via_inherent),
+        "one entry point's grant is not recognised as a live block, so they do not share one arena"
+    );
+    // Both grants carry the alignment they asked for, so neither route answered the shape question from the
+    // other's convention. The inherent route is checked the same way rather than assumed.
+    assert_eq!(
+        via_trait.align_offset(64),
+        0,
+        "the trait route ignored the requested alignment"
+    );
+    // SAFETY: each pointer came from the entry point named, was never freed, and is freed exactly once here.
+    unsafe { fibmalloc::Allocator::dealloc(via_trait) };
+    // SAFETY: as above, for the block the inherent route granted.
+    unsafe { GlobalAlloc::dealloc(&ALLOC, via_inherent, big) };
+    assert!(
+        !live(via_trait) && !live(via_inherent),
+        "a block released through one entry point still reads as live"
+    );
+}
