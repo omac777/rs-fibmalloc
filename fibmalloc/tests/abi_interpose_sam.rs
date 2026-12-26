@@ -1191,9 +1191,12 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     // Two things had to be measured before this assertion could be written as a witness for the gap named
     // "malloc invented an address for an illegal layout", and both change what it is worth.
     //
-    // First, the input. `usize::MAX` is over `Layout`'s own size limit, and `c_layout` answers with `None`
-    // there. `isize::MAX` is *not* over that limit, so it would exercise the grant-ceiling arm that §17 already
-    // covers instead of this one. `usize::MAX` is the input that separates the two arms.
+    // First, the input. Measured on this target: `Layout::from_size_align` accepts up to `0x7ffffffffffffff0` at
+    // alignment 16, so `usize::MAX` is over its size limit and `c_layout` answers `None` for it. That is the arm
+    // this mutant edits. It is a different arm from §17's: `isize::MAX - 19` (= `0x7fffffffffffffec`) is *inside*
+    // the layout limit, which is why that request reaches the arena and is refused there, and why `isize::MAX`
+    // itself would have been the wrong choice here - it is over the limit and would have tested this arm by
+    // accident while leaving §17's to itself.
     //
     // The mutant's shape is what makes this assertible at all. `c_layout(1)` is
     // `Layout::from_size_align(1, C_ALIGN)`, an infallible conversion, so the `unwrap` in the replacement never
@@ -1241,6 +1244,26 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     unsafe { std::ptr::write_bytes(rn as *mut u8, 0x77, 64) };
     assert_eq!(unsafe { *(rn as *const u8).add(63) }, 0x77, "realloc(NULL, 64) payload is not writable");
     unsafe { free(rn) };
+
+    // 21b. And the rule holds at zero, which is the only input that tests the branch rather than the outcome.
+    // Measured from the sweep: `realloc(NULL, 64)` with the ABI's null branch deleted still returns a live block,
+    // because the fall-through reaches `Allocator::realloc_ptr`, which has its *own* null-means-allocate arm at
+    // `fibmalloc/src/lib.rs:486`. Two independent implementations of the same C rule, so no non-zero size can
+    // tell the branch being present from the branch being absent.
+    //
+    // `realloc(NULL, 0)` can. Unmutated it delegates to `malloc(0)`, and §25 pins that as a usable block. Deleted,
+    // the call falls to the `size == 0` arm, which frees the null argument (a no-op) and returns null. So this is
+    // the input where the two routes disagree, and it is not chosen to suit the mutant: the port documents
+    // `realloc(null, n)` as allocating, as C requires, and §25 documents `malloc(0)` as a block. A null answer
+    // here is the two documented rules contradicting each other, which a caller reads as an allocation failure
+    // for a request the same library satisfies.
+    let r0 = realloc_i(core::ptr::null_mut(), 0);
+    assert!(
+        !r0.is_null(),
+        "realloc(NULL, 0) refused where malloc(0) delivers a block, so the null branch is not delegating to \
+         malloc for every size"
+    );
+    unsafe { free(r0) };
 
     // 22. A successful `realloc(p, 0)` reports nothing. The zero-size branch frees the block and answers null,
     // and the documentation states errno is *left alone* so a caller that checks errno after a null `realloc`
