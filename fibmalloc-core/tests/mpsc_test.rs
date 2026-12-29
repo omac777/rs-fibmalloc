@@ -353,11 +353,8 @@ fn smallest_legal_ring_is_two() {
 ///
 /// The address is built inside the thread, not passed in: `*mut u8` is not `Send`, which is the same fact that
 /// keeps the queue's payload type from being one, and `block` only indexes a `static`.
-fn push_from_other_thread<const N: usize>(
-    q: &MpscFreeQueue<N>,
-    idx: usize,
-    ran: &AtomicUsize,
-) -> Option<bool> {
+#[rustfmt::skip]
+fn push_from_other_thread<const N: usize>(q: &MpscFreeQueue<N>, idx: usize, ran: &AtomicUsize) -> Option<bool> {
     let (tx, rx) = std::sync::mpsc::channel::<bool>();
     std::thread::scope(|s| {
         s.spawn(move || {
