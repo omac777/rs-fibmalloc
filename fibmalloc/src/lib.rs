@@ -60,7 +60,9 @@ use fibmalloc_core::sync::{Guard, SpinLock};
 // Item-level re-exports for the types a facade caller has to name: the ones that appear in this crate's
 // signatures, plus the arena types the core docs use throughout. `Arena`, `ArenaState`, `Chunk`, `Gate`,
 // `SpinLock` and friends are reachable here so a consumer never has to depend on the core crate directly.
-pub use fibmalloc_core::arena::{Arena, ArenaState, Chunk, HintTable, HotSlot, RunHint};
+pub use fibmalloc_core::arena::{
+    Arena, ArenaState, Chunk, HintTable, HotSlot, RemoteFree, RunHint,
+};
 pub use fibmalloc_core::gate::{Exclusive, Gate, Owner};
 pub use fibmalloc_core::runs::{Direct, Run, Window};
 
@@ -803,6 +805,20 @@ impl Heap {
             .ok_or(AllocationError { layout: new })
     }
 
+    /// Create the cross-thread free handle for this heap.
+    ///
+    /// The handle is `Send + Sync` and borrows this heap; drop it before the heap is mutated or
+    /// dropped again. See [`RemoteFree`] and `Arena::remote_free_handle`.
+    #[must_use]
+    pub fn remote_free_handle(&self) -> RemoteFree<'_> {
+        self.arena.remote_free_handle()
+    }
+
+    /// Drain every block a foreign thread handed to this heap's inbox, returning the number dequeued.
+    pub fn reclaim_remote(&mut self) -> u32 {
+        self.arena.reclaim_remote()
+    }
+
     /// Always-copy resize, for a caller that would rather not depend on the grant being extendable in place.
     ///
     /// # Safety
@@ -938,10 +954,10 @@ pub fn fetch_in(arena: &mut Arena, size: usize) -> Chunk {
 ///
 /// 1. Upstream routes by owner: it looks the pointer up in the region directory, retires locally when the
 ///    arena owns it, and otherwise pushes the pointer into the owner's inbox for a foreign thread to
-///    retire ([facade-lib-retire-in-3]). The remote half is not ported, because `__remote_push` is not
-///    landed in this port and is deferred to U12. What this function does instead is the local half and
-///    nothing more, and an owner mismatch is a `false` answer rather than a cross-thread hand-off: core
-///    `release` refuses a region whose owner field names a different arena.
+///    retire ([facade-lib-retire-in-3]). The local half is what this function does; the cross-thread
+///    hand-off is reached through [`Arena::remote_free_handle`] / [`RemoteFree::free`], which pushes a
+///    pointer into this arena's inbox and is drained by the owner. An owner mismatch on `retire_in` is a
+///    `false` answer: core `release` refuses a region whose owner field names a different arena.
 /// 2. There is no overload taking a Chunk. Upstream's chunk forms of `retire` all carry an alignment and
 ///    reduce to the pointer form by taking `.ptr` and dropping `.len` ([facade-lib-retire-in-4]); a batch
 ///    span a caller holds from `balloc_in` retires the same way, through its `ptr`, because the extent is
@@ -1396,12 +1412,11 @@ mod tests {
         // preconditions), and MAX_RANK avoids the trim rule recomputing the flag off.
         let spare_base = unsafe {
             assert!(
-                heap.arena
-                    .state
-                    .prepare_window(config::FIB_UNITS, topology::MAX_RANK),
+                heap.arena.state.prepare_window(config::FIB_UNITS, topology::MAX_RANK),
                 "a full window to park",
             );
-            let mut head = heap.arena.state.windows.expect("prepare_window links what it published");
+            let mut head =
+                heap.arena.state.windows.expect("prepare_window links what it published");
             let w = head.as_mut();
             assert_eq!(
                 w.region.bytes,

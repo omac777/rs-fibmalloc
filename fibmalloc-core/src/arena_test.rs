@@ -14,7 +14,7 @@ use super::*;
 // The rest (size_of, align_of, NonNull, the config constants, Magazine, Window, Direct, MpscFreeQueue, Gate)
 // arrive through the glob, which picks up arena.rs's own `use` declarations.
 use crate::config::{FIB_HEAD, FIB_RZ, RUN_BATCH, RUN_SLOTS};
-use crate::runs::{BatchMagazine, CLASS_MAGAZINES, StackMagazine};
+use crate::runs::{BatchMagazine, StackMagazine, CLASS_MAGAZINES};
 use crate::test_lock::serialise;
 use crate::topology::RANK_COUNT;
 
@@ -4727,9 +4727,9 @@ fn vacate_slot_releases_the_run_when_another_already_represents_the_class() {
         (*r.as_ptr()).used = 1;
         (*r.as_ptr()).retired = 0;
         (*r.as_ptr()).listed = false; // release_run unlinks it; list_run must not be reached after
-        // A different run already owns class 1's vacant slot. Hold ONE sentinel (run_sentinel is
-        // `NonNull::dangling`, so two calls give different addresses); it only needs to compare
-        // non-equal to r, never to be dereferenced, because release_run_for releases `r`, not it.
+                                      // A different run already owns class 1's vacant slot. Hold ONE sentinel (run_sentinel is
+                                      // `NonNull::dangling`, so two calls give different addresses); it only needs to compare
+                                      // non-equal to r, never to be dereferenced, because release_run_for releases `r`, not it.
         let other = run_sentinel();
         st.vacant[1] = Some(other);
         let free_before = st.free_pages.load(Ordering::Relaxed);
@@ -5332,7 +5332,7 @@ fn expected_small(cls: usize) -> ExpectedSmall {
         prev_cls = cls_of;
     }
     let magazine = (mag - 1) as u8; // `result.count - 1` (`[c163]`)
-    // [arena_test-expected-small-2].
+                                    // [arena_test-expected-small-2].
     let stride = ((cls * 32 + FIB_HEAD + FIB_RZ + 31) / 32) * 32;
     let goal = if cls > 16 { 16 } else { 8 };
     let pages = ((stride * goal + FIB_UNIT - 1) / FIB_UNIT).min(SIZES[SIZES.len() - 1]);
@@ -10195,7 +10195,11 @@ fn push_reenters_the_gate_it_narrowed() {
 /// `push` performs at [arena_test-push-reenters-the-gate-i-2], clamped so a test can name the slot.
 fn rank_index(pages: usize) -> usize {
     let ri = usize::from(crate::topology::RANKS[pages]);
-    if ri < RANK_COUNT { ri } else { RANK_COUNT - 1 }
+    if ri < RANK_COUNT {
+        ri
+    } else {
+        RANK_COUNT - 1
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -11187,63 +11191,78 @@ fn push_zeroed_commits_the_whole_grant_not_just_the_request() {
     }
 }
 
-// ------------------------------------------------------------------------------------ U12 guard, row 10
+// ------------------------------------------------------------------------------------ U12 remote free, row 10
 //
-// `Arena::teardown` refuses to run on an inbox holding a foreign block, because upstream's `~__arena` opens
-// with `while ( __remote_drain() ) {}` and that drain is not ported. Two tests, not one, because the guard
-// was broken in the interesting way for a while: it asserted on `pending`, which `push` never writes, so it
-// was a guard that could not fire. A test that only shows the panic today would not have caught that, and a
-// test that only shows `pending` stays 0 would not show the panic either. Together they pin both halves of
-// the claim: the counter the guard reads moves on a push, and the counter it used to read does not.
+// `Arena::teardown` now opens with the upstream `__remote_drain` loop, so a queued foreign block is
+// returned to the arena before its windows are discarded. These unit tests pin the owner-side drain:
+// the counters move on a push, `pending` tracks the payload count, and teardown empties the queue.
 
 #[test]
-fn an_inbox_push_moves_the_queue_counters_but_not_pending() {
+fn an_inbox_push_moves_the_queue_counters_and_pending() {
     let _s = serialise();
     let mut a = Arena::new();
-    // A null grant, because `push` moves addresses and stores a null `ptr` without complaint
-    // ([mpsc-maybe-nonempty-2]) and nothing here dereferences or frees it: no mapping is needed, so the test
-    // exercises the queue counters without touching the allocator's hot paths at all.
+    // A null payload is stored without complaint and drained as a no-op release; no mapping is needed.
     assert!(a.state.inbox.push(core::ptr::null_mut(), 0), "an empty inbox accepts");
-    assert_eq!(
-        a.state.inbox.reserved(),
-        1,
-        "a push reserves a slot - this is the counter the new guard reads"
-    );
-    assert_eq!(
-        a.state.pending.load(Ordering::Relaxed),
-        0,
-        "`pending` is bumped by `__remote_push`, which is unported; an inbox push leaves it at 0, which is \
-         exactly why a guard on `pending` alone cannot see a queued block"
-    );
+    assert_eq!(a.state.inbox.reserved(), 1, "a push reserves a slot - the counter the drain reads");
+    // The direct queue push does not go through `RemoteFree::free`, so `pending` stays 0 here; the
+    // handle path tested in the UC-12 scenario is what bumps it.
+    assert_eq!(a.state.pending.load(Ordering::Relaxed), 0);
     // SAFETY: single-threaded owner, so this is the one consumer the queue's contract allows.
     while unsafe { a.state.inbox.pop() }.is_some() {}
     assert_eq!(
         // SAFETY: same consumer role as the `pop` loop just above.
         unsafe { a.state.inbox.consumed() },
         a.state.inbox.reserved(),
-        "a complete drain leaves the guard's equality holding, so the arena can drop"
+        "a complete drain leaves the counters equal, so the arena can drop"
     );
     a.teardown();
 }
 
 #[test]
-#[cfg(debug_assertions)]
-fn teardown_refuses_an_undrained_inbox() {
+fn teardown_drains_a_queued_remote_block() {
     let _s = serialise();
     let mut a = Arena::new();
-    assert!(a.state.inbox.push(core::ptr::null_mut(), 0), "an empty inbox accepts");
-    // `catch_unwind` rather than `should_panic` on purpose: the panic is raised inside teardown, and a
-    // `should_panic` that lets the value drop afterwards would run `Drop::drop` -> `teardown` again with the
-    // block still queued. A second panic while unwinding from the first is an abort, not a test failure, so
-    // the harness would report a crash instead of the guard working. Draining afterwards makes the drop clean.
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| a.teardown()));
-    let err = caught.expect_err("teardown on a non-empty inbox must not be silent");
-    let msg = err
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| err.downcast_ref::<&str>().map(|s| (*s).to_string()))
-        .unwrap_or_default();
-    assert!(msg.contains("undrained foreign free"), "guard fired with the wrong message: {msg}");
-    // SAFETY: owner thread, sole consumer, as above.
-    while unsafe { a.state.inbox.pop() }.is_some() {}
+    let c = a.push(128);
+    assert!(!c.ptr.is_null(), "the arena grants a block");
+    {
+        let h = a.remote_free_handle();
+        assert!(h.owns(c.ptr));
+        assert!(h.free(c.ptr, c.len), "the owner accepts a live block");
+        assert_eq!(h.pending(), 1);
+    }
+    // Teardown drains the inbox before discarding its windows, so there is nothing left pending.
+    a.teardown();
+    assert_eq!(a.state.pending.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        // SAFETY: owner thread is the sole consumer.
+        unsafe { a.state.inbox.consumed() },
+        a.state.inbox.reserved(),
+        "teardown consumed every inbox payload"
+    );
+}
+
+#[test]
+fn reclaim_remote_releases_the_block_and_clears_pending() {
+    let _s = serialise();
+    let mut a = Arena::new();
+    let c = a.push(128);
+    assert!(!c.ptr.is_null(), "the arena grants a block");
+    {
+        let h = a.remote_free_handle();
+        assert!(h.free(c.ptr, c.len));
+        assert_eq!(h.pending(), 1);
+    }
+    assert_eq!(a.reclaim_remote(), 1, "one queued payload was drained");
+    assert_eq!(
+        a.state.size_of_alloc(c.ptr as *const u8),
+        0,
+        "the drained block was released back to the arena"
+    );
+    assert_eq!(a.state.pending.load(Ordering::Relaxed), 0);
+    // SAFETY: owner thread, sole consumer.
+    assert_eq!(unsafe { a.state.inbox.consumed() }, a.state.inbox.reserved());
+    let again = a.push(128);
+    assert!(!again.ptr.is_null(), "the released block returns to circulation");
+    assert!(a.pop(again.ptr, again.len));
+    a.teardown();
 }

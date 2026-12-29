@@ -112,7 +112,7 @@ use crate::config::{
     RETAIN_BUDGET, SHEET_ALIGN, SUBTREE_RECLAIM, WINDOW_LIMIT,
 };
 use crate::gate::Gate;
-use crate::mpsc::MpscFreeQueue;
+use crate::mpsc::{MpscFreeQueue, Payload};
 use crate::region::Region;
 use crate::runs::{Deferred, Direct, Magazine, Run, Window};
 use crate::sync::SpinLock;
@@ -939,6 +939,16 @@ pub struct ArenaState {
     /// each alone on a line ([arena-metadata-101], [arena-metadata-101]), so the field is 64 * 64 + 128 = 4224 bytes.
     pub inbox: MpscFreeQueue<64>,
 
+    /// Bounded overflow ring for cross-thread frees when [`ArenaState::inbox`] is full.
+    ///
+    /// Upstream appends an intrusive `Deferred` node to a lock-protected overflow list. This port
+    /// has no per-allocation deferred node to borrow from a foreign thread, so the overflow is a
+    /// second 64-slot ring of the same queue type. It has the same producer/consumer contract, and
+    /// a foreign push beyond 128 outstanding blocks is refused with `false` (backpressure) rather
+    /// than lost. The two upstream list fields (`overflow_head`, `overflow_tail`) and
+    /// `overflow_lock` remain for layout parity and are not read by this bounded fallback.
+    pub overflow: MpscFreeQueue<64>,
+
     /// [arena-metadata-102] `micron::atomic_token<usize> pending{ 0 }`: deferred-free bookkeeping.
     ///
     /// `AtomicUsize`. `pending` is `fetch_add`-ed from `__remote_push` ([arena-metadata-103]) - a foreign thread
@@ -1019,6 +1029,7 @@ impl ArenaState {
             // ([arena-new-3]), and an array repeat needs either Copy or a const block.
             recent: [const { Magazine::new() }; crate::runs::CLASS_MAGAZINES],
             inbox: MpscFreeQueue::new(),
+            overflow: MpscFreeQueue::new(),
             pending: AtomicUsize::new(0),
             overflow_lock: SpinLock::new(),
             overflow_head: None,
@@ -6316,6 +6327,61 @@ pub unsafe fn direct_of(region: *const Region) -> *const Direct {
     region.cast::<u8>().wrapping_sub(offset_of!(Direct, region)).cast()
 }
 
+impl ArenaState {
+    /// One snapshot-drain pass over the inbox and the overflow ring: dequeue, then release every
+    /// block back to this arena. Returns the number of payloads dequeued.
+    ///
+    /// This is the owner side of the cross-thread free path. It resolves each pointer through
+    /// [`Self::release`] on the owner thread, which re-checks liveness and the region's owner; a
+    /// refused release is counted as dequeued (the slot was consumed) but changes no arena state.
+    fn drain_remote_pass(&mut self) -> u32 {
+        // One stack batch is enough for both 64-slot rings, so the drain allocates nothing and
+        // never needs the allocator recursively.
+        let mut batch = [Payload { ptr: core::ptr::null_mut(), size: 0 }; 128];
+        let mut n = 0usize;
+        // SAFETY: this is the owner thread and the only consumer of both queues; the closure does
+        // not re-enter either queue.
+        unsafe {
+            let _ = self.inbox.drain_snapshot(|p, s| {
+                if n < batch.len() {
+                    batch[n] = Payload { ptr: p, size: s };
+                    n += 1;
+                }
+            });
+            let _ = self.overflow.drain_snapshot(|p, s| {
+                if n < batch.len() {
+                    batch[n] = Payload { ptr: p, size: s };
+                    n += 1;
+                }
+            });
+        }
+        let mut dequeued = 0u32;
+        for payload in &batch[..n] {
+            let claimed = payload.size;
+            let _accepted = self.release(payload.ptr, claimed, false, None);
+            self.pending.fetch_sub(1, Ordering::Release);
+            dequeued += 1;
+        }
+        dequeued
+    }
+
+    /// Drain every block queued for this arena by foreign threads, returning the number dequeued.
+    ///
+    /// Passes repeat until both the inbox and the overflow ring are empty. Because the handle that
+    /// produced them borrows the arena, no producer can be live while this runs on the owner.
+    pub fn drain_remote(&mut self) -> u32 {
+        let mut total = 0u32;
+        loop {
+            let n = self.drain_remote_pass();
+            total += n;
+            if n == 0 {
+                break;
+            }
+        }
+        total
+    }
+}
+
 impl Default for ArenaState {
     fn default() -> Self {
         Self::new()
@@ -6370,12 +6436,70 @@ impl Default for ArenaState {
 ///
 /// Neither is implemented, and neither should be. The `NonNull` fields make the type `!Send` structurally,
 /// which is the type system enforcing the one-arena-per-thread rule that the gate exists to police at runtime.
+/// The cross-thread free path crosses threads through [`RemoteFree`] instead, a borrowed handle that can
+/// reach only the inbox, overflow ring and pending counter (D3).
 #[repr(C)]
 pub struct Arena {
     /// [arena-default-16].
     pub state: ArenaState,
     /// [arena-default-17].
     pub gate: Gate,
+}
+
+/// A `Send + Sync` handle that lets another thread hand a freed block to an arena's inbox.
+///
+/// Created by [`Arena::remote_free_handle`]. The handle reaches only the cross-thread fields of
+/// [`ArenaState`] (`inbox`, `overflow`, `pending`) and the read-only owner test; it never touches
+/// owner-gated state. The borrow lifetime `'a` ties it to the arena, so the arena cannot be
+/// mutated or dropped while the handle exists, which is what makes the `Send + Sync` impls sound.
+///
+/// This is the D3 contract for row 10: `Arena`, `ArenaState` and `Heap` stay single-owner
+/// (`!Send + !Sync`); only this handle and the queue it reaches cross a thread boundary.
+#[derive(Debug)]
+pub struct RemoteFree<'a> {
+    state: &'a ArenaState,
+}
+
+// SAFETY: `RemoteFree` only calls `ArenaState::present` (a read-only owner/region query over
+// global region metadata) and `push`/`reserved` on the two queues plus `pending`'s atomic ops.
+// None of those fields is owner-gated, and `'a` prevents the owner from mutating or dropping the
+// arena while the handle is alive.
+unsafe impl Send for RemoteFree<'_> {}
+// SAFETY: as above. `&RemoteFree` permits only `free`, `pending` and `owns`, all of which either
+// perform atomic-only queue pushes or take read-only region/owner tests.
+unsafe impl Sync for RemoteFree<'_> {}
+
+impl<'a> RemoteFree<'a> {
+    /// Whether `p` is a live block of this handle's arena.
+    #[must_use]
+    pub fn owns(&self, p: *const u8) -> bool {
+        self.state.present(p)
+    }
+
+    /// Offer a freed block to the owning arena.
+    ///
+    /// Returns `true` when the block was queued (in the inbox, or in the overflow ring if the inbox
+    /// is full) and `false` when it was refused: null, not a live block of this arena, or more than
+    /// 128 blocks already outstanding. `size` may be the grant extent or
+    /// [`REMOTE_TOMBSTONE_SIZE`] when the caller does not know it; the owner's release derives the
+    /// real extent from the arena's metadata either way.
+    pub fn free(&self, p: *mut u8, size: usize) -> bool {
+        if p.is_null() || !self.state.present(p) {
+            return false;
+        }
+        let claimed = if size == REMOTE_TOMBSTONE_SIZE { 0 } else { size };
+        let queued = self.state.inbox.push(p, claimed) || self.state.overflow.push(p, claimed);
+        if queued {
+            self.state.pending.fetch_add(1, Ordering::Release);
+        }
+        queued
+    }
+
+    /// Number of blocks queued by foreign threads and not yet drained, readable from any thread.
+    #[must_use]
+    pub fn pending(&self) -> usize {
+        self.state.pending.load(Ordering::Acquire)
+    }
 }
 
 impl Arena {
@@ -6603,6 +6727,21 @@ impl Arena {
         // above, so `c` is returned as granted. `!c.ptr` at [arena-allocate-13] only guards those hooks - redzone and header
         // writes, neither of which this profile enables - so it cannot change the result, and the empty chunk a
         // failed grant produced propagates out unchanged rather than being replaced by a second empty.
+    }
+
+    /// Create the cross-thread free handle for this arena. See [`RemoteFree`].
+    #[must_use]
+    pub fn remote_free_handle(&self) -> RemoteFree<'_> {
+        RemoteFree { state: &self.state }
+    }
+
+    /// Drain every block foreign threads queued in this arena's inbox or overflow ring.
+    ///
+    /// Opens the owner scope because each drained block goes back through [`ArenaState::release`].
+    /// Returns the number of payloads dequeued.
+    pub fn reclaim_remote(&mut self) -> u32 {
+        let _access = self.gate.acquire();
+        self.state.drain_remote()
     }
 
     /// Release the retained spare mapping under the owner gate, `__release_spare` ([arena-allocate-14]).
@@ -7398,15 +7537,11 @@ mod arena_test;
 ///
 /// Two differences from upstream, both deliberate, both checked rather than assumed:
 ///
-/// - **No remote drain.** The first statement of `~__arena()` is `while ( __remote_drain() ) {}`, which
-///   belongs to U12 and is not ported: `inbox` has no producer in this port - nothing outside its own tests
-///   and construction calls `push`, so nothing can have queued a foreign block. Upstream's `__remote_drain`
-///   reads `pending`, so that is one of the two guards here; the other is the inbox's own `reserved`/`consumed`
-///   pair, and it is the load-bearing one. `push`
-///   does not bump `pending` in this port (only the unported `__remote_push` would), so an assert on
-///   `pending` alone stays green while a block sits queued - which is a silent hole wearing a loud guard's
-///   clothes. With both, an arena dropped holding a foreign block panics instead of quietly leaking that
-///   block into a freed range.
+/// - **Remote drain first.** The first statement of `~__arena()` is `while ( __remote_drain() ) {}`;
+///   teardown calls `reclaim_remote()`, which drains the inbox and overflow ring and releases every
+///   queued block before any window is discarded. The debug assertions after the drain pin that both
+///   queues are consumed and `pending` is zero, so a dropped arena cannot silently leak a foreign block
+///   into a freed range.
 /// - **Descriptors are unmapped, not freed through the allocator.** `region::map` is anonymous `mmap`, and
 ///   the metadata mappings deliberately sit outside the VA reservation, so `region::unmap` (which guards
 ///   null and zero) is the matching release. Passing `size_of::<Window>()` matches upstream's
@@ -7429,19 +7564,16 @@ mod arena_test;
 impl Arena {
     /// Release every window, dedicated range, spare, standby, and idle descriptor this arena owns.
     pub fn teardown(&mut self) {
-        // U12 precondition, asserted so that landing `__remote_push` cannot silently widen the hole.
-        //
-        // Two checks, because one of them alone is blind. `pending` is what upstream's `__remote_drain`
-        // reads, but this port never writes it from `MpscFreeQueue::push`: the queue keeps its own counters
-        // and `pending` is bumped only by the unported `__remote_push` ([arena-metadata-103]). So a block
-        // sitting in the inbox leaves `pending` at 0, and an assert on `pending` alone passes exactly when
-        // it should fire. The queue's own counters are the observable signal here: `reserved` is a real
-        // atomic readable from any thread, and `consumed` is the consumer-role count.
+        // `~__arena()` opens with `while ( __remote_drain() ) {}`. Draining here returns every
+        // queued foreign block to the arena before its windows are discarded, so teardown never
+        // leaks a block that was handed over from another thread.
+        let _ = self.reclaim_remote();
+        // Both queues must be fully consumed after the drain. This keeps the counters as the
+        // observable signal even when a test pushed directly into a queue without `pending`.
         debug_assert_eq!(
             self.state.pending.load(Ordering::Relaxed),
             0,
-            "Arena::drop: a foreign free is recorded but __remote_drain is not ported (U12); \
-             drain the inbox before dropping this arena"
+            "Arena::drop: a foreign free is still pending after __remote_drain"
         );
         debug_assert_eq!(
             self.state.inbox.reserved(),
@@ -7450,8 +7582,13 @@ impl Arena {
             // which is the same obligation every other consumer-role call in this file states - so this is
             // that consumer, and the read is the documented cross-check from `mpsc::reserved`.
             unsafe { self.state.inbox.consumed() },
-            "Arena::drop: the inbox holds an undrained foreign free but __remote_drain is not ported \
-             (U12); drain the inbox before dropping this arena"
+            "Arena::drop: the inbox still holds an undrained foreign free after __remote_drain"
+        );
+        debug_assert_eq!(
+            self.state.overflow.reserved(),
+            // SAFETY: as for the inbox read above: owner thread, sole consumer.
+            unsafe { self.state.overflow.consumed() },
+            "Arena::drop: the overflow ring still holds an undrained foreign free after __remote_drain"
         );
 
         // [arena-default-14] `while ( windows ) discard_window(*windows);`. `discard_window` writes the head

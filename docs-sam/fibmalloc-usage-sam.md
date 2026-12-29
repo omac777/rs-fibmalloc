@@ -39,8 +39,19 @@ if !chunk.ptr.is_null() {
 
 Resizing (`arena.resize(p, new_len, keep)`): grows by taking a fresh grant and copying `min(keep, old, new)`
 bytes, and shrinks in place (same pointer, contents intact). A foreign or dead pointer returns null and is
-left alone. Freeing from a *different* thread than the allocating arena does not work yet - the inbox exists
-as a field but no path drains it, so cross-thread free is refused rather than silently miscounted.
+left alone. To free from a *different* thread than the allocating arena, take a producer handle:
+
+```rust
+let remote = arena.remote_free_handle();   // RemoteFree<'a>: Send + Sync, borrows the arena
+// On another thread: accepts only live blocks of this arena; false for null/foreign/full.
+assert!(remote.free(ptr, len));
+// Back on the owner: releases queued blocks and returns how many were drained.
+let n = arena.reclaim_remote();            // Heap::reclaim_remote() is the same route
+```
+
+The producer queues into a bounded `MpscFreeQueue<64>` inbox with a second `MpscFreeQueue<64>` overflow ring
+(at most 128 outstanding blocks; a further push returns `false`). `Arena::teardown` drains the remote path
+first, so dropping the arena releases queued blocks before unmapping.
 
 An arena hands its memory back when it goes out of scope: `Arena` implements `Drop`, which calls
 `Arena::teardown` (windows, dedicated ranges, spare, standby, and idle descriptors). Explicit
@@ -54,7 +65,7 @@ An arena hands its memory back when it goes out of scope: `Arena` implements `Dr
 | `#[global_allocator]` for a Rust program | works: `Allocator` implements `GlobalAlloc` (`alloc`, `dealloc`, `realloc`, `alloc_zeroed`) and an installed-for-real test proves the process routes through it. The threading contract is a single process-wide arena behind a lock, not per-thread arenas. |
 | `calloc` / `aligned_alloc` / `realloc` as free functions | all 13 are exported: `malloc`, `calloc`, `realloc`, `free`, `cfree`, the alignment five (`aligned_alloc`, `memalign`, `valloc`, `pvalloc`, `posix_memalign`), `malloc_usable_size`, `malloc_trim`, `mallopt`. Validation is per-entry, not blanket: the alignment family rejects non-power-of-two alignments (`aligned_alloc` also rejects a size that is not a multiple), `calloc` rejects an overflowing multiply, `posix_memalign` returns `EINVAL` below pointer alignment. Two entries are deliberately *not* full implementations of their C semantics: `malloc_trim` releases spare pages only, and `mallopt` returns 0 for every option because the port has no runtime tunables (the topology is compile-time). The Rust spellings are `Allocator::*` and `Heap::*`. |
 | returning an arena's memory to the OS | works at `Arena` level (`Arena::teardown`, and `impl Drop for Arena` calling it on scope exit; `fibmalloc` re-exports `Arena`, so this is reachable from the facade). A `Heap` hands its memory back the same way, through its `arena: Arena` field - there is no separate `impl Drop for Heap`. As a free function `malloc_trim` releases *spare* pages only (it calls `Allocator::release_spare`) - it is not a teardown, and it cannot unmap the reservation of a live arena. |
-| multithreaded arenas | the type is `!Send + !Sync` structurally, which is protection by absence, not a design; cross-thread *free* still has no advertised entry (dashboard row 10). |
+| multithreaded arenas | `Arena`, `ArenaState`, and `Heap` are `!Send + !Sync` (single-owner); cross-thread *free* goes through `RemoteFree<'a>` (`Send + Sync`) obtained from `Arena::remote_free_handle`, with the owner draining through `Arena::reclaim_remote`/`Heap::reclaim_remote` or teardown (dashboard row 10, D3). `Allocator` is `Send + Sync` through the process-wide lock. |
 
 ## Where the examples come from
 

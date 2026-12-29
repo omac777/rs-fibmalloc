@@ -58,6 +58,7 @@ fn fifo_order_survives_repeated_wraparound() {
     let mut seen = vec![];
     let mut next = 4usize;
     let target = 44usize;
+    let mut stalls = 0u32;
     while next < target {
         let accepted = q.push(block(next), next);
         // `reserved == next` at the top of each iteration, so a rejection must mean the ring holds exactly
@@ -70,6 +71,13 @@ fn fifo_order_survives_repeated_wraparound() {
         );
         if accepted {
             next += 1;
+            stalls = 0;
+        } else {
+            stalls += 1;
+            assert!(
+                stalls < 1024,
+                "push stayed refused while a drain made no progress: the consumer stopped early"
+            );
         }
         // SAFETY: single-threaded, consumer role holds.
         unsafe {
@@ -152,6 +160,7 @@ fn ready_at_only_reports_published_positions() {
     unsafe {
         assert!(q.ready_at(0), "position 0 published");
         assert!(!q.ready_at(1), "position 1 not published");
+        assert!(q.maybe_nonempty(), "one published block at the cursor makes the inbox non-empty");
     }
     assert!(q.push(block(1), 2));
     // SAFETY: single-threaded consumer.
@@ -316,6 +325,11 @@ fn smallest_legal_ring_is_two() {
     assert!(q.push(block(0), 1));
     assert!(q.push(block(1), 2));
     assert!(!q.push(block(2), 3));
+    // The one-slot ring is the illegal shape the constructor bound exists for. With N == 1 the
+    // mask is 0 and full is indistinguishable from empty; `new` must refuse it before any push can
+    // use it. Measured directly rather than inferred from the N == 2 shape.
+    let one_slot = std::panic::catch_unwind(|| MpscFreeQueue::<1>::new());
+    assert!(one_slot.is_err(), "a one-slot ring must be rejected at construction");
     // SAFETY: single-threaded consumer.
     unsafe {
         assert_eq!(q.drain(|_p, _s| ()), 2);
@@ -339,10 +353,15 @@ fn smallest_legal_ring_is_two() {
 ///
 /// The address is built inside the thread, not passed in: `*mut u8` is not `Send`, which is the same fact that
 /// keeps the queue's payload type from being one, and `block` only indexes a `static`.
-fn push_from_other_thread<const N: usize>(q: &MpscFreeQueue<N>, idx: usize) -> Option<bool> {
+fn push_from_other_thread<const N: usize>(
+    q: &MpscFreeQueue<N>,
+    idx: usize,
+    ran: &AtomicUsize,
+) -> Option<bool> {
     let (tx, rx) = std::sync::mpsc::channel::<bool>();
     std::thread::scope(|s| {
         s.spawn(move || {
+            ran.fetch_add(1, Ordering::Relaxed);
             let _ = tx.send(q.push(block(idx), idx * 10));
         });
         rx.recv_timeout(std::time::Duration::from_secs(10)).ok()
@@ -373,15 +392,21 @@ fn a_foreign_push_claims_the_slot_a_full_lap_wraps_to() {
     assert_eq!(unsafe { q.drain(|_p, _s| ()) }, 2, "made room for two");
     assert_eq!(q.reserved(), 6, "head 4, tail 6: two free slots");
     // Positions 6 and 7 claim slots 2 and 3, i.e. the wrap, and both come from the other thread.
+    let ran = AtomicUsize::new(0);
     assert_eq!(
-        push_from_other_thread(&q, 6),
+        push_from_other_thread(&q, 6, &ran),
         Some(true),
         "a wrapped foreign claim must be accepted"
     );
     assert_eq!(
-        push_from_other_thread(&q, 7),
+        push_from_other_thread(&q, 7, &ran),
         Some(true),
         "the second wrapped claim must be accepted too"
+    );
+    assert_eq!(
+        ran.load(Ordering::Relaxed),
+        2,
+        "each foreign push must have run on the spawned thread, not the caller's"
     );
     assert_eq!(q.reserved(), 8);
     // SAFETY: single-threaded consumer; both producers have finished.
@@ -406,11 +431,13 @@ fn a_push_onto_a_full_ring_refuses_without_reserving_and_the_owner_can_drain() {
     // callable from anywhere while `drain` is not.
     let q = MpscFreeQueue::<2>::new();
     assert!(q.push(block(0), 1));
-    let accepted = push_from_other_thread(&q, 1);
+    let ran = AtomicUsize::new(0);
+    let accepted = push_from_other_thread(&q, 1, &ran);
     assert_eq!(accepted, Some(true), "one slot was free");
     assert_eq!(q.reserved(), 2);
-    let refused = push_from_other_thread(&q, 2);
+    let refused = push_from_other_thread(&q, 2, &ran);
     assert_eq!(refused, Some(false), "a full ring must refuse");
+    assert_eq!(ran.load(Ordering::Relaxed), 2, "both pushes ran on the spawned thread");
     assert_eq!(q.reserved(), 2, "a refused push must not take a reservation");
     // The refusal must have left the tags alone: two pops and nothing more.
     // SAFETY: single-threaded consumer; the producers have finished.
