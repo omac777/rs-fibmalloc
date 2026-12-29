@@ -195,7 +195,10 @@ fn a_dropped_vec_stops_being_live_and_a_grown_one_releases_what_it_replaced() {
     drop(w);
     assert!(!live(grown), "the grown Vec's buffer was never released");
     if moved {
-        assert!(!live(old), "a growth that moved the block left the original live, so every such growth leaks");
+        assert!(
+            !live(old),
+            "a growth that moved the block left the original live, so every such growth leaks"
+        );
     }
     assert!(extent >= SIZE, "the first extent read {extent} for a {SIZE} byte request");
 }
@@ -266,14 +269,18 @@ fn foreign_and_ignored_pointers_do_not_disturb_what_is_live() {
     unsafe {
         GlobalAlloc::dealloc(&ALLOC, core::ptr::null_mut(), layout(SIZE));
         GlobalAlloc::dealloc(&ALLOC, d, zero);
-        GlobalAlloc::dealloc(&ALLOC, core::ptr::from_ref(&stack).cast::<u8>().cast_mut(), layout(SIZE));
+        GlobalAlloc::dealloc(
+            &ALLOC,
+            core::ptr::from_ref(&stack).cast::<u8>().cast_mut(),
+            layout(SIZE),
+        );
     };
-    assert!(
-        live(held) && live(other),
-        "an ignored free released a block it was not given"
-    );
+    assert!(live(held) && live(other), "an ignored free released a block it was not given");
     assert!(intact(held, SIZE) && intact(other, SIZE * 2), "an ignored free corrupted live memory");
-    assert!(!live(core::ptr::from_ref(&stack).cast::<u8>()), "a stack address reads as arena memory");
+    assert!(
+        !live(core::ptr::from_ref(&stack).cast::<u8>()),
+        "a stack address reads as arena memory"
+    );
     // SAFETY: both blocks are live and freed exactly once.
     unsafe {
         GlobalAlloc::dealloc(&ALLOC, held, layout(SIZE));
@@ -320,7 +327,8 @@ fn a_recycled_grant_comes_back_cleared_through_the_trait() {
         if dirtied.contains(&(p as usize)) {
             recycled += 1;
         }
-        let nonzero = unsafe { core::slice::from_raw_parts(p, room) }.iter().filter(|&&b| b != 0).count();
+        let nonzero =
+            unsafe { core::slice::from_raw_parts(p, room) }.iter().filter(|&&b| b != 0).count();
         assert_eq!(
             nonzero, 0,
             "alloc_zeroed returned grant {i} with {nonzero} non-zero bytes in {room} usable, so the clearing was \
@@ -352,28 +360,40 @@ fn the_fallible_wrappers_answer_and_report_a_refused_layout() {
     let err = fibmalloc::Allocator::try_alloc(huge).expect_err("an impossible size was granted");
     assert_eq!(err.layout, huge, "the refusal lost the layout it was asked for");
     assert!(err.is_oom(), "a refusal that can never succeed was reported as retryable");
-    assert!(fibmalloc::Allocator::alloc(huge).is_null(), "the infallible entry invented a block for an \
-        impossible size");
-    let err = fibmalloc::Allocator::try_alloc_zeroed(huge).expect_err("an impossible zeroed size was granted");
-    assert_eq!(err.layout, huge, "the zeroed refusal reported a different layout than it was given");
+    assert!(
+        fibmalloc::Allocator::alloc(huge).is_null(),
+        "the infallible entry invented a block for an \
+        impossible size"
+    );
+    let err = fibmalloc::Allocator::try_alloc_zeroed(huge)
+        .expect_err("an impossible zeroed size was granted");
+    assert_eq!(
+        err.layout, huge,
+        "the zeroed refusal reported a different layout than it was given"
+    );
 
     // A zero-size request is granted, and its dangling result must be freeable and must not read as a block.
-    let z = fibmalloc::Allocator::try_alloc_zeroed(layout(0)).expect("a zero-size request was refused");
-    assert_eq!(fibmalloc::Allocator::usable_size(z.as_ptr()), 0, "the zero-size grant reports an extent");
+    let z =
+        fibmalloc::Allocator::try_alloc_zeroed(layout(0)).expect("a zero-size request was refused");
+    assert_eq!(
+        fibmalloc::Allocator::usable_size(z.as_ptr()),
+        0,
+        "the zero-size grant reports an extent"
+    );
     // SAFETY: `z` is the dangling pointer a zero-size request returns, which `dealloc` accepts and ignores.
     unsafe { fibmalloc::Allocator::dealloc(z.as_ptr()) };
     assert!(!live(z.as_ptr()), "the arena claims the dangling pointer after it was freed");
 
     // The success path, with a payload that has to survive the move.
-    let small = fibmalloc::Allocator::try_alloc(layout(SIZE)).expect("the arena refused a small request");
+    let small =
+        fibmalloc::Allocator::try_alloc(layout(SIZE)).expect("the arena refused a small request");
     fill(small.as_ptr(), SIZE);
     // SAFETY: `small` is live, unfreed, and was granted for exactly `layout(SIZE)`.
-    let grown = unsafe { fibmalloc::Allocator::try_realloc(small.as_ptr(), layout(SIZE), layout(SIZE * 6)) }
-        .expect("the arena refused to grow a live block");
-    assert!(
-        intact(grown.as_ptr(), SIZE),
-        "the fallible growth did not carry the payload across"
-    );
+    let grown = unsafe {
+        fibmalloc::Allocator::try_realloc(small.as_ptr(), layout(SIZE), layout(SIZE * 6))
+    }
+    .expect("the arena refused to grow a live block");
+    assert!(intact(grown.as_ptr(), SIZE), "the fallible growth did not carry the payload across");
     assert!(
         fibmalloc::Allocator::usable_size(grown.as_ptr()) >= SIZE * 6,
         "the fallible growth did not resize the grant"
@@ -392,7 +412,10 @@ fn the_fallible_wrappers_answer_and_report_a_refused_layout() {
     // SAFETY: `doomed` is live and was granted for exactly `layout(SIZE)`.
     let refused = unsafe { fibmalloc::Allocator::try_realloc(doomed, layout(SIZE), huge) }
         .expect_err("an impossible growth was granted");
-    assert_eq!(refused.layout, huge, "the growth refusal reported a different layout than it was given");
+    assert_eq!(
+        refused.layout, huge,
+        "the growth refusal reported a different layout than it was given"
+    );
     assert!(live(doomed), "a refused growth released the block it failed to grow");
     // SAFETY: `doomed` was never released by the refusal, so it is still ours to free.
     unsafe { fibmalloc::Allocator::dealloc(doomed) };
@@ -417,18 +440,27 @@ fn one_arena_answers_for_the_whole_process() {
         fill(b.as_mut_ptr(), b.len());
         // Byte 1, not byte 0: the fill pattern is zero at index 0 by construction, so comparing the first byte
         // against it would prove nothing. `fill` gives index 1 the value `1 * 7 + 1 % 251`.
-        assert_eq!(b[1], 8, "a noise buffer did not hold the pattern written through the global allocator");
+        assert_eq!(
+            b[1], 8,
+            "a noise buffer did not hold the pattern written through the global allocator"
+        );
     }
     fibmalloc::Allocator::release_spare();
     assert!(live(keep), "release_spare reclaimed a block that was still live");
     assert!(intact(keep, SIZE), "release_spare corrupted a live block");
     for (i, b) in noise.iter().enumerate() {
         assert!(intact(b.as_ptr(), b.len()), "noise buffer {i} did not survive release_spare");
-        assert!(live(noise_ptrs[i]), "the buffer at {i} stopped being arena memory across release_spare");
+        assert!(
+            live(noise_ptrs[i]),
+            "the buffer at {i} stopped being arena memory across release_spare"
+        );
     }
     let first = noise_ptrs[0];
     drop(noise);
-    assert!(!live(first), "a dropped Vec's buffer was not released, so std's route bypasses the arena");
+    assert!(
+        !live(first),
+        "a dropped Vec's buffer was not released, so std's route bypasses the arena"
+    );
     // SAFETY: `keep` is live, owned here, and freed once.
     unsafe { GlobalAlloc::dealloc(&ALLOC, keep, layout(SIZE)) };
     assert!(!live(keep), "the block that survived release_spare could not be freed afterwards");
@@ -486,7 +518,8 @@ fn many_threads_release_through_the_trait_and_liveness_agrees() {
     assert_eq!(corrupt.load(Ordering::Relaxed), 0, "a block changed while it was held");
     let leaked_count = leaked.load(Ordering::Relaxed);
     assert_eq!(
-        leaked_count, 0,
+        leaked_count,
+        0,
         "{leaked_count} of {} blocks still read as live after a trait free",
         2 * THREADS * ROUNDS
     );
@@ -537,7 +570,8 @@ fn allocator_is_a_zero_sized_type() {
     // A same-size growth may return the address it was given, and `dealloc` requires a block that has not been
     // freed (`fibmalloc/src/lib.rs:617`-`:620`), so the four results are released as the set of *distinct*
     // addresses rather than as four calls. That keeps the cell inside the contract whatever the growth did.
-    let mut addrs: Vec<usize> = vec![p as usize, z as usize, r as usize, rp as usize, t.as_ptr() as usize];
+    let mut addrs: Vec<usize> =
+        vec![p as usize, z as usize, r as usize, rp as usize, t.as_ptr() as usize];
     addrs.sort_unstable();
     addrs.dedup();
     assert!(
@@ -589,11 +623,7 @@ fn trait_and_inherent_entry_points_agree_on_layout() {
     );
     // Both grants carry the alignment they asked for, so neither route answered the shape question from the
     // other's convention. The inherent route is checked the same way rather than assumed.
-    assert_eq!(
-        via_trait.align_offset(64),
-        0,
-        "the trait route ignored the requested alignment"
-    );
+    assert_eq!(via_trait.align_offset(64), 0, "the trait route ignored the requested alignment");
     // SAFETY: each pointer came from the entry point named, was never freed, and is freed exactly once here.
     unsafe { fibmalloc::Allocator::dealloc(via_trait) };
     // SAFETY: as above, for the block the inherent route granted.
@@ -641,6 +671,33 @@ fn growing_through_the_trait_carries_the_alignment_too() {
 
 /// The process arena's own bookkeeping must survive the call that reads it.
 ///
+/// A free of a pointer the arena cannot own must not allocate. The `fa_dealloc` edit that takes an 8-byte
+/// grant before releasing the caller's block leaks that grant on every call; calling it with null in a tight
+/// loop makes the leak big enough to move the process arena's public counters, while the original does no
+/// work and leaves both counters unchanged. This is run from the inherent round, whose filters select this
+/// binary only, and the loop calls no Rust allocation itself, so the process-global counters cannot move for
+/// any other reason between the two reads.
+#[test]
+fn null_frees_do_not_let_the_arena_allocate() {
+    let before_usage = fibmalloc::Allocator::total_usage();
+    let before_buffer = fibmalloc::Allocator::available_buffer();
+    for _ in 0..2_000_000 {
+        // SAFETY: null is explicitly accepted and ignored by `Allocator::dealloc`.
+        unsafe { fibmalloc::Allocator::dealloc(core::ptr::null_mut()) };
+    }
+    let after_usage = fibmalloc::Allocator::total_usage();
+    let after_buffer = fibmalloc::Allocator::available_buffer();
+    assert_eq!(
+        after_usage, before_usage,
+        "frees of null changed total_usage from {before_usage} to {after_usage}, so ignored frees allocate"
+    );
+    assert_eq!(
+        after_buffer, before_buffer,
+        "frees of null changed available_buffer from {before_buffer} to {after_buffer}, so ignored frees \
+         allocate"
+    );
+}
+
 /// `with_arena` builds the global arena once, guarded by `built` (`fibmalloc/src/lib.rs:577`-`:590`). An edit
 /// that takes the build branch on every call keeps the arena at the *same address*, so it is invisible to every
 /// pointer-identity oracle: the region directory is process-global and keyed on that address, so `owns` and
@@ -719,7 +776,8 @@ fn the_fallible_zeroing_wrapper_clears_a_recycled_grant() {
         if dirtied.contains(&(p as usize)) {
             recycled += 1;
         }
-        let nonzero = unsafe { core::slice::from_raw_parts(p, room) }.iter().filter(|&&b| b != 0).count();
+        let nonzero =
+            unsafe { core::slice::from_raw_parts(p, room) }.iter().filter(|&&b| b != 0).count();
         assert_eq!(
             nonzero, 0,
             "try_alloc_zeroed returned grant {i} with {nonzero} non-zero bytes in {room} usable, so the fallible \
@@ -753,7 +811,10 @@ fn the_pointer_only_grow_moves_a_payload_it_cannot_hold() {
     fill(p, SIZE);
     // SAFETY: `p` is live and owned here.
     let grown = unsafe {
-        fibmalloc::Allocator::realloc_ptr(p, Layout::from_size_align(SIZE * 2, 8).expect("a growth layout"))
+        fibmalloc::Allocator::realloc_ptr(
+            p,
+            Layout::from_size_align(SIZE * 2, 8).expect("a growth layout"),
+        )
     };
     assert!(!grown.is_null(), "realloc_ptr refused a growth the arena can serve");
     assert!(
@@ -763,7 +824,10 @@ fn the_pointer_only_grow_moves_a_payload_it_cannot_hold() {
         SIZE * 2
     );
     assert!(intact(grown, SIZE), "the first {SIZE} bytes did not survive the pointer-only grow");
-    assert_ne!(grown, p, "the grow answered with the old pointer, which cannot hold twice its payload");
+    assert_ne!(
+        grown, p,
+        "the grow answered with the old pointer, which cannot hold twice its payload"
+    );
     // SAFETY: `grown` is the live block, and `p` was released or absorbed by the grow.
     unsafe { fibmalloc::Allocator::dealloc(grown) };
     assert!(!live(grown), "the grown block is still live after being released");
@@ -790,7 +854,10 @@ fn the_pointer_only_grow_moves_a_payload_it_cannot_hold() {
     // Null is a request to allocate, which is what a C `realloc(NULL, n)` means.
     // SAFETY: a null pointer is explicitly allowed here.
     let fresh = unsafe { fibmalloc::Allocator::realloc_ptr(core::ptr::null_mut(), layout(SIZE)) };
-    assert!(!fresh.is_null(), "realloc_ptr answered a null request with null instead of allocating");
+    assert!(
+        !fresh.is_null(),
+        "realloc_ptr answered a null request with null instead of allocating"
+    );
     fill(fresh, SIZE);
     assert!(intact(fresh, SIZE), "the block granted for a null request does not hold its payload");
     // SAFETY: `fresh` is live and owned here.

@@ -1252,7 +1252,11 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
         "realloc(NULL, 64) gave a block shorter than the request"
     );
     unsafe { std::ptr::write_bytes(rn as *mut u8, 0x77, 64) };
-    assert_eq!(unsafe { *(rn as *const u8).add(63) }, 0x77, "realloc(NULL, 64) payload is not writable");
+    assert_eq!(
+        unsafe { *(rn as *const u8).add(63) },
+        0x77,
+        "realloc(NULL, 64) payload is not writable"
+    );
     unsafe { free(rn) };
 
     // 21b. And the rule holds at zero, which is the only input that tests the branch rather than the outcome.
@@ -1348,37 +1352,48 @@ fn abi_child_body_refuses_what_it_cannot_prove() {
     );
     unsafe { free(z1) };
 
-    // 26. The alignment-preservation ceiling, measured rather than asserted.
+    // 26. The alignment-preservation ceiling, asserted.
     //
-    // The gap "preserved_align clamp dropped" has no value oracle, and this section is the measurement that
-    // shows why rather than a probe that quietly fails to be one. `preserved_align` clamps the alignment a
-    // `realloc` will preserve into `[C_ALIGN, ALIGN_PRESERVE_MAX]`. Dropping the upper end changes the layout
-    // passed to the facade, and the facade places the payload at `round_up(grant + TAG_SIZE, align)` with the
-    // grant sized `size + TAG_SIZE + align`, so the payload's low bits depend on where in the arena the grant
-    // landed - which a caller cannot control. §14 asserts `rewiden % 64 == 0` on a 64-byte block, which the
-    // clamp cannot break in either direction, and that is why the gap register calls §14 clamp-invariant. An
-    // assertion keyed to the ceiling itself would be a claim about where the grant happened to land, not about
-    // the clamp: a growth past it forces a fresh grant, so any residue past the requested alignment is luck.
-    //
-    // So: grow a widely aligned block past the ceiling and report the answer. This asserts nothing about the
-    // residue on purpose. What it earns is the distribution. It does not reach a log by itself: the parent pipes
-    // the child's stdout into a string it only asserts over, and the sweep keeps output only from runs that fail.
-    // So the parent forwards this line (see the loop above) and the row-12 evidence writer records it under
-    // `measure`, which is the measurement a future claim about this arm has to be checked against.
-    let mut tall: *mut core::ffi::c_void = core::ptr::null_mut();
-    assert_eq!(
-        unsafe { posix_memalign(&mut tall, 4096, 64) },
-        0,
-        "posix_memalign(4096, 64) was refused"
-    );
-    let rt = realloc_i(tall, 65536);
-    assert!(!rt.is_null(), "realloc of a page-aligned block was refused");
-    let mask = rt as usize & (rt as usize).wrapping_neg();
+    // `preserved_align` clamps the alignment a `realloc` preserves into `[C_ALIGN, ALIGN_PRESERVE_MAX]`
+    // (4096). Dropping the upper clamp makes a block with a wider alignment preserve that wider alignment on
+    // the fresh grant; keeping it clamps the fresh grant to 4096. Allocate a set of 64 KiB-aligned blocks and
+    // grow each past the ceiling in one `realloc`, so each answer is a fresh grant rather than an in-place
+    // shrink/grow. At least one result must carry a lowbit below 64 KiB: the original clamps the preserved
+    // alignment to the ceiling and the fresh grant is laid out at page alignment, while the mutant asks the
+    // facade for a 64 KiB-aligned fresh grant and therefore answers a pointer aligned to 64 KiB every time.
+    let mut misaligned = 0usize;
+    let mut lowbits = Vec::new();
+    for i in 0..8u8 {
+        let mut tall: *mut core::ffi::c_void = core::ptr::null_mut();
+        assert_eq!(
+            unsafe { posix_memalign(&mut tall, 65536, 64) },
+            0,
+            "posix_memalign(65536, 64) was refused"
+        );
+        unsafe { std::ptr::write_bytes(tall as *mut u8, i, 64) };
+        let rt = realloc_i(tall, 1 << 20);
+        assert!(!rt.is_null(), "realloc of a 64 KiB-aligned block was refused");
+        assert_eq!(
+            unsafe { *(rt as *const u8) },
+            i,
+            "realloc of a 64 KiB-aligned block lost the first payload byte"
+        );
+        let mask = rt as usize & (rt as usize).wrapping_neg();
+        lowbits.push(mask);
+        if (rt as usize) % 65536 != 0 {
+            misaligned += 1;
+        }
+        unsafe { free(rt) };
+    }
     println!(
-        "measured, not asserted: realloc past ALIGN_PRESERVE_MAX (4096) kept the 4096-byte block's derived \
-         alignment at lowbit {mask}; this is a distribution sample, so it is reported rather than pinned"
+        "measured, not asserted: realloc past ALIGN_PRESERVE_MAX (4096) from 64 KiB-aligned blocks gave \
+         lowbits {lowbits:?}; {misaligned} of 8 results are below the 64 KiB ceiling"
     );
-    unsafe { free(rt) };
+    assert!(
+        misaligned > 0,
+        "every realloc past ALIGN_PRESERVE_MAX returned a 64 KiB-aligned pointer, so the preserved alignment \
+         ceiling was not applied (lowbits {lowbits:?})"
+    );
 
     println!(
         "child saw: refusal of a foreign address, a live 4096 byte block, and the full entry-point set"

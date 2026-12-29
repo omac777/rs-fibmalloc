@@ -1013,6 +1013,34 @@ mod tests {
             .all(|(i, &byte)| byte == (i as u8).wrapping_mul(7).wrapping_add(1))
     }
 
+    /// The process arena is constructed through `Arena::new`, not left as the zeroed placeholder in
+    /// `GLOBAL_ARENA`.
+    ///
+    /// The `with_arena` guard edit that drops the `!` (`galloc-wa-never-boots`) never enters the build branch,
+    /// so `built` stays false and every entry reads `MaybeUninit::zeroed()` as an `Arena`. That value works for
+    /// the single-worker allocation path by accident, but it violates the state's own initialisers: `remote_polls`
+    /// is 0 instead of 1 and the cached-slot sentinels are null `NonNull`s rather than dangling ones. This cell
+    /// states the invariant directly so the mutant is killed by what it breaks rather than passing on accident.
+    #[test]
+    fn process_arena_is_booted_with_new_state() {
+        let layout = small();
+        let p = Allocator::alloc(layout);
+        assert!(!p.is_null(), "the process arena refused the first allocation");
+        assert!(
+            GLOBAL_ARENA.built.load(Ordering::Acquire),
+            "the process arena answered without taking the build branch, so Arena::new never ran and the \
+             zeroed placeholder was used"
+        );
+        // SAFETY: `built` is true and no other allocator work is running (the test harness is single-threaded).
+        let arena = unsafe { (*GLOBAL_ARENA.arena.get()).assume_init_ref() };
+        assert_eq!(
+            arena.state.remote_polls, 1,
+            "Arena::new's remote_polls initialiser was lost, so the process arena is not constructed state"
+        );
+        // SAFETY: `p` came from `Allocator::alloc(layout)` and is freed once here.
+        unsafe { Allocator::dealloc(p) };
+    }
+
     #[test]
     fn alloc_writes_reads_and_frees() {
         let layout = small();
