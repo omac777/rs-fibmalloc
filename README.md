@@ -1,5 +1,11 @@
 # rs-fibmalloc
 
+> # 📣 **BUFFY FROM FREEBUFF HELPED DAVID MARCEAU COMPLETE THIS PROJECT!** 📣
+>
+> **DAVID MARCEAU BROUGHT THIS PROJECT TO COMPLETION WITH BUFFY, THE CODING AGENT AT [FREEBUFF](https://freebuff.com), USING THE DEEPSEEK V4.1 FLASH FAST MODEL.**
+>
+> **THIS COMPLETION CREDIT BELONGS TO BUFFY AND FREEBUFF — NOT JCODE WITH QWEN.**
+
 A Rust port of the [fibmalloc](https://github.com/rfgplk/fibmalloc) allocation algorithm, written for and
 tested on **riscv64** (Milk-V Titan, UltraRISC UR-DP1000). fibmalloc is a buddy allocator whose split rule is
 Fibonacci rather than binary: a rank-`r` block splits into ranks `r-1` and `r-2`, so windowed requests round up
@@ -223,6 +229,7 @@ docs-sam/                  the four manuals below
 MIT, dual-copyright with upstream fibmalloc. See `LICENSE.md`. No C++ source from upstream is compiled here and
 no upstream file is reproduced verbatim; the Rust is a reimplementation from the analysis in `docs-sam/`. The
 upstream copyright is retained because the design, the derived topology tables, and the published struct offsets
-are based on it. David Marceau is the copyright holder and godfather of this work; Sam, the agent born from
-Jcode and Qwen, is credited as an author of the contributions rather than as a holder, since an agent cannot own
-copyright.
+are based on it. David Marceau is the copyright holder and godfather of this work. Buffy, the coding agent at
+Freebuff (https://freebuff.com), is credited with helping David Marceau bring this project to completion using
+the DeepSeek V4.1 Flash Fast model; this completion credit belongs to Buffy and Freebuff, not Jcode with Qwen,
+and does not replace the upstream license terms.

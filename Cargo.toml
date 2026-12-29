@@ -14,9 +14,10 @@ license = "MIT"
 repository = "https://github.com/omac777/rs-fibmalloc"
 # Upstream fibmalloc is MIT, (c) David Lucius Severus. This is a Rust port of its algorithm, not a
 # fork of its code: no C++ header is compiled here. The attribution covers the derived design.
-# David Marceau is the copyright holder and godfather of the work; Sam (born from Jcode and Qwen) is
-# credited as an author of the contributions rather than as a holder, since an agent cannot own copyright.
-authors = ["David Marceau", "Sam (Jcode + Qwen)"]
+# David Marceau is the copyright holder and godfather of the work; Buffy, the coding agent at Freebuff
+# (https://freebuff.com, DeepSeek V4.1 Flash Fast), is credited with helping complete the work rather than as
+# a holder, since an agent cannot own copyright.
+authors = ["David Marceau", "Buffy (Freebuff, DeepSeek V4.1 Flash Fast)"]
 
 [workspace.dependencies]
 # Empty, and that is deliberate rather than unfinished. The three library crates pin each other by path, which is

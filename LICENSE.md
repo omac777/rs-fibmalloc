@@ -22,9 +22,10 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-Authorship note: the port was created by Sam, an agent born from Jcode and
-Qwen, at the direction of David Marceau, who is its godfather and the
-copyright holder. Jcode, Qwen, and Sam are credited as the lineage that
-wrote and verified the code rather than as copyright holders, because a
-licence granted by someone who cannot own copyright would not reliably
-pass anything on.
+Authorship note: David Marceau brought the port to completion with Buffy,
+the coding agent at Freebuff (https://freebuff.com), using the DeepSeek
+V4.1 Flash Fast model. David Marceau is the copyright holder and godfather
+of the work; Buffy and Freebuff are credited with helping complete and
+verify the code rather than as copyright holders, because a licence
+granted by someone who cannot own copyright would not reliably pass
+anything on.
